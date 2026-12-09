@@ -1,0 +1,66 @@
+# Central Control Lite
+
+Source recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (version 3.4.1). Building this project produces the same app: bundle id `com.centralcontrol.desktop`, product name `Central Control`, universal (arm64 and x86_64), ad-hoc signed, updating from GitHub `chainworld007/Central-Control-Releases` on the `lite` channel.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/main/index.js` | Main process. Readable JavaScript with the original names and comments, in one file because the build lost the file layout. |
+| `src/preload/index.js` | Preload script (`window.centralControl`). |
+| `src/renderer/index.html` | Renderer page with the boot splash and CSP. |
+| `src/renderer/src/main.jsx` | UI entry: app shell, store (`useAppStore`, zustand slices), shared components and helpers. About 22,000 lines. |
+| `src/renderer/src/chunks/*.jsx` | Lazy-loaded views (`SparkHomeView`, `SparkCalendarView`, `SparkSettingsModal`, `SparkComposerDock`, `RulesWorkspace`, `AiAssistantPanel`, …) and the small modules they share. |
+| `src/renderer/src/styles/` | Compiled Tailwind CSS from 3.4.1 and the Nunito font files. |
+
+UI libraries come from npm at the versions that shipped: React 19.3.1, radix-ui 1.8.1, Motion 12.43.0, zustand 5.1.0, cmdk 1.1.1, lucide-react 1.74.0, react-resizable-panels 4.22.0, @tanstack/react-virtual 3.14.26, DOMPurify 3.4.18, tailwind-merge 3.7.0, clsx, class-variance-authority. They are devDependencies because Vite bundles them into the renderer.
+
+## What to expect in the UI code
+
+- Components are JSX. Top-level components, hooks, helpers and constants have descriptive names. Store selectors and destructured props have their real names.
+- About 1,900 top-level names were proposed by reading the code, not recovered. Most fit well; some are guesses. Rename freely.
+- Variables inside functions are still short (`t`, `n`, `s`).
+- 76 elements are still written as `jsxRuntime.jsx(...)` calls, where the tag is computed or a capitalized name would clash.
+- TypeScript types are gone; the original was TypeScript.
+- The CSS is the compiled output, not Tailwind source. Classes that already appear in the app work. A Tailwind class used nowhere in 3.4.1 has no CSS until the Tailwind source is rebuilt (`.harness/css/` holds a first draft and a rule-level diff tool).
+- The original project also had a "Full" edition (browser, jobs, apply). Only Lite was installed, so only Lite was recovered.
+
+## Commands
+
+```bash
+npm ci
+npm run build
+npm run dist
+```
+
+- `npm run build` builds main, preload and renderer into `out-lite/`.
+- `npm run dist` packages `release/mac-universal/Central Control.app`, plus `release/Central-Control-Lite-<version>-universal.dmg`, `.zip` and `lite-mac.yml`.
+- `npm run release` also publishes to the GitHub releases repo. It needs `GH_TOKEN`.
+
+Running the built app (`npm start` or the packaged app) uses the same data folder as the installed app, `~/Library/Application Support/central-control`, and syncs and sends from your real mailboxes. While the installed app is open, a second copy quits at once.
+
+## Debugging
+
+```bash
+npm run debug
+```
+
+`tools/dev-sandbox.sh` builds main and preload, serves the UI from a Vite dev server on `http://localhost:5173` (edits to `src/renderer` reload live), and starts Electron with its data folder moved to `.harness/dev` and a mock keychain. It opens on sample data and never touches `~/Library/Application Support/central-control`, so it runs next to the installed app. Renderer DevTools: `http://localhost:9229`. Main-process inspector: port 9230. Changes to `src/main` or `src/preload` need a restart. Delete `.harness/dev` to start over.
+
+Do not use `electron-vite dev`: even with `--rendererOnly` it starts Electron on the real data folder.
+
+## Checking a build against the installed app
+
+```bash
+./tools/verify-against-app.sh
+./tools/ui-harness/check.sh
+```
+
+- `verify-against-app.sh` compares the packaged app with the installed one: main process (same code after renaming locals), date-holidays chunk, preload, `package.json`, every `node_modules` file, Info.plist, entitlements, bundle id, update feed and icon.
+- `ui-harness/check.sh` runs the installed app's UI and the built UI side by side in Electron, on sample data in a private folder under `.harness/ui/` (never your real data folder), takes 20 screenshots of each (inbox, home, calendar, AI agents, all settings tabs, compose, command menu, dark mode) and compares them pixel by pixel. `TOLERANCE` (default 60 pixels) absorbs one inbox view whose hover fade varies between runs.
+
+## Pinned versions
+
+`package-lock.json` holds the exact versions that shipped in 3.4.1, including nested ones. Use `npm ci` to keep them. `npm install` or `npm update` may move to newer versions inside the `^` ranges, and the app will then differ from 3.4.1.
+
+`vite` is pinned to 7 because Vite 8 bundles with Rolldown, which lays out the output differently.

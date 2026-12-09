@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-KiXqnoMosYee2CpoX1Jtwimeyzug6XRDsPs9f5zY6Kc='; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: cid: cc-inline: cc-logo: cc-job-preview: https: http:; font-src 'self' data: https: http:; media-src 'self' data: https: http:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#F5F3FC" />
+    <title translate="no">Central Control Lite</title>
+    <style>
+      /* The start-up screen: painted with the window's first frame, before the app's code runs,
+         and faded out by the app once its mailboxes are in (lib/boot-splash.ts). */
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        background: #f5f3fc;
+        color: #2a2541;
+        font-family: 'Nunito Variable', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+        -webkit-app-region: drag;
+        user-select: none;
+        transition:
+          opacity 380ms cubic-bezier(0.23, 1, 0.32, 1),
+          transform 380ms cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      #boot-splash[data-leaving] {
+        opacity: 0;
+        transform: scale(1.025);
+        pointer-events: none;
+      }
+      .dark #boot-splash {
+        background: #13111c;
+        color: #ece9f5;
+      }
+      .boot-cloud {
+        position: absolute;
+        width: 56vmax;
+        height: 56vmax;
+        border-radius: 50%;
+        opacity: 0.5;
+      }
+      .dark .boot-cloud {
+        opacity: 0.3;
+      }
+      .boot-cloud:nth-child(1) {
+        top: calc(50% - 50vmax);
+        left: calc(50% - 54vmax);
+        background: radial-gradient(closest-side, #8b8cf0, transparent);
+        animation: boot-drift-a 7s ease-in-out infinite alternate;
+      }
+      .boot-cloud:nth-child(2) {
+        top: calc(50% - 8vmax);
+        left: calc(50% - 4vmax);
+        background: radial-gradient(closest-side, #f08cc6, transparent);
+        animation: boot-drift-b 8s ease-in-out infinite alternate;
+      }
+      .boot-cloud:nth-child(3) {
+        top: calc(50% - 46vmax);
+        left: calc(50% - 8vmax);
+        background: radial-gradient(closest-side, #b98cf0, transparent);
+        animation: boot-drift-c 9s ease-in-out infinite alternate;
+      }
+      .boot-mark {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 136px;
+        height: 136px;
+        animation: boot-in 640ms cubic-bezier(0.23, 1, 0.32, 1) both;
+      }
+      .boot-orbit {
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(42, 37, 65, 0.09);
+        animation: boot-spin 4.2s linear infinite;
+      }
+      .dark .boot-orbit {
+        border-color: rgba(255, 255, 255, 0.1);
+      }
+      .boot-orbit::after {
+        content: '';
+        position: absolute;
+        top: -4px;
+        left: calc(50% - 4px);
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #e7559f;
+        box-shadow: 0 0 14px 3px rgba(231, 85, 159, 0.5);
+      }
+      .boot-comet {
+        position: absolute;
+        inset: 20px;
+        border-radius: 50%;
+        background: conic-gradient(
+          transparent,
+          rgba(91, 91, 214, 0.22) 70deg,
+          #5b5bd6 210deg,
+          #8e4ec6 295deg,
+          #e7559f
+        );
+        mask: radial-gradient(farthest-side, transparent calc(100% - 4.5px), #000 calc(100% - 4px));
+        animation: boot-spin 1.05s linear infinite;
+      }
+      .boot-comet::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: calc(50% - 2px);
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #e7559f;
+      }
+      /* The mascot (components/icons/Mascot.tsx): the app's icon, whose two C's are eyes. */
+      .boot-core {
+        position: relative;
+        width: 56px;
+        height: 56px;
+        border-radius: 30%;
+        background: linear-gradient(165deg, #403a75, #221d3a 70%);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.16),
+          0 12px 30px -10px rgba(142, 78, 198, 0.7);
+        animation: boot-pulse 2.4s ease-in-out infinite alternate;
+      }
+      .dark .boot-core {
+        box-shadow:
+          inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+          inset 0 1px 0 rgba(255, 255, 255, 0.1),
+          0 12px 30px -10px rgba(185, 140, 240, 0.55);
+      }
+      .boot-core svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+      }
+      .boot-eyes {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: boot-blink 3.2s cubic-bezier(0.77, 0, 0.175, 1) 0.9s infinite;
+      }
+      .boot-eyes circle {
+        fill: none;
+        stroke: #fff;
+        stroke-width: 2.4;
+        stroke-linecap: round;
+        stroke-dasharray: 75 100;
+        transform: rotate(45deg);
+        transform-box: fill-box;
+        transform-origin: center;
+      }
+      .boot-cheek {
+        fill: #ff8fba;
+        opacity: 0.85;
+      }
+      .boot-mouth,
+      .boot-shine {
+        fill: none;
+        stroke: #fff;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .boot-mouth {
+        stroke-width: 1.15;
+      }
+      .boot-shine {
+        stroke-width: 1.5;
+        opacity: 0.2;
+      }
+      .boot-name {
+        position: relative;
+        margin: 24px 0 0;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        animation: boot-in 640ms 70ms cubic-bezier(0.23, 1, 0.32, 1) both;
+      }
+      .boot-note {
+        position: relative;
+        margin: 6px 0 0;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #6b6584;
+        animation: boot-in 640ms 130ms cubic-bezier(0.23, 1, 0.32, 1) both;
+      }
+      .dark .boot-note {
+        color: #a29cb8;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(1turn);
+        }
+      }
+      @keyframes boot-pulse {
+        from {
+          transform: scale(0.95);
+        }
+        to {
+          transform: scale(1.02);
+        }
+      }
+      @keyframes boot-blink {
+        0%,
+        90%,
+        100% {
+          transform: scaleY(1);
+        }
+        94% {
+          transform: scaleY(0.12);
+        }
+      }
+      @keyframes boot-in {
+        from {
+          opacity: 0;
+          transform: translateY(8px) scale(0.97);
+        }
+      }
+      @keyframes boot-breathe {
+        from {
+          opacity: 0.35;
+        }
+      }
+      @keyframes boot-drift-a {
+        to {
+          transform: translate3d(6vmax, 4vmax, 0) scale(1.1);
+        }
+      }
+      @keyframes boot-drift-b {
+        to {
+          transform: translate3d(-5vmax, -3vmax, 0) scale(0.92);
+        }
+      }
+      @keyframes boot-drift-c {
+        to {
+          transform: translate3d(-4vmax, 6vmax, 0) scale(1.08);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash *,
+        #boot-splash *::after {
+          animation: none !important;
+        }
+        #boot-splash .boot-comet {
+          animation: boot-breathe 1.2s ease-in-out infinite alternate !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-background text-foreground antialiased selection:bg-primary/20 selection:text-foreground overflow-hidden select-none">
+    <div id="root"></div>
+    <div id="boot-splash" aria-hidden="true">
+      <span class="boot-cloud"></span>
+      <span class="boot-cloud"></span>
+      <span class="boot-cloud"></span>
+      <div class="boot-mark">
+        <span class="boot-orbit"></span>
+        <span class="boot-comet"></span>
+        <span class="boot-core">
+          <svg viewBox="0 0 32 32">
+            <path d="M6.6 6.6c1.4-1.1 3.1-1.6 4.9-1.6" class="boot-shine" />
+            <g class="boot-eyes">
+              <circle cx="10.25" cy="14.5" r="3.7" pathLength="100" />
+              <circle cx="21.75" cy="14.5" r="3.7" pathLength="100" />
+            </g>
+            <ellipse cx="7" cy="21.25" rx="2.25" ry="1.35" class="boot-cheek" />
+            <ellipse cx="25" cy="21.25" rx="2.25" ry="1.35" class="boot-cheek" />
+            <path d="M14.4 20.6q.8.9 1.6 0q.8.9 1.6 0" class="boot-mouth" />
+          </svg>
+        </span>
+      </div>
+      <p class="boot-name" translate="no">Central Control Lite</p>
+      <p class="boot-note">Opening your mailboxes…</p>
+    </div>
+    <script type="module" src="./src/main.jsx"></script>
+  </body>
+</html>

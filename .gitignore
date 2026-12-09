@@ -1,0 +1,5 @@
+node_modules/
+out-lite/
+release/
+.DS_Store
+.harness/

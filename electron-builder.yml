@@ -1,0 +1,30 @@
+appId: com.centralcontrol.desktop
+productName: Central Control
+copyright: Copyright © 2026 Central Control
+directories:
+  output: release
+  buildResources: build
+files:
+  - out-lite/**
+  - package.json
+  - "!node_modules/unpdf/**"
+asar: true
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  identity: "-"
+  hardenedRuntime: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  minimumSystemVersion: "13.0"
+  artifactName: Central-Control-Lite-${version}-${arch}.${ext}
+  target:
+    - dmg
+    - zip
+dmg:
+  artifactName: Central-Control-Lite-${version}-${arch}.${ext}
+publish:
+  provider: github
+  owner: chainworld007
+  repo: Central-Control-Releases
+  channel: lite
