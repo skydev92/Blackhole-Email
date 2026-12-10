@@ -27578,6 +27578,8 @@ function logoNetwork(userAgent) {
   };
 }
 const run = promisify(execFile);
+const UPDATE_FEED_URL = "https://blackholecopilot.com/api/v1/email/update/";
+const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"e82cf6c4c81b8910bcaaedd648c84057f5b73f55"`;
 function macBundleOf(execPath) {
   const bundle = dirname(dirname(dirname(execPath)));
   return bundle.endsWith(".app") ? bundle : null;
@@ -27595,7 +27597,7 @@ async function stageMacApp(zip, into, version) {
   if (await read("CFBundleIdentifier") !== WINDOWS_APP.appId) throw new Error("The download isn’t Blackhole Email");
   const unpacked = await read("CFBundleShortVersionString");
   if (unpacked !== version) throw new Error(`The download is version ${unpacked}, not ${version}`);
-  await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
+  await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", `-R=${UPDATE_SIGNER}`, staged]);
   await run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staged]).catch(() => void 0);
   return staged;
 }
@@ -27750,9 +27752,8 @@ async function handToElectronUpdater(installer, pending, file) {
     JSON.stringify({ fileName, sha512: file.sha512, isAdminRightsRequired: file.isAdminRightsRequired === true })
   );
 }
-const RELEASES = { owner: "chainworld007", repo: "Central-Control-Releases" };
-function releaseFileUrl(version, name) {
-  return `https://github.com/${RELEASES.owner}/${RELEASES.repo}/releases/download/v${version}/${encodeURIComponent(name)}`;
+function releaseFileUrl(name) {
+  return new URL(encodeURIComponent(name), UPDATE_FEED_URL).href;
 }
 function updateLimits() {
   if (!app.isPackaged) return "dev";
@@ -27817,7 +27818,7 @@ async function makeUpdateEngine() {
           console.info(`[update] the whole installer comes instead of what changed: ${describeUpdateError(err, true)}`);
         }
       }
-      await downloadChecked(releaseFileUrl(found.version, installer.url), own, installer, progress);
+      await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
       await handToElectronUpdater(own, cache.pending, installer);
       await watchedDownload(updater, progress);
     },
@@ -27869,7 +27870,7 @@ function macEngine() {
       staged = null;
       const file = join(folder2, `update-${found.version}.zip`);
       await clearExcept(folder2, `${basename(file)}.part`);
-      await downloadChecked(releaseFileUrl(found.version, zip.url), file, zip, progress);
+      await downloadChecked(releaseFileUrl(zip.url), file, zip, progress);
       staged = await stageMacApp(file, join(folder2, "app"), found.version);
       await unlink(file).catch(() => void 0);
     },
