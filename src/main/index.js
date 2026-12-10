@@ -8578,7 +8578,7 @@ function cancellationOf(statements) {
   if (!statements.length) return null;
   const newest = statements.reduce((a, b) => isNewerStatement(b, a) ? b : a);
   const starts = new Set(
-    statements.filter((s) => s.invite.method === "cancel" && s.invite.occurrence).map((s) => s.invite.startAt)
+    statements.filter((s) => s.invite.method === "cancel" && s.invite.occurrence).flatMap((s) => [s.invite.startAt, s.invite.recurrenceId].filter(Boolean))
   );
   if (newest.invite.method === "cancel" && !newest.invite.occurrence) {
     if (newest.invite.recurring) return { all: true, starts, inviteCopy: true };
@@ -12946,6 +12946,16 @@ function zoneOffsetMs(utcMs, timeZone) {
   const part = (type) => Number(parts.find((p) => p.type === type)?.value ?? 0);
   return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second")) - utcMs;
 }
+/**
+ * The instant a zone's clock reads `wall` (that reading taken as UTC). A reading the clock skips as
+ * it springs forward takes the offset before the change, and one it shows twice the first time.
+ */
+function zoneWallInstant(wall, zone) {
+  const before = wall - zoneOffsetMs(wall - 864e5, zone);
+  const after = wall - zoneOffsetMs(wall + 864e5, zone);
+  const shown = [before, after].filter((ms) => ms + zoneOffsetMs(ms, zone) === wall);
+  return shown.length ? Math.min(...shown) : before;
+}
 function offsetInZoneName(tzid) {
   const m = tzid.match(/(?:UTC|GMT)\s*([+-])(\d{1,2}):?(\d{2})/i);
   if (!m) return void 0;
@@ -12965,10 +12975,7 @@ function parseIcsTime(prop, zones) {
   if (utc) return { ms: wall, allDay: false };
   const tzid = prop.params.TZID;
   const zone = tzid ? knownTimeZone(tzid) : void 0;
-  if (zone) {
-    const first = wall - zoneOffsetMs(wall, zone);
-    return { ms: wall - zoneOffsetMs(first, zone), allDay: false };
-  }
+  if (zone) return { ms: zoneWallInstant(wall, zone), allDay: false };
   const offset = tzid ? offsetFromZoneRules(zones.get(tzid), wall) ?? offsetInZoneName(tzid) : void 0;
   if (offset !== void 0) return { ms: wall - offset * 6e4, allDay: false };
   return { ms: new Date(+y, +mo - 1, +d, +hh, +mm, +ss).getTime(), allDay: false };
@@ -13046,23 +13053,119 @@ function parseCalendarIcsInvite(icsContent) {
   }
 }
 const LONGEST_EVENT_MS = 366 * 864e5;
-function readCalendarInvite(icsContent) {
-  const calendar = readIcs(icsContent);
-  const props = calendar.events.find((event) => !event.some((p) => p.name === "RECURRENCE-ID")) ?? calendar.events[0];
-  if (!props) return null;
+/** An event's times from its calendar file, and for one time of a repeating event, the time it replaces. */
+function readEventTimes(props, zones) {
   const get = (name) => props.find((p) => p.name === name);
-  const method = calendar.method ?? (get("ATTENDEE") ? "REQUEST" : "PUBLISH");
-  if (!["REQUEST", "PUBLISH", "CANCEL"].includes(method)) return null;
-  const start = parseIcsTime(get("DTSTART"), calendar.zones);
+  // Older Outlook writes an all-day event as midnight to midnight in its zone, and says it is all day.
+  const outlookAllDay = get("X-MICROSOFT-CDO-ALLDAYEVENTTYPE")?.value.trim().toUpperCase() === "TRUE";
+  const timeOf = (prop) => parseIcsTime(
+    outlookAllDay && prop && !/Z$/i.test(prop.value.trim()) ? { ...prop, value: prop.value.trim().slice(0, 8), params: {} } : prop,
+    zones
+  );
+  const start = timeOf(get("DTSTART"));
   if (!start) return null;
-  const end = parseIcsTime(get("DTEND"), calendar.zones);
+  const end = timeOf(get("DTEND"));
   const durationMs = parseIcsDuration(get("DURATION")?.value);
   const statedEndMs = start.allDay ? (
     // An all-day DTEND is the day after the last one; the event ends a minute before it.
     (end?.ms ?? start.ms + (durationMs ?? 864e5)) - 6e4
   ) : end?.ms ?? start.ms + (durationMs ?? 30 * 6e4);
   const endMs = Number.isFinite(statedEndMs) && statedEndMs - start.ms <= LONGEST_EVENT_MS ? statedEndMs : start.ms + (start.allDay ? 864e5 - 6e4 : 30 * 6e4);
-  const uid = get("UID")?.value.trim() || `ics-${start.ms}`;
+  const replaces = timeOf(get("RECURRENCE-ID"));
+  return {
+    startAt: new Date(start.ms).toISOString(),
+    endAt: new Date(Math.max(endMs, start.ms)).toISOString(),
+    ...start.allDay ? { isAllDay: true } : {},
+    ...replaces ? { recurrenceId: new Date(replaces.ms).toISOString() } : {}
+  };
+}
+function mailedEventId(uid, recurrenceId) {
+  // Exchange UIDs share a long common prefix, so the full UID is hashed rather than truncated.
+  const key2 = recurrenceId ? `${uid}\n${recurrenceId}` : uid;
+  return `${MAILED_EVENT_ID_PREFIX}${createHash("sha256").update(key2).digest("hex").slice(0, 32)}`;
+}
+/** A repeating invitation as a series the calendar can make the times of. */
+function inviteSeriesOf({ isAllDay, repeats }) {
+  return {
+    id: SERIES_ID_PREFIX,
+    event: { startAt: repeats.startAt, endAt: repeats.endAt, isAllDay: Boolean(isAllDay) },
+    repeat: repeats.repeat,
+    timeZone: repeats.timeZone,
+    except: repeats.except
+  };
+}
+/**
+ * How a calendar file's repeating event repeats, as the calendar's own repeating events do, with the
+ * times the file moves or calls off; undefined for a rule the calendar can't repeat by.
+ */
+function readInviteRepeats(props, first, changedTimes, zones) {
+  const start = props.find((p) => p.name === "DTSTART");
+  const zone = start?.params.TZID ? knownTimeZone(start.params.TZID) : void 0;
+  const timeZone = !first.isAllDay && /Z$/i.test(start?.value.trim() ?? "") ? "UTC" : zone ?? systemTimeZone();
+  const rules = props.flatMap((p) => {
+    if (p.name === "RRULE") return [`RRULE:${p.value.trim()}`];
+    if (p.name !== "EXDATE") return [];
+    return [`EXDATE;TZID=${(p.params.TZID && knownTimeZone(p.params.TZID)) || timeZone}:${p.value.trim()}`];
+  });
+  const draft = inviteSeriesOf({ isAllDay: first.isAllDay, repeats: { ...first, timeZone, except: [] } });
+  const rule = repeatFromGoogle(rules, seriesFirstDay(draft), { isAllDay: Boolean(first.isAllDay), timeZone });
+  if (!rule) return void 0;
+  const series = { ...draft, repeat: rule.repeat };
+  const changed = changedTimes.flatMap((one) => {
+    const times = readEventTimes(one, zones);
+    if (!times?.recurrenceId) return [];
+    const cancelled = one.find((p) => p.name === "STATUS")?.value.trim().toUpperCase() === "CANCELLED";
+    return [{ ...times, cancelled }];
+  });
+  const except = [...rule.exceptDays, ...changed.map((one) => seriesDayOf(series, one.recurrenceId))].map(
+    (day2) => seriesTimeOn(series, day2).startAt
+  );
+  const moved = changed.filter((one) => !one.cancelled).map(({ startAt, endAt, recurrenceId }) => ({ startAt, endAt, recurrenceId }));
+  return {
+    startAt: first.startAt,
+    endAt: first.endAt,
+    repeat: rule.repeat,
+    timeZone,
+    except: [...new Set(except)].sort(),
+    ...moved.length ? { moved } : {}
+  };
+}
+/**
+ * The times of a repeating invitation after `after` (a start) up to `untilMs`, earliest first, each
+ * with the day of the series it stands for.
+ */
+function inviteSeriesTimes(invite, after, untilMs, limit = MOST_SERIES_TIMES) {
+  const series = inviteSeriesOf(invite);
+  const dayOf = (startAt) => calendarDayKey(seriesDayOf(series, startAt));
+  const moved = (invite.repeats.moved ?? []).filter((one) => (!after || one.startAt > after) && Date.parse(one.startAt) <= untilMs);
+  return [
+    ...seriesTimes(series, after, untilMs, limit).map(({ startAt, endAt }) => ({ startAt, endAt, day: dayOf(startAt) })),
+    ...moved.map(({ startAt, endAt, recurrenceId }) => ({ startAt, endAt, day: dayOf(recurrenceId) }))
+  ].sort((a, b) => a.startAt.localeCompare(b.startAt)).slice(0, limit);
+}
+/** The time of a repeating invitation that is on or next at `at`, else its last one. */
+function inviteTimeAt(invite, at) {
+  const lasts = Date.parse(invite.repeats.endAt) - Date.parse(invite.repeats.startAt);
+  const [next] = inviteSeriesTimes(invite, new Date(at - lasts).toISOString(), Number.POSITIVE_INFINITY, 1);
+  return next ?? inviteSeriesTimes(invite, null, at, Number.POSITIVE_INFINITY).at(-1) ?? invite.repeats;
+}
+function readCalendarInvite(icsContent) {
+  const calendar = readIcs(icsContent);
+  const isChangedTime = (event) => event.some((p) => p.name === "RECURRENCE-ID");
+  const props = calendar.events.find((event) => !isChangedTime(event)) ?? calendar.events[0];
+  if (!props) return null;
+  const get = (name) => props.find((p) => p.name === name);
+  const method = calendar.method ?? (get("ATTENDEE") ? "REQUEST" : "PUBLISH");
+  if (!["REQUEST", "PUBLISH", "CANCEL"].includes(method)) return null;
+  const first = readEventTimes(props, calendar.zones);
+  if (!first) return null;
+  const uid = get("UID")?.value.trim() || `ics-${Date.parse(first.startAt)}`;
+  const uidOf = (event) => event.find((p) => p.name === "UID")?.value.trim() || uid;
+  const changedTimes = calendar.events.filter((event) => event !== props && isChangedTime(event) && uidOf(event) === uid);
+  const repeats = get("RRULE") ? readInviteRepeats(props, first, changedTimes, calendar.zones) : void 0;
+  // A repeating meeting shows the time of it that was next when the invitation was sent.
+  const sentAt = parseIcsTime(get("DTSTAMP"), calendar.zones)?.ms ?? Date.now();
+  const shown = repeats ? inviteTimeAt({ isAllDay: first.isAllDay, repeats }, sentAt) : first;
   const location = placeOrNone(unescapeIcsText(get("LOCATION")?.value ?? ""));
   const notes = descriptionToText(unescapeIcsText(get("DESCRIPTION")?.value ?? ""));
   const organizerProp = get("ORGANIZER");
@@ -13073,15 +13176,14 @@ function readCalendarInvite(icsContent) {
   const meetingUrl = conferenceLink ?? findMeetingLink(location, notes);
   const sequence = Number(get("SEQUENCE")?.value);
   const cancelled = method === "CANCEL" || get("STATUS")?.value.trim().toUpperCase() === "CANCELLED";
-  const alertMinutes = start.allDay ? [] : invitationAlerts(props, start.ms, calendar.zones);
+  const alertMinutes = first.isAllDay ? [] : invitationAlerts(props, Date.parse(first.startAt), calendar.zones);
   return {
-    // Exchange UIDs share a long common prefix, so the full UID is hashed rather than truncated.
-    eventId: `${MAILED_EVENT_ID_PREFIX}${createHash("sha256").update(uid).digest("hex").slice(0, 32)}`,
+    eventId: mailedEventId(uid, first.recurrenceId),
     uid,
     title: unescapeIcsText(get("SUMMARY")?.value ?? "") || "Calendar Invitation",
-    startAt: new Date(start.ms).toISOString(),
-    endAt: new Date(Math.max(endMs, start.ms)).toISOString(),
-    ...start.allDay ? { isAllDay: true } : {},
+    startAt: shown.startAt,
+    endAt: shown.endAt,
+    ...first.isAllDay ? { isAllDay: true } : {},
     location,
     organizer: organizerProp?.value.replace(/^mailto:/i, "").trim() ?? "",
     ...organizerName ? { organizerName } : {},
@@ -13090,7 +13192,9 @@ function readCalendarInvite(icsContent) {
     ...notes ? { notes } : {},
     ...meetingUrl ? { meetingUrl } : {},
     ...get("RRULE") ? { recurring: true } : {},
+    ...repeats ? { repeats } : {},
     ...get("RECURRENCE-ID") ? { occurrence: true } : {},
+    ...first.recurrenceId ? { recurrenceId: first.recurrenceId } : {},
     ...alertMinutes.length ? { alertMinutes } : {},
     rsvp: "pending"
   };
@@ -13108,9 +13212,11 @@ function escapeIcsText(value) {
 function foldIcsLine(line2) {
   const chunks = [];
   let rest = line2;
-  while (Buffer.byteLength(rest) > 75) {
-    let cut = Math.min(rest.length, 74);
-    while (Buffer.byteLength(rest.slice(0, cut)) > 74) cut--;
+  // A line is at most 75 octets, and the space that starts a continuation line is one of them.
+  for (let room = 75; Buffer.byteLength(rest) > room; room = 74) {
+    let cut = Math.min(rest.length, room);
+    const splitsCharacter = () => /[\uD800-\uDBFF]/.test(rest.charAt(cut - 1));
+    while (Buffer.byteLength(rest.slice(0, cut)) > room || splitsCharacter()) cut--;
     chunks.push(rest.slice(0, cut));
     rest = rest.slice(cut);
   }
@@ -13122,6 +13228,9 @@ function buildItipRsvpReplyIcs(opts) {
   const start = Date.parse(opts.startAt);
   const end = Date.parse(opts.endAt);
   const when2 = opts.isAllDay ? [`DTSTART;VALUE=DATE:${toIcsDate(start)}`, `DTEND;VALUE=DATE:${toIcsDate(end + 6e4)}`] : [`DTSTART:${toIcsUtcStamp(start)}`, `DTEND:${toIcsUtcStamp(end)}`];
+  // An answer to one time of a repeating meeting names that time; without it, it answers them all.
+  const replaces = opts.recurrenceId ? Date.parse(opts.recurrenceId) : NaN;
+  const occurrence = Number.isNaN(replaces) ? [] : [opts.isAllDay ? `RECURRENCE-ID;VALUE=DATE:${toIcsDate(replaces)}` : `RECURRENCE-ID:${toIcsUtcStamp(replaces)}`];
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -13130,6 +13239,7 @@ function buildItipRsvpReplyIcs(opts) {
     "METHOD:REPLY",
     "BEGIN:VEVENT",
     `UID:${opts.uid}`,
+    ...occurrence,
     `DTSTAMP:${toIcsUtcStamp(Date.now())}`,
     ...when2,
     `SEQUENCE:${opts.sequence ?? 0}`,
@@ -14580,6 +14690,8 @@ class OutboxStore extends CoreStore {
 }
 const LONGEST_ALERT_MS = 29 * 864e5;
 const KEPT_SERIES_CHANGES = 20;
+/** How far back the calendar gets the times of a repeating meeting an invitation brings. */
+const INVITE_TIMES_KEPT_MS = 7 * 864e5;
 class CalendarStore extends OutboxStore {
   /** Repeating events deleted that no provider had, kept for Undo. */
   deletedSeries = /* @__PURE__ */ new Map();
@@ -14612,7 +14724,10 @@ class CalendarStore extends OutboxStore {
     this.inTransaction(() => {
       this.saveCalendarEvent({ ...event, rsvp });
       if (thread2?.calendarInvite) {
-        this.writeThread({ ...thread2, calendarInvite: { ...thread2.calendarInvite, rsvp } });
+        const answered = { ...thread2, calendarInvite: { ...thread2.calendarInvite, rsvp } };
+        this.writeThread(answered);
+        // The answer is to the whole repeating meeting, so every time of it shows it.
+        if (event.id.startsWith(`${answered.calendarInvite.eventId}-`)) this.syncInviteEvent(answered);
       }
       if (!event.organizer) return;
       if (!event.externalEventId && thread2?.calendarInvite?.method === "publish") return;
@@ -14650,7 +14765,7 @@ class CalendarStore extends OutboxStore {
    * same title and times, as when the scheduling tool and the interviewer each sent an invitation.
    */
   findSyncedEventFor(accountId, invite) {
-    const byUid = invite.uid ? this.findSyncedEventByUid(accountId, invite.uid) : null;
+    const byUid = invite.uid ? this.findSyncedEventByUid(accountId, invite.uid, invite.recurrenceId ? invite.startAt : void 0) : null;
     if (byUid) return byUid;
     const row = this.db.prepare(
       `SELECT payload FROM calendar_events
@@ -14663,14 +14778,15 @@ class CalendarStore extends OutboxStore {
     ).get(invite.startAt, accountId, invite.title, invite.endAt);
     return row ? JSON.parse(row.payload) : null;
   }
-  findSyncedEventByUid(accountId, uid) {
+  /** With `startAt`, the time of a repeating meeting that starts then. */
+  findSyncedEventByUid(accountId, uid, startAt) {
     const row = this.db.prepare(
       `SELECT payload FROM calendar_events
          WHERE id NOT LIKE 'evt-ics-%' AND json_extract(payload, '$.accountId') = ? AND json_extract(payload, '$.iCalUid') = ?
-           AND COALESCE(json_extract(payload, '$.readOnly'), 0) != 1
+           AND COALESCE(json_extract(payload, '$.readOnly'), 0) != 1 AND (? IS NULL OR start_at = ?)
          ORDER BY start_at, id
          LIMIT 1`
-    ).get(accountId, uid);
+    ).get(accountId, uid, startAt ?? null, startAt ?? null);
     return row ? JSON.parse(row.payload) : null;
   }
   findInviteThread(accountId, uid) {
@@ -14733,45 +14849,101 @@ class CalendarStore extends OutboxStore {
    * synced calendar already has the meeting, that copy stands for it. When the newest email about
    * the meeting calls it off, every copy of it comes off, whichever email is read first.
    */
-  syncInviteEvent(thread2) {
+  syncInviteEvent(thread2, now2 = Date.now()) {
     const invite = thread2.calendarInvite;
     if (!invite) return;
     const cancellation = invite.uid ? this.cancelledMeetings(invite.uid).get(invite.uid) : invite.method === "cancel" ? { all: true, starts: /* @__PURE__ */ new Set(), inviteCopy: true } : void 0;
     if (cancellation) this.removeCancelledCopies(invite.uid ?? "", invite.eventId, cancellation);
-    if (invite.method === "cancel" || covers(cancellation, { id: invite.eventId, startAt: invite.startAt })) {
+    if (invite.method === "cancel" || (invite.repeats ? cancellation?.all : covers(cancellation, { id: invite.eventId, startAt: invite.startAt }))) {
       return;
     }
-    const own = this.getCalendarEvent(invite.eventId);
+    const own = new Map(
+      this.db.prepare("SELECT id, payload FROM calendar_events WHERE id = ? OR (id > ? AND id < ?)").all(invite.eventId, `${invite.eventId}-`, `${invite.eventId}.`).map((row) => [row.id, JSON.parse(row.payload)])
+    );
+    const remove = this.db.prepare("DELETE FROM calendar_events WHERE id = ?");
     const synced = this.findSyncedEventFor(thread2.accountId, invite);
     if (synced) {
-      if (own) this.db.prepare("DELETE FROM calendar_events WHERE id = ?").run(own.id);
+      for (const id of own.keys()) remove.run(id);
       if (!synced.linkedThreadId) this.saveCalendarEvent({ ...synced, linkedThreadId: thread2.id });
       return;
     }
+    if (invite.recurrenceId && invite.uid) {
+      // The repeating meeting's copy of the time this one replaces makes way for it.
+      const series = mailedEventId(invite.uid);
+      this.db.prepare("DELETE FROM calendar_events WHERE id > ? AND id < ? AND start_at = ?").run(`${series}-`, `${series}.`, invite.recurrenceId);
+    }
+    const from = new Date(now2 - INVITE_TIMES_KEPT_MS).toISOString();
+    const times = invite.repeats ? this.inviteTimesBetween(thread2.accountId, invite, from, now2 + SERIES_REACH_MS, cancellation) : [{ id: invite.eventId, startAt: invite.startAt, endAt: invite.endAt }];
+    const wanted = new Set(times.map((time) => time.id));
+    for (const [id, copy] of own) {
+      if (!wanted.has(id) && (id === invite.eventId || copy.startAt >= from)) remove.run(id);
+    }
     const meetingUrl = invite.meetingUrl ?? findMeetingLink(invite.location, invite.notes);
-    const event = {
-      // Keeps what you set here, such as alerts.
-      ...own,
-      id: invite.eventId,
-      accountId: thread2.accountId,
-      title: invite.title,
-      startAt: invite.startAt,
-      endAt: invite.endAt,
-      isAllDay: invite.isAllDay,
-      tone: own?.tone ?? "lavender",
-      location: placeOrNone(invite.location) || void 0,
-      meetingUrl,
-      videoProvider: meetingUrl ? videoProviderOf(meetingUrl) : void 0,
-      rsvp: invite.rsvp,
-      attendees: invite.organizer ? [invite.organizer] : [],
-      // Answers go to an event's organizer, and nobody waits for one to an event that was only added.
-      organizer: invite.method === "publish" ? void 0 : invite.organizer || void 0,
-      iCalUid: invite.uid,
-      notes: invite.notes,
-      alertMinutes: own?.alertMinutes ?? invite.alertMinutes,
-      linkedThreadId: thread2.id
-    };
-    this.db.prepare("INSERT OR REPLACE INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)").run(event.id, event.startAt, JSON.stringify(event));
+    const save = this.db.prepare("INSERT OR REPLACE INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)");
+    for (const time of times) {
+      const was = own.get(time.id);
+      const event = {
+        // Keeps what you set here, such as alerts.
+        ...was,
+        ...time,
+        accountId: thread2.accountId,
+        title: invite.title,
+        isAllDay: invite.isAllDay,
+        tone: was?.tone ?? "lavender",
+        location: placeOrNone(invite.location) || void 0,
+        meetingUrl,
+        videoProvider: meetingUrl ? videoProviderOf(meetingUrl) : void 0,
+        rsvp: invite.rsvp,
+        attendees: invite.organizer ? [invite.organizer] : [],
+        // Answers go to an event's organizer, and nobody waits for one to an event that was only added.
+        organizer: invite.method === "publish" ? void 0 : invite.organizer || void 0,
+        iCalUid: invite.uid,
+        ...invite.repeats ? { series: { id: invite.eventId, repeat: invite.repeats.repeat } } : {},
+        ...invite.recurrenceId ? { recurrenceId: invite.recurrenceId } : {},
+        notes: invite.notes,
+        alertMinutes: was?.alertMinutes ?? invite.alertMinutes,
+        linkedThreadId: thread2.id
+      };
+      save.run(event.id, event.startAt, JSON.stringify(event));
+    }
+  }
+  /**
+   * The calendar's copies of a repeating invitation's times after `after` (a start) up to `untilMs`:
+   * not those called off, nor those another invitation moved.
+   */
+  inviteTimesBetween(accountId, invite, after, untilMs, cancellation) {
+    const moved = new Set(
+      this.db.prepare(
+        `SELECT json_extract(payload, '$.recurrenceId') AS at FROM calendar_events
+           WHERE id >= 'evt-ics-' AND id < 'evt-ics.' AND json_extract(payload, '$.accountId') = ?
+             AND json_extract(payload, '$.iCalUid') = ? AND json_extract(payload, '$.recurrenceId') IS NOT NULL`
+      ).all(accountId, invite.uid ?? "").map((row) => row.at)
+    );
+    return inviteSeriesTimes(invite, after, untilMs).map(({ startAt, endAt, day: day2 }) => ({ id: `${invite.eventId}-${day2}`, startAt, endAt })).filter((time) => !moved.has(time.startAt) && !covers(cancellation, time));
+  }
+  /** Makes the times of repeating meetings from invitations that have come within reach; how many it made. */
+  extendInviteSeries(now2) {
+    const rows = this.db.prepare(
+      `SELECT payload FROM threads
+         WHERE invite_uid IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.calendarInvite.repeats') IS NOT NULL`
+    ).all();
+    const latestCopy = this.db.prepare("SELECT payload FROM calendar_events WHERE id > ? AND id < ? ORDER BY start_at DESC LIMIT 1");
+    const insert = this.db.prepare("INSERT OR IGNORE INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)");
+    let made = 0;
+    for (const { payload } of rows) {
+      const thread2 = readStoredThread(payload);
+      const invite = thread2?.calendarInvite;
+      if (!invite?.repeats || invite.method === "cancel") continue;
+      // A meeting whose times were all deleted here stays off the calendar.
+      const row = latestCopy.get(`${invite.eventId}-`, `${invite.eventId}.`);
+      if (!row) continue;
+      const latest = JSON.parse(row.payload);
+      const cancellation = invite.uid ? this.cancelledMeetings(invite.uid).get(invite.uid) : void 0;
+      for (const time of this.inviteTimesBetween(thread2.accountId, invite, latest.startAt, now2 + SERIES_REACH_MS, cancellation)) {
+        made += insert.run(time.id, time.startAt, JSON.stringify({ ...latest, ...time })).changes;
+      }
+    }
+    return made;
   }
   /** Stores what a conversation's downloaded calendar file held, invitation or not. */
   recordCalendarFile(threadId, messageId, invite) {
@@ -14860,6 +15032,7 @@ class CalendarStore extends OutboxStore {
         this.saveCalendarSeries({ ...series, through: times[times.length - 1].startAt });
         made += times.length;
       }
+      made += this.extendInviteSeries(now2);
     });
     return made;
   }
@@ -14893,7 +15066,8 @@ class CalendarStore extends OutboxStore {
       }
       if (series) this.db.prepare("DELETE FROM calendar_series WHERE id = ?").run(seriesId);
       const deleted = { series, events };
-      const externalEventId = series ? series.externalEventId : seriesId;
+      // A repeating meeting from an invitation is only here; its provider has it under no id of ours.
+      const externalEventId = series ? series.externalEventId : seriesId.startsWith(MAILED_EVENT_ID_PREFIX) ? void 0 : seriesId;
       const calendarId = series?.calendarId ?? evt.calendarId;
       if (account?.authMode && account.authMode !== "demo" && externalEventId) {
         this.enqueueOutboxMutation(
@@ -20588,7 +20762,8 @@ async function syncImapAccount(db, account, secret2) {
                 isPinned: existingLocal.isPinned || isPinned,
                 mailbox: targetFolder.mailbox === "inbox" ? "inbox" : existingLocal.mailbox,
                 lastMessageAt: sentAt > existingLocal.lastMessageAt ? sentAt : existingLocal.lastMessageAt,
-                calendarInvite: calendarInvite ?? existingLocal.calendarInvite,
+                // An invitation the account sent is not one to it, as with Gmail.
+                calendarInvite: (mailMsg.isMe ? void 0 : calendarInvite) ?? existingLocal.calendarInvite,
                 messages: combinedMsgs
               });
             }
@@ -20610,7 +20785,7 @@ async function syncImapAccount(db, account, secret2) {
               isUnread,
               isPinned,
               lastMessageAt: sentAt,
-              calendarInvite,
+              calendarInvite: mailMsg.isMe ? void 0 : calendarInvite,
               messages: [mailMsg]
             });
           }
@@ -21303,15 +21478,16 @@ async function syncGraphMailFolder(db, account, mailHeaders, feed) {
     }
   );
   for (const { m, msg } of mapped) addToBatch(msg.threadId, m.conversationId ?? m.id, m.subject || "(No subject)", msg);
+  // Outlook sends a meeting request as an event message, with no calendar file to read.
+  const invites = sentItems ? /* @__PURE__ */ new Map() : await readOutlookInvites(account, mailHeaders, mapped);
   const synced = /* @__PURE__ */ new Map();
   const retiring = [];
   for (const [threadId, batch] of batches) {
     const existing = db.getThreadById(threadId);
     const fallback = sentItems && existing ? placeOfThread(existing.serverState ?? existing) : here;
-    synced.set(
-      threadId,
-      buildGraphConversation(account, existing, threadId, batch.conversationId, batch.messages, batch.subject, fallback)
-    );
+    const conversation = buildGraphConversation(account, existing, threadId, batch.conversationId, batch.messages, batch.subject, fallback);
+    const invite = invites.get(threadId);
+    synced.set(threadId, invite ? { ...conversation, calendarInvite: invite } : conversation);
     const leftIn = conversationLeftBehind(db, account, threadId, batch.conversationId, batch.messages);
     if (leftIn === "emptied") retiring.push({ from: `ms-thr-${batch.conversationId}`, into: threadId });
     else if (leftIn) synced.set(leftIn.id, leftIn);
@@ -24683,7 +24859,17 @@ async function answerInGoogleCalendar(token, account, data) {
       { headers }
     );
     await expectOk(found, "Google Calendar could not look up the meeting");
-    eventId = (await found.json()).items?.[0]?.id;
+    const items = (await found.json()).items ?? [];
+    eventId = (items.find((item) => !item.recurringEventId) ?? items[0])?.id;
+    if (eventId && data.invite.recurrenceId) {
+      // An answer to one time of a repeating meeting goes on that time alone.
+      const one = await fetchWithTimeout(
+        `${baseUrl}/${encodeURIComponent(eventId)}/instances?originalStart=${encodeURIComponent(data.invite.recurrenceId)}&maxResults=1`,
+        { headers }
+      );
+      await expectOk(one, "Google Calendar could not look up the meeting");
+      eventId = (await one.json()).items?.[0]?.id;
+    }
   }
   if (!eventId) return false;
   const url = `${baseUrl}/${encodeURIComponent(eventId)}`;
@@ -24710,10 +24896,80 @@ const OUTLOOK_ANSWERS = {
   tentative: "tentativelyAccept",
   declined: "decline"
 };
+const OUTLOOK_INVITE_METHODS = { meetingRequest: "request", meetingCancelled: "cancel" };
+const OUTLOOK_GIVEN_ANSWERS = /* @__PURE__ */ new Set(["accepted", "tentativelyAccepted", "declined"]);
+/**
+ * The invitation an Outlook meeting request or cancellation is, as a calendar file's would be, from
+ * the event it carries; undefined for other mail. `sentAt` picks the time of a repeating meeting shown.
+ */
+function outlookInviteOf(account, message, sentAt) {
+  const method = OUTLOOK_INVITE_METHODS[message.meetingMessageType];
+  const item = message.event;
+  const event = method && item ? mapGraphEvent(account, item, void 0) : null;
+  if (!event) return void 0;
+  const uid = item.iCalUId || item.id;
+  const occurrence = item.type === "occurrence" || item.type === "exception";
+  const recurrenceId = occurrence ? originalStartOf(item.originalStart ? { dateTime: item.originalStart } : void 0, event.isAllDay) : void 0;
+  const zoneName = item.recurrence?.range?.recurrenceTimeZone || item.originalStartTimeZone || "";
+  const timeZone = zoneFromWindowsName(zoneName) ?? (isTimeZone(zoneName) ? zoneName : systemTimeZone());
+  const repeat = item.type === "seriesMaster" && item.recurrence ? repeatFromGraph(item.recurrence, seriesDayOf({ event, timeZone }, event.startAt)) : null;
+  const repeats = repeat ? { startAt: event.startAt, endAt: event.endAt, repeat, timeZone, except: [] } : void 0;
+  const shown = repeats ? inviteTimeAt({ isAllDay: event.isAllDay, repeats }, sentAt) : event;
+  const organizer = item.organizer?.emailAddress;
+  const answer = item.responseStatus?.response;
+  return {
+    eventId: mailedEventId(uid, recurrenceId),
+    uid,
+    title: event.title,
+    startAt: shown.startAt,
+    endAt: shown.endAt,
+    ...event.isAllDay ? { isAllDay: true } : {},
+    location: event.location ?? "",
+    organizer: organizer?.address ?? "",
+    ...organizer?.name ? { organizerName: organizer.name } : {},
+    method,
+    ...event.notes ? { notes: event.notes } : {},
+    ...event.meetingUrl ? { meetingUrl: event.meetingUrl } : {},
+    ...item.type === "seriesMaster" ? { recurring: true } : {},
+    ...repeats ? { repeats } : {},
+    ...occurrence ? { occurrence: true } : {},
+    ...recurrenceId ? { recurrenceId } : {},
+    ...event.alertMinutes?.length ? { alertMinutes: event.alertMinutes } : {},
+    // Answers go to this event, which Outlook put on the calendar with the request.
+    outlookEventId: item.id,
+    rsvp: OUTLOOK_GIVEN_ANSWERS.has(answer) ? graphAnswer(answer) : "pending"
+  };
+}
+async function readOutlookInvite(account, headers, messageId, sentAt) {
+  const res = await fetchWithTimeout(
+    `${GRAPH_API}/me/messages/${encodeURIComponent(messageId)}?$expand=microsoft.graph.eventMessage/event`,
+    { headers: { ...headers, Prefer: [headers.Prefer, 'outlook.timezone="UTC"'].filter(Boolean).join(", ") } }
+  );
+  if (res.status === 404) return void 0;
+  if (!res.ok) throw await apiError("Outlook could not read the meeting request", res);
+  return outlookInviteOf(account, await res.json(), Date.parse(sentAt) || Date.now());
+}
+/** The invitations among Outlook mail, newest per conversation; a request Outlook won't give is left out. */
+async function readOutlookInvites(account, headers, mapped) {
+  const invites = /* @__PURE__ */ new Map();
+  const requests = mapped.filter(({ m, msg }) => !msg.isMe && /eventMessage/i.test(m["@odata.type"] ?? ""));
+  await forEachWithConcurrency(requests, GRAPH_LOOKUP_CONCURRENCY, async ({ m, msg }) => {
+    let invite;
+    try {
+      invite = await readOutlookInvite(account, headers, m.id, msg.sentAt);
+    } catch (err) {
+      if (failsTheAccount(err)) throw err;
+      console.warn(`[sync] ${account.email}: meeting request ${m.id}:`, err instanceof Error ? err.message : err);
+    }
+    const known = invites.get(msg.threadId);
+    if (invite && (!known || known.sentAt < msg.sentAt)) invites.set(msg.threadId, { invite, sentAt: msg.sentAt });
+  });
+  return new Map([...invites].map(([threadId, { invite }]) => [threadId, invite]));
+}
 async function answerInOutlook(token, account, data) {
   const headers = { Authorization: `Bearer ${token}` };
   const baseUrl = outlookEventsUrl(account, data.calendarId);
-  let eventId = data.externalEventId;
+  let eventId = data.externalEventId ?? data.invite.outlookEventId;
   if (!eventId && data.invite.uid) {
     const filter = `iCalUId eq '${data.invite.uid.replace(/'/g, "''")}'`;
     const found = await fetchWithTimeout(
@@ -24747,9 +25003,11 @@ async function sendInviteReply(db, account, secret2, data) {
   if (!SINGLE_ADDRESS.test(organizer)) return;
   const ics = buildItipRsvpReplyIcs({
     uid: data.invite.uid ?? data.invite.eventId,
+    ...data.invite.recurrenceId ? { recurrenceId: data.invite.recurrenceId } : {},
     title: data.invite.title,
-    startAt: data.invite.startAt,
-    endAt: data.invite.endAt,
+    // A repeating meeting is answered as the series, which starts at its first time.
+    startAt: data.invite.repeats?.startAt ?? data.invite.startAt,
+    endAt: data.invite.repeats?.endAt ?? data.invite.endAt,
     isAllDay: data.invite.isAllDay,
     sequence: data.invite.sequence,
     organizerEmail: organizer,

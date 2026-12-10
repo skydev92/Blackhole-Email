@@ -204,13 +204,22 @@ function InviteCard({ thread, invite }) {
     h = useAppStore((s) => s.setSurface),
     b = useAppStore((s) => s.inspectEvent),
     o = useCalendarTimeZone(),
-    d = Date.parse(invite.endAt),
-    r = invite.isAllDay ? Date.parse(invite.startAt) : O(invite.startAt, o).getTime(),
-    x = invite.isAllDay ? d : O(invite.endAt, o).getTime(),
+    copies = React.useMemo(() => p.filter((n) => P(n, thread.accountId, invite)), [p, thread.accountId, invite]),
+    // A repeating meeting shows its next time on the calendar; the invitation's is the one next when it was sent.
+    next =
+      invite.recurring && !invite.recurrenceId
+        ? copies
+            .filter((n) => Date.parse(n.endAt) > Date.now())
+            .reduce((a, n) => (a && a.startAt <= n.startAt ? a : n), undefined)
+        : undefined,
+    when = next ?? invite,
+    d = Date.parse(when.endAt),
+    r = invite.isAllDay ? Date.parse(when.startAt) : O(when.startAt, o).getTime(),
+    x = invite.isAllDay ? d : O(when.endAt, o).getTime(),
     l = invite.method === "cancel",
     y = !l && d > Date.now(),
     { copy, others, clashes } = React.useMemo(() => {
-      const s = p.filter((n) => P(n, thread.accountId, invite)),
+      const s = copies,
         M = new Map(m.map((n) => [n.id, n])),
         F = new Date(r),
         S = p
@@ -220,11 +229,11 @@ function InviteCard({ thread, invite }) {
           .map((n) => convertEventToTimeZone(n, o))
           .filter((n) => overlapsDay(n.startAt, n.endAt, F));
       return {
-        copy: s.find((n) => n.externalEventId) ?? s[0],
+        copy: next ?? s.find((n) => n.externalEventId) ?? s[0],
         others: S,
         clashes: invite.isAllDay || l ? [] : S.filter((n) => Date.parse(n.startAt) < x && Date.parse(n.endAt) > r),
       };
-    }, [p, m, thread.accountId, invite, r, x, l, o]),
+    }, [p, m, copies, next, invite, r, x, l, o]),
     N = copy?.rsvp ?? invite.rsvp,
     I = invite.organizerName || invite.organizer,
     w = invite.meetingUrl ?? copy?.meetingUrl,
@@ -241,7 +250,7 @@ function InviteCard({ thread, invite }) {
       ? L(new Date(r), new Date(x))
         ? `${longDateFormatter.format(r)} · All day`
         : `${longDateFormatter.format(r)} – ${longDateFormatter.format(x)}`
-      : `${longDateFormatter.format(r)} · ${formatTimeRangeWithZone(invite.startAt, invite.endAt, o)}`;
+      : `${longDateFormatter.format(r)} · ${formatTimeRangeWithZone(when.startAt, when.endAt, o)}`;
   return (
     <section
       aria-label="Meeting invitation"

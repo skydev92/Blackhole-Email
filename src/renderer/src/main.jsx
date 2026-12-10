@@ -10664,13 +10664,13 @@ function getAccessDeniedMessage(e, t) {
   return `${e.email} is set to ${accessLevelLabels[getAccountAccessLevel(e)]} in Settings › Accounts. Set it to ${r} to ${accessActionDescriptions[t]}.`;
 }
 function isMatchingCalendarEvent(e, t, o) {
-  return e.readOnly
-    ? false
-    : e.id === o.eventId
-      ? true
-      : e.accountId !== t
-        ? false
-        : (!!o.uid && e.iCalUid === o.uid) || (e.title === o.title && e.startAt === o.startAt && e.endAt === o.endAt);
+  if (e.readOnly) return false;
+  if (e.id === o.eventId) return true;
+  if (e.accountId !== t) return false;
+  const sameTimes = e.title === o.title && e.startAt === o.startAt && e.endAt === o.endAt;
+  if (!o.uid || e.iCalUid !== o.uid) return sameTimes;
+  // An invitation to one time of a repeating meeting is that time, not the others sharing its UID.
+  return !o.recurrenceId || e.recurrenceId === o.recurrenceId || e.series?.originalStartAt === o.recurrenceId || e.startAt === o.startAt;
 }
 const rsvpResponseLabels = {
   accepted: "Yes",
