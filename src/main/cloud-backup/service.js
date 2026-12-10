@@ -43,12 +43,6 @@ function claimsOf(idToken) {
   }
 }
 
-/**
- * Cloud backup for this Mac: turning it on, backing up, restoring on an empty Mac. Everything it
- * touches comes in through `deps`, so it runs the same under the app and under a script:
- * `store` ({ db, inTransaction }), `seal` and `unseal` (this Mac's protected storage), `send`
- * (fetch), `vaultBase`, `signIn`, `mainAccount`, `hasRealAccounts`, `startFirstSyncs`, `onChange`.
- */
 export function createCloudBackup(deps) {
   const { store, seal, unseal, send = fetch, vaultBase, appVersion, platform, deviceName, endpoints = {}, now = () => new Date() } = deps;
   const db = store.db;

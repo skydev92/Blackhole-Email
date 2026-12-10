@@ -50,10 +50,6 @@ function decrypt(key, iv, body, tag, aad) {
   return Buffer.concat([decipher.update(body), decipher.final()]);
 }
 
-/**
- * `payload` as the bytes of a snapshot file: BHEV1, a 4-byte header length, the header JSON, then
- * the gzipped payload encrypted with a fresh data key, which the header carries under `backupKey`.
- */
 export function sealSnapshot({ payload, backupKey, vaultId, snapshotVersion, createdAt }) {
   checkKey(backupKey);
   const dataKey = randomBytes(KEY_BYTES);
@@ -108,12 +104,6 @@ export function readSnapshotHeader(bytes) {
   return { header, body: file.subarray(start + headerLength) };
 }
 
-/**
- * The payload of a snapshot file. It must be the vault `vaultId` (and, when given, the version
- * `snapshotVersion`): the header's own claims are checked against what the caller expects, and
- * both are part of what the encryption authenticates, so a file moved between vaults or versions
- * doesn't open.
- */
 export function openSnapshot(bytes, backupKey, { vaultId, snapshotVersion }) {
   checkKey(backupKey);
   const { header, body } = readSnapshotHeader(bytes);

@@ -71,7 +71,6 @@ function withoutTimesOfSyncedSeries(events, series) {
   return events.filter((event) => !event.id.startsWith(SERIES_TIME_PREFIX) || mine.some((prefix) => event.id.startsWith(prefix)));
 }
 
-/** The tables that go in a backup, as they are on this Mac without anything sealed. */
 export function readTables(db) {
   const tables = {};
   for (const spec of TABLES) tables[spec.name] = readRows(db, spec);
@@ -84,7 +83,6 @@ export function readTables(db) {
   return tables;
 }
 
-/** A hash of what a backup would hold apart from sign-ins and what changes with every sync. */
 export function fingerprint(db) {
   const tables = readTables(db);
   tables.contacts = tables.contacts.map(({ last_interaction_at: _at, ...row }) => ({ ...row, payload: withoutFields(row.payload, VOLATILE_CONTACT_FIELDS) }));
@@ -137,11 +135,6 @@ async function readSecrets(db, unseal, skipped) {
   return secrets;
 }
 
-/**
- * Everything a backup holds, with the sign-ins and passwords opened by `unseal` (the Mac's
- * protected storage) so they can be sealed again under the backup key. `skipped` lists secrets
- * that couldn't be opened and so aren't in it; protected storage being away throws instead.
- */
 export async function exportPayload(db, { unseal, appVersion, now = () => new Date() }) {
   const skipped = [];
   const tables = readTables(db);
@@ -175,11 +168,6 @@ function accountRow(row, now) {
   return { ...row, payload: JSON.stringify({ ...account, unreadCount: 0, syncStatus: "syncing", lastSyncedAt: now }) };
 }
 
-/**
- * Replaces this Mac's backed-up data with `payload`'s, in one transaction. The sign-ins and
- * passwords are sealed with `seal` (this Mac's protected storage) first, so a failure to seal
- * changes nothing. Mail, sync cursors, the outbox and this Mac's backup settings are left alone.
- */
 export async function importPayload(db, payload, { seal, inTransaction, now = () => new Date() }) {
   checkPayload(payload);
   const { tables, secrets } = payload;

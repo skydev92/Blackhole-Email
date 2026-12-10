@@ -30,7 +30,6 @@ async function checked(res, what) {
   throw new KeyStoreError(res.status, denied ? `Blackhole Email wasn’t allowed to ${what} in your account’s app folder.` : `Couldn’t ${what} in your account’s app folder (${res.status}).`);
 }
 
-/** The backup key file in the hidden Google Drive app data folder. */
 export function googleDriveKeyStore({ accessToken, send = fetch, driveUrl = "https://www.googleapis.com" }) {
   const headers = { authorization: `Bearer ${accessToken}` };
   const timeout = () => AbortSignal.timeout(30_000);
@@ -73,7 +72,6 @@ export function googleDriveKeyStore({ accessToken, send = fetch, driveUrl = "htt
   };
 }
 
-/** The backup key file in a personal Microsoft account's OneDrive app folder. */
 export function onedriveKeyStore({ accessToken, send = fetch, graphUrl = "https://graph.microsoft.com/v1.0" }) {
   const headers = { authorization: `Bearer ${accessToken}` };
   const file = `${graphUrl}/me/drive/special/approot:/${KEY_FILE}`;

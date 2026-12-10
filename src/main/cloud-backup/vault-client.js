@@ -36,10 +36,6 @@ function uploadTimeoutMs(bytes) {
   return Math.min(30_000 + Math.ceil(bytes / (48 * 1024)) * 1000, 20 * 60_000);
 }
 
-/**
- * The Blackhole cloud (JMS) vault API for one Mac. `send` is fetch, or the app's proxy-aware
- * fetch; `deviceToken` is set once this Mac is enrolled.
- */
 export function createVaultClient({ baseUrl, send = fetch, deviceToken = null }) {
   async function call(method, path, { json, body, headers = {}, auth = true, timeoutMs = 30_000 } = {}) {
     const init = { method, headers: { ...headers }, signal: AbortSignal.timeout(timeoutMs) };
