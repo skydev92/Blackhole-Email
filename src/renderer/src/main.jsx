@@ -7669,6 +7669,8 @@ const createComposeSlice = (e, t) => ({
           p = await centralControlApi.aiComposeAssist({
             mode: o,
             threadId: s.replyToThreadId,
+            subject: s.subject,
+            to: s.to,
             draftBody: s.body,
             signatureAdded: s.includeSignature && !!h?.signature?.trim(),
             ...(r

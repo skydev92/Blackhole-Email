@@ -3684,6 +3684,10 @@ ${thread2.messages.map((m) => `From ${m.isMe ? "me" : `${m.senderName} <${m.send
 ${m.bodyParagraphs.join("\n")}`).join("\n---\n")}` : "";
     const noSignOff = input.signatureAdded && input.mode !== "summarize_thread" ? " End the email without a sign-off or name: my signature is added after it." : "";
     const instruction = input.customInstruction?.trim() ?? "";
+    const draftHeader = [
+      typeof input.subject === "string" && input.subject.trim() ? `Subject: ${input.subject.trim()}` : "",
+      typeof input.to === "string" && input.to.trim() ? `To: ${input.to.trim()}` : ""
+    ].filter(Boolean).join("\n");
     const followInstruction = instruction ? " Follow the user's Instruction closely." : "";
     const text2 = await completeWithProvider(
       db,
@@ -3694,7 +3698,10 @@ ${m.bodyParagraphs.join("\n")}`).join("\n---\n")}` : "";
 ${instruction ? `Instruction: ${instruction}
 ` : ""}${threadCtx}
 
-Current Draft:
+${draftHeader ? `Draft headers (context only, not part of the body):
+${draftHeader}
+
+` : ""}Current Draft:
 ${currentText}`
       },
       onProgress

@@ -17,6 +17,7 @@ import {
   CalendarClock,
   FileText,
   FilePenLine,
+  PenLine,
   Check,
   CalendarDays,
   SendHorizonal,
@@ -348,7 +349,8 @@ function SparkComposerDock() {
     [k, G] = React.useState(""),
     [ve, Q] = React.useState(false),
     V = useAppStore((s) => s.surface === "calendar"),
-    [q, L] = React.useState(false);
+    [q, L] = React.useState(false),
+    [aiPrompt, setAiPrompt] = React.useState(null);
   V && q && L(false);
   const _ = React.useRef(null),
     H = accounts.find((s) => s.id === compose.accountId),
@@ -421,8 +423,13 @@ function SparkComposerDock() {
           {...dropProps}
           className={b(
             "app-no-drag fixed right-4 bottom-2 z-30 flex flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground overscroll-contain spark-floating-shadow",
-            compose.expanded ? "w-[680px] max-w-[calc(100vw-5rem)]" : "w-[490px] max-w-[calc(100vw-5rem)]",
+            "max-w-[calc(100vw-5rem)]",
           )}
+          style={
+            compose.expanded
+              ? { width: 960, height: "min(880px, calc(100vh - 1.5rem))" }
+              : { width: 600 }
+          }
         >
           <FileDropOverlay
             shown={dragging}
@@ -446,7 +453,7 @@ function SparkComposerDock() {
                 })
               }
               placeholder="Subject…"
-              className="min-w-0 flex-1 rounded bg-transparent text-[13px] font-bold text-foreground placeholder:font-normal placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="min-w-0 flex-1 rounded bg-transparent text-[13px] font-bold text-foreground placeholder:font-normal placeholder:text-muted-foreground focus:outline-none"
             />
             <div className="-mr-1.5 flex shrink-0 items-center gap-0.5 text-muted-foreground">
               <button
@@ -502,7 +509,7 @@ function SparkComposerDock() {
                 })
               }
               placeholder="recipient@domain.com…"
-              className="min-w-0 flex-1 rounded bg-transparent font-medium text-primary placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="min-w-0 flex-1 rounded bg-transparent font-medium text-primary placeholder:text-muted-foreground focus:outline-none"
             />
             <button
               type="button"
@@ -609,7 +616,7 @@ function SparkComposerDock() {
               </button>
             </div>
           )}
-          <div className="px-4 py-1">
+          <div className={b("px-4 py-1", compose.expanded && "flex min-h-0 flex-1 flex-col")}>
             <label htmlFor="spark-compose-body" className="sr-only">
               Email body
             </label>
@@ -617,7 +624,7 @@ function SparkComposerDock() {
               ref={_}
               id="spark-compose-body"
               name="body"
-              rows={compose.expanded ? 10 : 5}
+              rows={10}
               value={compose.body}
               readOnly={composeAiBusy}
               aria-busy={composeAiBusy}
@@ -638,7 +645,7 @@ function SparkComposerDock() {
                   }));
               }}
               placeholder="Enter text…"
-              className="w-full resize-none rounded bg-transparent text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className={b("w-full resize-none rounded bg-transparent text-[13px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none", compose.expanded && "min-h-0 flex-1")}
             />
             <div className="mt-1 flex items-center justify-between gap-2">
               <button
@@ -711,7 +718,64 @@ function SparkComposerDock() {
               )}
             </div>
           )}
+          {aiPrompt !== null ? (
+            <form
+              className="flex items-center gap-1.5 px-4 pt-2 pb-2.5"
+              onSubmit={(s) => {
+                s.preventDefault();
+                runComposeAiAssist("generate", aiPrompt.trim() || undefined).then((ok) => {
+                  ok && (setAiPrompt(null), _.current?.focus());
+                });
+              }}
+            >
+              <Sparkles aria-hidden="true" className={b("size-3.5 shrink-0 text-ai", composeAiBusy && "animate-pulse")} />
+              <label htmlFor="spark-compose-ai-prompt" className="sr-only">
+                What should +ai write?
+              </label>
+              <input
+                id="spark-compose-ai-prompt"
+                autoFocus={true}
+                autoComplete="off"
+                value={aiPrompt}
+                readOnly={composeAiBusy}
+                onChange={(s) => setAiPrompt(s.target.value)}
+                onKeyDown={(s) => {
+                  s.key === "Escape" && (s.preventDefault(), s.stopPropagation(), setAiPrompt(null), _.current?.focus());
+                }}
+                placeholder={
+                  d
+                    ? "What should the reply say? e.g. Accept, and ask to move it to Friday"
+                    : "What should the email say? e.g. Ask about the salary range for the role"
+                }
+                className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+              />
+              <button type="submit" disabled={composeAiBusy} className={AI_CHIP_BUTTON_CLASS}>
+                {composeAiBusy ? "Writing…" : "Generate"}
+              </button>
+              <button
+                type="button"
+                aria-label="Close Prompt"
+                title="Close (Esc)"
+                onClick={() => {
+                  setAiPrompt(null);
+                  _.current?.focus();
+                }}
+                className="pressable rounded-full p-1 text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X2 aria-hidden="true" className="size-3.5" />
+              </button>
+            </form>
+          ) : (
           <div className="flex items-center gap-1 overflow-x-auto px-4 pt-2 pb-2.5 [scrollbar-width:none]">
+            <button
+              type="button"
+              disabled={composeAiBusy}
+              onClick={() => setAiPrompt("")}
+              className={b(AI_CHIP_BUTTON_CLASS, "inline-flex items-center gap-1")}
+            >
+              {<PenLine aria-hidden="true" className="size-3 text-ai" />}
+              Write with a prompt
+            </button>
             <button
               type="button"
               disabled={composeAiBusy}
@@ -761,6 +825,7 @@ function SparkComposerDock() {
               </button>
             )}
           </div>
+          )}
           <ShareAvailabilityDialog open={ve} onOpenChange={Q} />
           <ComposerCalendarDialog open={q} onOpenChange={L} returnFocusTo={_} />
           <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5">
@@ -784,8 +849,13 @@ function SparkComposerDock() {
               <AppDropdownMenuContent
                 align="start"
                 className="max-h-(--radix-dropdown-menu-content-available-height) w-56 overflow-y-auto"
+                onCloseAutoFocus={(s) => {
+                  const r = document.getElementById("spark-compose-ai-prompt");
+                  r && (s.preventDefault(), r.focus());
+                }}
               >
                 <AppDropdownMenuLabel>+ai Writer</AppDropdownMenuLabel>
+                <AppDropdownMenuItem onSelect={() => setAiPrompt("")}>Write with a Prompt…</AppDropdownMenuItem>
                 {
                   <AppDropdownMenuItem
                     onSelect={() => {
