@@ -113,9 +113,10 @@ Settings shows this block with the right paths for your computer. Restart Claude
 To skip the editing, pick **Claude Desktop** under **Set up** after making a token, and select **Add to Claude Desktop**. The button shows a spinner while it works. The app:
 
 - adds the `blackhole` server to Claude Desktop's config and keeps every other server in it;
-- the first time it changes the file, saves the old one next to it as `claude_desktop_config.json.blackhole-backup`, readable only by you, and never overwrites that backup later;
+- the first time it changes the file, saves the old one next to it as `claude_desktop_config.json.blackhole-backup`, readable only by you, and never overwrites that backup later. The backup never holds a Blackhole token: the old `blackhole` entry is kept without its `BLACKHOLE_MCP_TOKEN`;
+- if a backup from an older version holds a token, removes the token from it and revokes it, unless it is the token you are connecting now;
 - writes the new config whole and then moves it in place, readable only by you;
-- revokes the token in the `blackhole` entry it replaces, so an old token left in the backup no longer works.
+- revokes the token in the `blackhole` entry it replaces.
 
 Then quit and reopen Claude Desktop.
 

@@ -156,6 +156,54 @@ function domainOf(name) {
 
 const publicClient = ({ registration: _r, secretCipher: _s, ...client }) => client;
 
+const desktopToken = (config) => config?.mcpServers?.blackhole?.env?.BLACKHOLE_MCP_TOKEN;
+
+/** A Claude Desktop config's text without the Blackhole token; the same text when it has none. */
+function withoutDesktopToken(text, config) {
+  if (desktopToken(config) === void 0) return text;
+  const { BLACKHOLE_MCP_TOKEN: _token, ...env } = config.mcpServers.blackhole.env;
+  const blackhole = { ...config.mcpServers.blackhole, env };
+  return `${JSON.stringify({ ...config, mcpServers: { ...config.mcpServers, blackhole } }, null, 2)}\n`;
+}
+
+/** Writes a whole file beside `target` at 0600, then moves it in place. */
+async function replacePrivately(target, text) {
+  const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temp, text, { mode: 0o600 });
+    await chmod(temp, 0o600);
+    await rename(temp, target);
+  } catch (err) {
+    await rm(temp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Keeps the first Claude Desktop config it changes beside it, private, and never with a Blackhole
+ * token. A backup an older build left holding one is rewritten without it, but never through a
+ * link. Returns that token, for the caller to revoke.
+ */
+async function keepDesktopBackup(backupPath, old, config) {
+  const made = await writeFile(backupPath, withoutDesktopToken(old, config), { mode: 0o600, flag: "wx" }).then(
+    () => true,
+    (err) => (err.code === "EEXIST" ? false : Promise.reject(err))
+  );
+  if (made || !(await lstat(backupPath)).isFile()) return null;
+  await chmod(backupPath, 0o600);
+  const text = await readFile(backupPath, "utf8");
+  let saved;
+  try {
+    saved = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const token = desktopToken(saved);
+  if (token === void 0) return null;
+  await replacePrivately(backupPath, withoutDesktopToken(text, saved));
+  return token;
+}
+
 /**
  * The AI agent integration: the MCP server, its clients, approvals, audit log and undo, started
  * and stopped with the "Allow AI agents" switch.
@@ -351,8 +399,9 @@ export function createAgentIntegration(ctx) {
 
   /**
    * Adds this app as the "blackhole" server in Claude Desktop's config, through the stdio bridge,
-   * keeping every other server. The first config it changes is kept beside it, private, and the
-   * token of the entry it replaces is revoked. The new file is written whole, then moved in place.
+   * keeping every other server. The first config it changes is kept beside it, private and without
+   * its token. The tokens of the entry it replaces and of an older backup are revoked. The new file
+   * is written whole, then moved in place.
    */
   async function connectClaudeDesktop(token) {
     if (auth.authenticate(token).error) throw new Error("That token isn’t valid any more. Make a new one and try again.");
@@ -371,24 +420,13 @@ export function createAgentIntegration(ctx) {
     const updated = { ...config, mcpServers: { ...config.mcpServers, blackhole: server } };
     await mkdir(dirname(configPath), { recursive: true });
     const backupPath = old === null ? null : `${configPath}.blackhole-backup`;
-    if (backupPath) {
-      await writeFile(backupPath, old, { mode: 0o600, flag: "wx" }).catch((err) => (err.code === "EEXIST" ? void 0 : Promise.reject(err)));
-      // An older build's backup may be readable by others: tighten it, but never through a link.
-      if ((await lstat(backupPath)).isFile()) await chmod(backupPath, 0o600);
-    }
-    const target = await realpath(configPath).catch(() => configPath);
-    const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
-    try {
-      await writeFile(temp, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
-      await chmod(temp, 0o600);
-      await rename(temp, target);
-    } catch (err) {
-      await rm(temp, { force: true });
-      throw err;
-    }
-    const previous = auth.authenticate(config.mcpServers?.blackhole?.env?.BLACKHOLE_MCP_TOKEN);
+    const backupToken = backupPath ? await keepDesktopBackup(backupPath, old, config) : null;
+    await replacePrivately(await realpath(configPath).catch(() => configPath), `${JSON.stringify(updated, null, 2)}\n`);
     const current = auth.authenticate(token);
-    if (!previous.error && previous.client.kind === "token" && previous.client.id !== current.client?.id) auth.revokeClient(previous.client.id);
+    for (const replaced of [desktopToken(config), backupToken]) {
+      const found = auth.authenticate(replaced);
+      if (!found.error && found.client.kind === "token" && found.client.id !== current.client?.id) auth.revokeClient(found.client.id);
+    }
     return { configPath, backupPath, replaced: Boolean(config.mcpServers?.blackhole) };
   }
 

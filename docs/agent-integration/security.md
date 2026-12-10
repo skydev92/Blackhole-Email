@@ -129,8 +129,9 @@ The Settings page writes outside the app's own data folder only when you select 
 - **Download skills (.zip)** saves one ZIP of the skills where you pick: a `<name>/SKILL.md` folder per skill, plus `claude-desktop/<name>.zip` for each skill, because Claude Desktop uploads one skill per ZIP.
 - **Add to Claude Desktop** changes Claude Desktop's `claude_desktop_config.json`. It adds or updates only the `blackhole` server and keeps the rest. If the file isn't valid JSON, it is left alone. The token is written into that file as plain text, because Claude Desktop passes it to the bridge, so:
   - the new config is written whole to a temporary file with mode 0600 and moved in place;
-  - the first config it changes is kept as `claude_desktop_config.json.blackhole-backup` with mode 0600, and a later click never overwrites that backup;
-  - the token in the `blackhole` entry it replaces is revoked, so the copy in the backup stops working.
+  - the first config it changes is kept as `claude_desktop_config.json.blackhole-backup` with mode 0600, without the `BLACKHOLE_MCP_TOKEN` of its `blackhole` entry, and a later click never overwrites that backup;
+  - a backup an older build left holding a token is rewritten without it, at mode 0600, through a temporary file. A backup that is a link is left alone;
+  - the token in the `blackhole` entry it replaces is revoked, and so is a token found in an older backup, unless it is the token being connected now. Only personal tokens are revoked this way.
 
 ## Audit log
 
