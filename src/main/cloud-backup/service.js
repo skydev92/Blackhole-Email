@@ -14,6 +14,7 @@ const RESTORE_HOLD_MS = 15 * 60_000;
 
 const FAMILY = { gmail: "google", outlook: "microsoft" };
 const NEEDS_MAIN = "Cloud backup needs a Google or Microsoft account as your main account. Choose one in Settings, then try again.";
+const FOREIGN_BACKUP = "A cloud backup made on another Mac already exists for this account. Keep this Mac’s data to replace it, or stop cloud backup on this Mac.";
 const NOT_EMPTY = "A restore starts from an empty Blackhole Email. Remove your accounts first, or use this Mac as it is.";
 
 const initialState = () => ({
@@ -34,6 +35,9 @@ const initialState = () => ({
   lastAttemptAt: null,
   lastFingerprint: null
 });
+
+const sameAddress = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+const signInAddresses = (claims) => [claims.email, claims.preferred_username].filter((address) => typeof address === "string" && address);
 
 function claimsOf(idToken) {
   try {
@@ -156,11 +160,15 @@ export function createCloudBackup(deps) {
     const { nonce } = await anon.challenge();
     const session = await deps.signIn({ provider: family, nonce, loginHint: main.email });
     const claims = claimsOf(session.idToken);
-    if (family === "google" && claims.email && claims.email.toLowerCase() !== main.email.toLowerCase()) {
-      throw new Error(`Sign in with ${main.email}, your main account, to turn on cloud backup.`);
-    }
+    const wrongAccount = new Error(`Sign in with ${main.email}, your main account, to turn on cloud backup.`);
+    const addresses = signInAddresses(claims);
+    if (addresses.length && !addresses.some((address) => sameAddress(address, main.email))) throw wrongAccount;
     const enrolled = await anon.enroll({ idToken: session.idToken, nonce, create: true, device: deviceInfo(state) });
     const client = createVaultClient({ baseUrl: vaultBase, send, deviceToken: enrolled.deviceToken });
+    if (![...addresses, enrolled.email].some((address) => sameAddress(address, main.email))) {
+      await client.removeDevice(enrolled.deviceId).catch(() => void 0);
+      throw wrongAccount;
+    }
     const folder = folderStore(enrolled.provider, session);
     let key = state.vaultId === enrolled.vaultId ? await readKey() : null;
     key ??= await keyFromFolder(folder, enrolled.vaultId);
@@ -179,21 +187,23 @@ export function createCloudBackup(deps) {
       }
     }
     await saveKey(key);
+    const ours = state.vaultId === enrolled.vaultId && state.lastVersion === enrolled.latest?.version;
+    const foreign = Boolean(enrolled.latest) && !ours;
     saveState({
       enabled: true,
-      state: "on",
+      state: foreign ? "conflict" : "on",
       vaultId: enrolled.vaultId,
       deviceId: enrolled.deviceId,
       deviceToken: await seal(enrolled.deviceToken),
       provider: enrolled.provider,
       email: enrolled.email,
       keyLocation,
-      lastVersion: enrolled.latest?.version ?? 0,
-      lastError: null,
+      lastVersion: foreign ? 0 : (enrolled.latest?.version ?? 0),
+      lastError: foreign ? FOREIGN_BACKUP : null,
       lastErrorStatus: null,
       lastFingerprint: null
     });
-    return backupNow();
+    return foreign ? statusOf(readState()) : backupNow();
   }
 
   async function runBackup() {
@@ -260,7 +270,7 @@ export function createCloudBackup(deps) {
     if (deleteCloudCopy) await client.removeVault();
     else await client.removeDevice(state.deviceId).catch(() => void 0);
     if (deleteCloudCopy) db.prepare("DELETE FROM meta WHERE key = ?").run(KEY_META);
-    saveState({ ...initialState(), clientDeviceId: state.clientDeviceId, ...(deleteCloudCopy ? {} : { vaultId: state.vaultId, provider: state.provider, email: state.email, keyLocation: state.keyLocation }) });
+    saveState({ ...initialState(), clientDeviceId: state.clientDeviceId, ...(deleteCloudCopy ? {} : { vaultId: state.vaultId, provider: state.provider, email: state.email, keyLocation: state.keyLocation, lastVersion: state.lastVersion }) });
     devices = { list: null, at: 0 };
     return statusOf(readState());
   }
