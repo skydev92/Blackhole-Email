@@ -13,10 +13,11 @@ import {
   AppSelectGroup,
   AppSelectItem,
   formatMonthDayTime,
+  agentRequestsDialog,
 } from "../main.jsx";
 import { Switch } from "./switch.jsx";
 import { GrantPicker } from "./AgentRequests.jsx";
-import { snippets } from "./agent-ui.js";
+import { droppedEdits, snippets } from "./agent-ui.js";
 
 const INPUT_CLASS = "field h-8 w-full rounded-lg bg-card px-2.5 text-xs",
   TEXTAREA_CLASS = "field w-full rounded-lg bg-card px-2.5 py-2 text-xs",
@@ -55,9 +56,9 @@ async function copy(text, what) {
   useAppStore.getState().showUndoBanner(`Copied ${what}`);
 }
 
-function CopyButton({ text, what }) {
+function CopyButton({ text, what, label }) {
   return (
-    <AppButton type="button" size="sm" variant="outline" onClick={() => copy(text, what)}>
+    <AppButton type="button" size="sm" variant="outline" aria-label={label} onClick={() => copy(text, what)}>
       <Copy aria-hidden="true" />
       Copy
     </AppButton>
@@ -151,30 +152,34 @@ function ServerCard({ state, reload }) {
               {status.error}
             </p>
           ) : null}
-          <div className="flex flex-wrap items-center gap-2">
-            {status.url ? <CopyButton text={status.url} what="the address" /> : null}
-            <label htmlFor="agent-port" className="ml-auto text-foreground">
-              Port
-            </label>
-            <input
-              id="agent-port"
-              value={port}
-              inputMode="numeric"
-              onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
-              className="field h-7 w-24 rounded-lg bg-card px-2.5 text-xs"
-            />
-            <AppButton
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || Number(port) === settings.port}
-              onClick={() => run(() => centralControlApi.agentSaveSettings({ port: Number(port) }), "Couldn’t change the port")}
-            >
-              Change
-            </AppButton>
-          </div>
+          {status.url ? (
+            <div>
+              <CopyButton text={status.url} what="the address" label="Copy server address" />
+            </div>
+          ) : null}
         </div>
       ) : null}
+      <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+        <label htmlFor="agent-port" className="text-foreground">
+          Port
+        </label>
+        <input
+          id="agent-port"
+          value={port}
+          inputMode="numeric"
+          onChange={(e) => setPort(e.target.value.replace(/\D/g, "").slice(0, 5))}
+          className="field h-7 w-24 rounded-lg bg-card px-2.5 text-xs"
+        />
+        <AppButton
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy || !port || (Number(port) === settings.port && !status.usingFallbackPort)}
+          onClick={() => run(() => centralControlApi.agentSaveSettings({ port: Number(port) }), "Couldn’t change the port")}
+        >
+          Change
+        </AppButton>
+      </div>
       {error ? (
         <p role="alert" className={ERROR_CLASS}>
           {error}
@@ -188,13 +193,18 @@ function SetupCard({ state, token }) {
   const list = snippets(state, token),
     [chosen, setChosen] = React.useState(list[0].id),
     [message, setMessage] = React.useState(null),
+    [connecting, setConnecting] = React.useState(false),
     shown = list.find((s) => s.id === chosen) ?? list[0],
     connectDesktop = async () => {
+      setConnecting(true);
+      setMessage(null);
       try {
         const out = await centralControlApi.agentConnectClaudeDesktop(token);
         setMessage({ error: false, text: `${out.replaced ? "Updated" : "Added"} Blackhole Email in ${out.configPath}. Quit and reopen Claude Desktop to connect.` });
       } catch (err) {
         setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t change Claude Desktop’s config") });
+      } finally {
+        setConnecting(false);
       }
     };
   return (
@@ -216,16 +226,26 @@ function SetupCard({ state, token }) {
           </AppSelectContent>
         </Select>
         <span className="ml-auto">
-          <CopyButton text={shown.text} what={`the ${shown.label} setup`} />
+          <CopyButton
+            text={shown.text}
+            what={`the ${shown.label} setup`}
+            label={shown.id === "prompt" ? "Copy setup prompt" : `Copy ${shown.label} setup`}
+          />
         </span>
       </div>
+      {state.appTranslocated ? (
+        <p role="status" className={NOTE_CLASS}>
+          macOS is running this app from a temporary copy, so the setup below stops working once you quit. Move Blackhole
+          Email to your Applications folder, open it from there, then set up your agents.
+        </p>
+      ) : null}
       <p className="text-[11px] text-muted-foreground">{shown.note}</p>
       <pre className={CODE_CLASS}>{shown.text}</pre>
       {!token ? <p className="text-[11px] text-muted-foreground">Make a token below and it’s filled in here.</p> : null}
       {shown.id === "claude-desktop" && token ? (
         <div>
-          <AppButton type="button" size="sm" variant="outline" onClick={connectDesktop}>
-            Add to Claude Desktop
+          <AppButton type="button" size="sm" variant="outline" disabled={connecting} onClick={connectDesktop}>
+            {connecting ? <Spinner size={14} tone="current" /> : null}Add to Claude Desktop
           </AppButton>
         </div>
       ) : null}
@@ -274,7 +294,7 @@ function TokenCard({ state, reload, onToken }) {
           <p className={NOTE_CLASS}>Copy it now: it won’t be shown again. The setup above has it filled in.</p>
           <div className="flex items-center gap-2">
             <span className={`${INLINE_CODE_CLASS} min-w-0 flex-1 truncate`}>{made.token}</span>
-            <CopyButton text={made.token} what="the token" />
+            <CopyButton text={made.token} what="the token" label="Copy token" />
           </div>
         </div>
       ) : null}
@@ -287,16 +307,88 @@ function TokenCard({ state, reload, onToken }) {
   );
 }
 
-function ClientRow({ client, state, reload, first }) {
-  const [open, setOpen] = React.useState(false),
-    [name, setName] = React.useState(client.name),
+/** The edit form for one client. It starts from what's saved, so closing it drops unsaved edits. */
+function ClientEditor({ client, state, busy, onSave }) {
+  const [name, setName] = React.useState(client.name),
     [scopes, setScopes] = React.useState(client.scopes),
     [accounts, setAccounts] = React.useState(client.accountIds),
     [autoSend, setAutoSend] = React.useState(client.policy?.autoSend ?? "off"),
     [domains, setDomains] = React.useState((client.policy?.domains ?? []).join(", ")),
-    [folders, setFolders] = React.useState((client.attachmentFolders ?? []).join("\n")),
+    [folders, setFolders] = React.useState((client.attachmentFolders ?? []).join("\n"));
+  return (
+    <div className="flex flex-col gap-2.5">
+      <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Client name" className={INPUT_CLASS} />
+      <GrantPicker scopes={state.scopes} accounts={state.accounts} chosenScopes={scopes} chosenAccounts={accounts} onScopes={setScopes} onAccounts={setAccounts} disabled={busy} />
+      <div className="flex flex-col gap-1">
+        <span className="text-xs font-bold text-foreground">Send without asking</span>
+        <Select value={autoSend} onValueChange={setAutoSend}>
+          <SelectTrigger size="sm" aria-label="When this agent may send without asking" className="max-w-64">
+            <SelectValue />
+          </SelectTrigger>
+          <AppSelectContent align="start">
+            <AppSelectGroup>
+              {Object.entries(AUTO_SEND).map(([id, label]) => (
+                <AppSelectItem key={id} value={id}>
+                  {label}
+                </AppSelectItem>
+              ))}
+            </AppSelectGroup>
+          </AppSelectContent>
+        </Select>
+        {autoSend === "domains" ? (
+          <input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com, partner.org" aria-label="Domains it may send to without asking" className={INPUT_CLASS} />
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-xs font-bold text-foreground">Folders it may attach files from</span>
+        <textarea
+          value={folders}
+          rows={2}
+          onChange={(e) => setFolders(e.target.value)}
+          placeholder="One full path per line, such as /Users/you/Documents/Shared"
+          aria-label="Folders it may attach files from"
+          className={TEXTAREA_CLASS}
+        />
+      </div>
+      <div>
+        <AppButton
+          type="button"
+          size="sm"
+          disabled={busy || accounts.length === 0}
+          onClick={() =>
+            onSave({
+              name,
+              scopes,
+              accountIds: accounts,
+              policy: { autoSend, domains: domains.split(/[\s,]+/).filter(Boolean) },
+              attachmentFolders: folders.split("\n").map((f) => f.trim()).filter(Boolean),
+            })
+          }
+        >
+          {busy ? <Spinner size={14} tone="current" /> : null}Save
+        </AppButton>
+      </div>
+    </div>
+  );
+}
+
+function ClientRow({ client, state, reload, first }) {
+  const [open, setOpen] = React.useState(false),
+    [confirmRevoke, setConfirmRevoke] = React.useState(false),
+    [notice, setNotice] = React.useState(null),
     { busy, error, run } = useAction(reload),
-    revoked = client.status === "revoked";
+    revoked = client.status === "revoked",
+    save = async (edit) => {
+      const saved = await run(() => centralControlApi.agentUpdateClient(client.id, edit), "Couldn’t save it");
+      if (!saved) return;
+      setOpen(false);
+      const dropped = droppedEdits(edit, saved),
+        left = [
+          dropped.domains.length ? `domains it couldn’t read (${dropped.domains.join(", ")})` : null,
+          dropped.folders.length ? `folders that aren’t full paths (${dropped.folders.join(", ")})` : null,
+        ].filter(Boolean);
+      setNotice(left.length ? `Saved, without ${left.join(" and ")}.` : null);
+    };
   return (
     <li className={first ? "flex flex-col gap-2" : "flex flex-col gap-2 border-t border-border pt-2.5"}>
       <div className="flex items-center gap-2">
@@ -308,80 +400,39 @@ function ClientRow({ client, state, reload, first }) {
             {` · ${client.scopes.length} permissions · ${client.accountIds.length} accounts`}
           </span>
         </div>
-        {!revoked ? (
+        {!revoked && !confirmRevoke ? (
           <>
-            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={LINK_CLASS}>
+            <button type="button" aria-expanded={open} onClick={() => (setOpen(!open), setNotice(null))} className={LINK_CLASS}>
               {open ? "Close" : "Edit"}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => run(() => centralControlApi.agentRevokeClient(client.id), "Couldn’t revoke it")}
-              className={DANGER_LINK_CLASS}
-            >
+            <button type="button" disabled={busy} onClick={() => setConfirmRevoke(true)} className={DANGER_LINK_CLASS}>
               Revoke
             </button>
           </>
         ) : null}
       </div>
-      {open && !revoked ? (
-        <div className="flex flex-col gap-2.5">
-          <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Client name" className={INPUT_CLASS} />
-          <GrantPicker scopes={state.scopes} accounts={state.accounts} chosenScopes={scopes} chosenAccounts={accounts} onScopes={setScopes} onAccounts={setAccounts} disabled={busy} />
-          <div className="flex flex-col gap-1">
-            <span className="text-xs font-bold text-foreground">Send without asking</span>
-            <Select value={autoSend} onValueChange={setAutoSend}>
-              <SelectTrigger size="sm" aria-label="When this agent may send without asking" className="max-w-64">
-                <SelectValue />
-              </SelectTrigger>
-              <AppSelectContent align="start">
-                <AppSelectGroup>
-                  {Object.entries(AUTO_SEND).map(([id, label]) => (
-                    <AppSelectItem key={id} value={id}>
-                      {label}
-                    </AppSelectItem>
-                  ))}
-                </AppSelectGroup>
-              </AppSelectContent>
-            </Select>
-            {autoSend === "domains" ? (
-              <input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com, partner.org" aria-label="Domains it may send to without asking" className={INPUT_CLASS} />
-            ) : null}
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-xs font-bold text-foreground">Folders it may attach files from</span>
-            <textarea
-              value={folders}
-              rows={2}
-              onChange={(e) => setFolders(e.target.value)}
-              placeholder="One full path per line, such as /Users/you/Documents/Shared"
-              aria-label="Folders it may attach files from"
-              className={TEXTAREA_CLASS}
-            />
-          </div>
-          <div>
-            <AppButton
-              type="button"
-              size="sm"
-              disabled={busy || accounts.length === 0}
-              onClick={() =>
-                run(
-                  () =>
-                    centralControlApi.agentUpdateClient(client.id, {
-                      name,
-                      scopes,
-                      accountIds: accounts,
-                      policy: { autoSend, domains: domains.split(/[\s,]+/).filter(Boolean) },
-                      attachmentFolders: folders.split("\n").map((f) => f.trim()).filter(Boolean),
-                    }),
-                  "Couldn’t save it",
-                ).then(() => setOpen(false))
-              }
-            >
-              Save
-            </AppButton>
-          </div>
+      {confirmRevoke && !revoked ? (
+        <div role="alertdialog" aria-label={`Revoke ${client.name}`} className="flex flex-wrap items-center gap-2 text-[11px] text-foreground">
+          <span className="min-w-0 flex-1">Revoke “{client.name}”? It stops working at once and has to be connected again.</span>
+          <AppButton
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => run(() => centralControlApi.agentRevokeClient(client.id), "Couldn’t revoke it").then(() => setConfirmRevoke(false))}
+          >
+            Revoke
+          </AppButton>
+          <AppButton type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirmRevoke(false)}>
+            Keep
+          </AppButton>
         </div>
+      ) : null}
+      {open && !revoked ? <ClientEditor client={client} state={state} busy={busy} onSave={save} /> : null}
+      {notice ? (
+        <p role="status" className={NOTE_CLASS}>
+          {notice}
+        </p>
       ) : null}
       {error ? (
         <p role="alert" className={ERROR_CLASS}>
@@ -425,12 +476,19 @@ function ApprovalsCard({ state }) {
         <div className="min-w-0">
           <span className="text-xs font-semibold text-foreground">Approvals</span>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Sending, inviting people, cancelling meetings, deleting for good and AI rules wait for you. Requests open in
-            their own window and run out after 15 minutes.
+            Sending, inviting people, cancelling meetings, deleting for good and AI rules wait for you. Requests open in a
+            dialog in the main window. Actions run out after 15 minutes, connection requests after 10.
             {pending ? ` ${pending} waiting now.` : ""}
           </p>
         </div>
       </div>
+      {pending ? (
+        <div>
+          <AppButton type="button" size="sm" onClick={() => agentRequestsDialog.setState({ dismissed: [] })}>
+            Answer waiting requests
+          </AppButton>
+        </div>
+      ) : null}
       {state.recentApprovals.length ? (
         <ul className="flex flex-col gap-1 text-[11px]">
           {state.recentApprovals.slice(0, 10).map((a) => (
@@ -529,7 +587,7 @@ function AuditCard({ state }) {
     load = React.useCallback(() => {
       centralControlApi
         .agentAudit({ clientId: clientId === "all" ? undefined : clientId, result: result === "all" ? undefined : result, tool: tool.trim() || undefined, limit: 200 })
-        .then(setRows)
+        .then((found) => (setRows(found), setError(null)))
         .catch((err) => setError(getIpcErrorMessage(err, "Couldn’t read the log")));
     }, [clientId, result, tool]),
     names = Object.fromEntries(state.clients.map((c) => [c.id, c.name]));
@@ -614,8 +672,11 @@ function SkillsCard({ state }) {
     skills = state.skills,
     install = async (target) => {
     try {
-      const out = await centralControlApi.agentInstallSkills(target);
-      setMessage({ error: false, text: `Installed ${out.installed.length} skills in ${out.folder}.` });
+      const out = await centralControlApi.agentInstallSkills(target),
+        skipped = out.skipped?.length
+          ? ` Left ${out.skipped.join(", ")} alone: you have your own skill by that name. Remove or rename yours to install this app’s.`
+          : "";
+      setMessage({ error: false, text: `Installed ${out.installed.length} skills in ${out.folder}.${skipped}` });
     } catch (err) {
       setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t install the skills") });
     }
@@ -623,7 +684,11 @@ function SkillsCard({ state }) {
     download = async () => {
       try {
         const out = await centralControlApi.agentDownloadSkills();
-        if (out) setMessage({ error: false, text: `Saved ${out.count} skills to ${out.file}.` });
+        if (out)
+          setMessage({
+            error: false,
+            text: `Saved ${out.count} skills to ${out.file}. For Claude Code or Codex, unzip it into the skills folder. For Claude Desktop, open it and upload each file in its claude-desktop folder in Customize > Skills, one at a time.`,
+          });
       } catch (err) {
         setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t save the skills") });
       }
@@ -641,7 +706,7 @@ function SkillsCard({ state }) {
             Install for {t.label}
           </AppButton>
         ))}
-        <AppButton type="button" size="sm" variant="outline" title="Every skill in one ZIP file" onClick={download}>
+        <AppButton type="button" size="sm" variant="outline" title="Every skill in one ZIP file, with one ZIP per skill for Claude Desktop" onClick={download}>
           Download skills (.zip)
         </AppButton>
       </div>
@@ -649,7 +714,18 @@ function SkillsCard({ state }) {
         <ul className="flex flex-wrap gap-1 text-[11px]">
           {skills.map((name) => (
             <li key={name}>
-              <button type="button" onClick={() => centralControlApi.agentSkillText(name).then((text) => copy(text, name))} className={LINK_CLASS} title="Copy SKILL.md">
+              <button
+                type="button"
+                onClick={() =>
+                  centralControlApi
+                    .agentSkillText(name)
+                    .then((text) => copy(text, name))
+                    .catch((err) => setMessage({ error: true, text: getIpcErrorMessage(err, `Couldn’t copy ${name}`) }))
+                }
+                className={LINK_CLASS}
+                aria-label={`Copy the ${name} skill`}
+                title="Copy SKILL.md"
+              >
                 {name}
               </button>
             </li>
