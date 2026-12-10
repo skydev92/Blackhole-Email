@@ -42,13 +42,17 @@ export function endpointUrl(env = process.env) {
   return null;
 }
 
+/**
+ * Whether the app that wrote the endpoint file still runs. The app runs as this user, so a
+ * process this user may not signal (EPERM) is someone else's that took over the pid.
+ */
 function isRunning(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch (err) {
-    return err.code === "EPERM";
+  } catch {
+    return false;
   }
 }
 
