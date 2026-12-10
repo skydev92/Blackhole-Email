@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { openApp, waitFor, ALL_SCOPES } from "./support/app.mjs";
@@ -153,6 +153,19 @@ test("the bridge ignores an endpoint file whose pid belongs to another user", { 
   const file = join(app.dir, "endpoint-root-pid.json");
   writeFileSync(file, JSON.stringify({ url: "http://127.0.0.1:1/mcp", pid: 1 }));
   assert.equal(endpointUrl({ BLACKHOLE_ENDPOINT_FILE: file }), null);
+});
+
+test("Add to Claude Desktop never changes a file a backup link points to", { skip: process.platform === "win32" }, async () => {
+  const config = join(app.dir, "Claude", "claude_desktop_config.json");
+  mkdirSync(join(app.dir, "Claude"), { recursive: true });
+  writeFileSync(config, "{}\n");
+  const elsewhere = join(app.dir, "shared-notes.txt");
+  writeFileSync(elsewhere, "notes");
+  chmodSync(elsewhere, 0o644);
+  symlinkSync(elsewhere, `${config}.blackhole-backup`);
+  const { token } = app.integration.createToken({ name: "Desktop link", scopes: ["mail:read"], accountIds: [real] });
+  await app.integration.connectClaudeDesktop(token);
+  assert.equal(statSync(elsewhere).mode & 0o777, 0o644, "the linked file keeps its mode");
 });
 
 async function rawSession(token) {
