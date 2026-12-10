@@ -4095,7 +4095,8 @@ class AiSortingWorker {
         ...group,
         label: AI_PROVIDER_LABELS[group.choice.provider],
         prompt: buildSortingPrompt(
-          batch,
+          // A rule with a provider of its own sends that provider only mail from the accounts it watches.
+          i === 0 ? batch : batch.filter(({ thread: thread2 }) => group.rules.some((r) => ruleWatchesAccount(r, thread2.accountId))),
           group.rules,
           local ? OLLAMA_SORTING_TEXT_CHARS : SORTING_TEXT_CHARS,
           i === 0
@@ -4624,9 +4625,11 @@ function describeUpdateError(err, downloading = false) {
   const line2 = err.message.split("\n", 1)[0].replace(/\s*\(https?:\/\/[^)]*\)/g, "").replace(/https?:\/\/\S+/g, "the update server").replace(/\bGitHub\b/g, "the update server").trim();
   return line2.length > 160 ? `${line2.slice(0, 157)}…` : line2 || "Something went wrong";
 }
-const AUTOMATIC_BACKUP = /^central-control-\d{4}-\d{2}-\d{2}\.sqlite$/;
-const BACKUPS_KEPT = 2;
-const BACKUP_EVERY_MS = 20 * 60 * 6e4;
+// One automatic backup per UTC day, named by that day and taken from 00:00 UTC on. Copies more than a
+// week old are deleted, but only once today's copy exists, so failing backups never leave none.
+const AUTOMATIC_BACKUP = /^central-control-(\d{4}-\d{2}-\d{2})\.sqlite$/;
+const BACKUP_KEEP_DAYS = 7;
+const BACKUP_CHECK_MS = 15 * 6e4;
 function backupFolder(userData) {
   return join(userData, "backups");
 }
@@ -4637,35 +4640,36 @@ function automaticBackups(folder2) {
   } catch {
     return [];
   }
-  return names.filter((name) => AUTOMATIC_BACKUP.test(name)).map((name) => {
-    const file = join(folder2, name);
-    return { file, at: statSync(file).mtimeMs };
-  }).toSorted((a, b) => b.at - a.at);
+  return names.flatMap((name) => {
+    const day = AUTOMATIC_BACKUP.exec(name)?.[1];
+    return day ? [{ file: join(folder2, name), day }] : [];
+  });
 }
-function lastBackupAt(folder2) {
-  return automaticBackups(folder2)[0]?.at ?? null;
-}
-function localDate(at) {
-  const date = new Date(at);
-  return new Date(at - date.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+function utcDay(at) {
+  return new Date(at).toISOString().slice(0, 10);
 }
 async function backUpIfDue(copyTo, folder2, now2 = Date.now()) {
-  const last = lastBackupAt(folder2);
-  if (last !== null && now2 - last < BACKUP_EVERY_MS) return null;
-  await mkdir(folder2, { recursive: true });
-  const file = join(folder2, `central-control-${localDate(now2)}.sqlite`);
-  const partial = `${file}.partial`;
-  await rm(partial, { force: true });
-  try {
-    await copyTo(partial);
-    const written2 = await open(partial, "r+");
-    await written2.sync().finally(() => written2.close());
-  } catch (err) {
+  const today = utcDay(now2);
+  let file = null;
+  if (!automaticBackups(folder2).some((backup2) => backup2.day === today)) {
+    await mkdir(folder2, { recursive: true });
+    file = join(folder2, `central-control-${today}.sqlite`);
+    const partial = `${file}.partial`;
     await rm(partial, { force: true });
-    throw err;
+    try {
+      await copyTo(partial);
+      const written2 = await open(partial, "r+");
+      await written2.sync().finally(() => written2.close());
+    } catch (err) {
+      await rm(partial, { force: true });
+      throw err;
+    }
+    await rename(partial, file);
   }
-  await rename(partial, file);
-  for (const old of automaticBackups(folder2).slice(BACKUPS_KEPT)) await rm(old.file, { force: true });
+  const oldestKept = utcDay(now2 - (BACKUP_KEEP_DAYS - 1) * 864e5);
+  for (const old of automaticBackups(folder2)) {
+    if (old.day < oldestKept) await rm(old.file, { force: true });
+  }
   return file;
 }
 const JOB_PLATFORMS = [
@@ -16858,7 +16862,15 @@ ${m.id}`);
       messages: thread2.messages.map((m) => m.id === messageId ? { ...m, replyTo } : m)
     });
   }
+  // A draft is stored nowhere else, and its row, files and search entry are separate writes:
+  // one transaction keeps a failed write from leaving the row pointing at files already gone.
   saveDraft(input) {
+    return this.inTransaction(() => this.writeDraft(input));
+  }
+  deleteDraft(threadId) {
+    this.inTransaction(() => this.removeDraft(threadId));
+  }
+  writeDraft(input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const listedAs = draftListing(input, nowIso);
     if (input.threadId) {
@@ -16915,7 +16927,7 @@ ${m.id}`);
     this.insertThreadWithFts(created);
     return created;
   }
-  deleteDraft(threadId) {
+  removeDraft(threadId) {
     const thread2 = this.getThreadById(threadId);
     if (!thread2) return;
     if (isStandaloneDraft(thread2)) {
@@ -18169,6 +18181,7 @@ function createDbMaintenance(host) {
   let givingBackEmptySpace = false;
   let removingAgedMail = false;
   let backupRun = null;
+  let backupFailing = false;
   let fileCut = null;
   function rereadMailText(db) {
     const threadIds = db.threadIdsToReread();
@@ -18308,9 +18321,19 @@ function createDbMaintenance(host) {
     }) : db.backupTo(path);
     const started = Date.now();
     backupRun = backUpIfDue(copyTo, backupFolder(app.getPath("userData"))).then((file) => {
-      if (file) console.info(`[backup] saved ${basename(file)} in ${((Date.now() - started) / 1e3).toFixed(1)} s`);
+      if (!file) return;
+      backupFailing = false;
+      console.info(`[backup] saved ${basename(file)} in ${((Date.now() - started) / 1e3).toFixed(1)} s`);
     }).catch((err) => {
-      console.error("[backup] failed:", describeError(err, String(err)));
+      const reason = describeError(err, String(err));
+      console.error("[backup] failed:", reason);
+      // Said once per run of failures, so a backup that keeps failing every check doesn't keep calling.
+      if (backupFailing || !Notification.isSupported()) return;
+      backupFailing = true;
+      new Notification({
+        title: "Backup didn’t save",
+        body: `Your mail is fine, but today’s backup copy failed: ${reason}. It will keep trying.`
+      }).show();
     }).finally(() => {
       backupRun = null;
     });
@@ -20681,17 +20704,9 @@ async function imapReplyTo(account, secret2, message) {
     }
   });
 }
-async function sendViaSmtp(db, account, secret2, input, attempt) {
-  if (!secret2.smtpHost || !secret2.password) {
-    throw new PermanentFailure(
-      "SMTP server settings are incomplete. Reconnect this account in Settings → Accounts."
-    );
-  }
-  if (attempt.mayHaveSent && input.rfcMessageId && await imapSentHas(account, secret2, input.rfcMessageId)) {
-    return { rfcMessageId: input.rfcMessageId };
-  }
+function smtpTransport(account, secret2) {
   const port = secret2.smtpPort ?? 465;
-  const transporter = createTransport({
+  return createTransport({
     host: secret2.smtpHost,
     port,
     secure: port === 465,
@@ -20706,6 +20721,17 @@ async function sendViaSmtp(db, account, secret2, input, attempt) {
     greetingTimeout: 3e4,
     socketTimeout: 12e4
   });
+}
+async function sendViaSmtp(db, account, secret2, input, attempt) {
+  if (!secret2.smtpHost || !secret2.password) {
+    throw new PermanentFailure(
+      "SMTP server settings are incomplete. Reconnect this account in Settings → Accounts."
+    );
+  }
+  if (attempt.mayHaveSent && input.rfcMessageId && await imapSentHas(account, secret2, input.rfcMessageId)) {
+    return { rfcMessageId: input.rfcMessageId };
+  }
+  const transporter = smtpTransport(account, secret2);
   const parentThread = input.replyToThreadId ? db.getThreadById(input.replyToThreadId) : null;
   const answered = messageAnswered(parentThread, input.rfcMessageId, input.replyToMessageId);
   const hydratedAttachments = await withAttachmentContent(input.attachments);
@@ -20731,32 +20757,45 @@ async function sendViaSmtp(db, account, secret2, input, attempt) {
     },
     raw: rawMime
   });
+  await copyToImapSent(account, secret2, rawMime, messageId);
   return { rfcMessageId: messageId };
 }
-async function imapSentHas(account, secret2, rfcMessageId) {
-  if (!secret2.imapHost || !secret2.password) return false;
-  const client = createImapClient({
-    host: secret2.imapHost,
-    port: secret2.imapPort ?? 993,
-    user: account.email,
-    pass: secret2.password
-  });
-  try {
-    await client.connect();
+function inImapSent(account, secret2, work) {
+  return withImap(account, secret2, async (client) => {
     const sent = findImapSentFolder(await client.list());
-    if (!sent) return false;
+    if (!sent) return void 0;
     const lock = await client.getMailboxLock(sent);
     try {
-      const uids = await client.search({ header: { "message-id": rfcMessageId } }, { uid: true });
-      return Array.isArray(uids) && uids.length > 0;
+      return await work(client, sent);
     } finally {
       lock.release();
     }
+  });
+}
+async function sentFolderHas(client, rfcMessageId) {
+  const uids = await client.search({ header: { "message-id": rfcMessageId } }, { uid: true });
+  return Array.isArray(uids) && uids.length > 0;
+}
+async function imapSentHas(account, secret2, rfcMessageId) {
+  if (!secret2.imapHost || !secret2.password) return false;
+  try {
+    return await inImapSent(account, secret2, (client) => sentFolderHas(client, rfcMessageId)) ?? false;
   } catch (err) {
     console.warn(`[send] ${account.email}: couldn't look in Sent first: ${describeError(err, "IMAP error")}`);
     return false;
-  } finally {
-    await client.logout().catch(() => void 0);
+  }
+}
+// SMTP only delivers; most servers leave no copy in Sent unless the client appends one. Servers that do
+// save their own (Gmail, Outlook.com) already have it, so look first. The email is already out, so a
+// failure here is logged, never thrown: throwing would retry the send.
+async function copyToImapSent(account, secret2, rawMime, rfcMessageId) {
+  if (!secret2.imapHost || !secret2.password) return;
+  try {
+    await inImapSent(account, secret2, async (client, sent) => {
+      if (!await sentFolderHas(client, rfcMessageId)) await client.append(sent, rawMime, ["\\Seen"]);
+    });
+  } catch (err) {
+    console.warn(`[send] ${account.email}: sent, but couldn't save a copy in Sent: ${describeError(err, "IMAP error")}`);
   }
 }
 const MICROSOFT_LEGACY_SCOPE = "openid profile email offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite";
@@ -22150,6 +22189,126 @@ async function sendRawOutboundOverNetwork(db, account, secret2, input, attempt =
     return sendViaMicrosoftGraph(db, account, secret2, input, attempt);
   }
   return {};
+}
+// Settings → Status. Each direction is checked the way that mail really travels, by signing in and
+// reading something harmless. Nothing is ever sent.
+const STATUS_CHECK_TIMEOUT_MS = 15e3;
+const emailCount = (n) => `${n.toLocaleString()} ${n === 1 ? "email" : "emails"}`;
+const STATUS_PROBES = {
+  imap: {
+    incoming: {
+      protocol: (secret2) => `IMAP · ${secret2.imapHost}:${secret2.imapPort ?? 993}`,
+      ping: (_db, account, secret2) => withImap(account, secret2, async (client) => {
+        const inbox = await client.status("INBOX", { messages: true });
+        return `Signed in · ${emailCount(inbox.messages ?? 0)} in Inbox`;
+      })
+    },
+    outgoing: {
+      protocol: (secret2) => `SMTP · ${secret2.smtpHost ?? "not set"}:${secret2.smtpPort ?? 465}`,
+      ping: async (_db, account, secret2) => {
+        if (!secret2.smtpHost) throw new Error("No SMTP server is set for this account");
+        const transporter = smtpTransport(account, secret2);
+        try {
+          await transporter.verify();
+        } finally {
+          transporter.close();
+        }
+        return "Signed in · ready to send";
+      }
+    }
+  },
+  gmail: {
+    incoming: {
+      protocol: () => "Gmail API",
+      ping: async (db, account, secret2) => {
+        const token = await ensureGoogleAccessToken(db, account.id, secret2);
+        const res = await fetchWithTimeout(`${GMAIL_API}/profile`, { headers: { Authorization: `Bearer ${token}` } }, STATUS_CHECK_TIMEOUT_MS);
+        if (!res.ok) throw await apiError("Gmail didn't answer", res);
+        const profile = await res.json();
+        return `Signed in · ${emailCount(profile.messagesTotal ?? 0)}`;
+      }
+    },
+    outgoing: {
+      protocol: () => "Gmail API",
+      ping: async (db, account, secret2) => {
+        const token = await ensureGoogleAccessToken(db, account.id, secret2);
+        const res = await fetchWithTimeout(
+          "https://oauth2.googleapis.com/tokeninfo",
+          { method: "POST", body: new URLSearchParams({ access_token: token }) },
+          STATUS_CHECK_TIMEOUT_MS
+        );
+        if (!res.ok) throw await apiError("Google couldn't check the sign-in", res);
+        const scopes = String((await res.json()).scope ?? "").split(" ");
+        if (!scopes.includes("https://www.googleapis.com/auth/gmail.send") && !scopes.includes(GOOGLE_DELETE_SCOPE)) {
+          throw new Error("This sign-in isn't allowed to send. Reconnect the account");
+        }
+        return "Signed in · allowed to send";
+      }
+    }
+  },
+  outlook: {
+    incoming: {
+      protocol: () => "Microsoft Graph",
+      ping: async (db, account, secret2) => {
+        const token = await ensureMicrosoftAccessToken(db, account.id, secret2);
+        const res = await fetchWithTimeout(
+          `${GRAPH_API}/me/mailFolders/inbox?$select=totalItemCount`,
+          { headers: { Authorization: `Bearer ${token}` } },
+          STATUS_CHECK_TIMEOUT_MS
+        );
+        if (!res.ok) throw await apiError("Outlook didn't answer", res);
+        return `Signed in · ${emailCount((await res.json()).totalItemCount ?? 0)} in Inbox`;
+      }
+    },
+    outgoing: {
+      protocol: () => "Microsoft Graph",
+      ping: async (db, account, secret2) => {
+        await ensureMicrosoftAccessToken(db, account.id, secret2);
+        const scope = (await db.getAccountSecret(account.id))?.scope ?? secret2.scope ?? "";
+        if (!scope.split(/\s+/).includes("Mail.Send")) throw new Error("This sign-in isn't allowed to send. Reconnect the account");
+        return "Signed in · allowed to send";
+      }
+    }
+  }
+};
+function statusProbesFor(secret2) {
+  if (secret2.kind === "imap") return STATUS_PROBES.imap;
+  return STATUS_PROBES[secret2.provider] ?? null;
+}
+async function runStatusProbe(db, account, secret2, probe) {
+  const started = performance.now();
+  const result = (ok, detail) => ({ ok, protocol: probe.protocol(secret2), ms: Math.round(performance.now() - started), detail });
+  let timer;
+  try {
+    const detail = await Promise.race([
+      probe.ping(db, account, secret2),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`No answer in ${STATUS_CHECK_TIMEOUT_MS / 1e3} s`)), STATUS_CHECK_TIMEOUT_MS);
+      })
+    ]);
+    return result(true, detail);
+  } catch (err) {
+    return result(false, describeError(err, String(err)));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function checkAccountStatus(db, accountId) {
+  const account = db.getAccountById(accountId);
+  if (!account) throw new Error("That account is no longer here");
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (account.authMode === "demo") return { accountId, checkedAt, sample: true };
+  const secret2 = await db.getAccountSecret(account.id);
+  const probes = secret2 && statusProbesFor(secret2);
+  if (!probes) {
+    const missing = { ok: false, protocol: "Sign-in", ms: 0, detail: "The saved sign-in is missing. Reconnect the account" };
+    return { accountId, checkedAt, incoming: missing, outgoing: missing };
+  }
+  const [incoming, outgoing] = await Promise.all([
+    runStatusProbe(db, account, secret2, probes.incoming),
+    runStatusProbe(db, account, secret2, probes.outgoing)
+  ]);
+  return { accountId, checkedAt, incoming, outgoing };
 }
 const ACCOUNT_SYNC_CONCURRENCY = 3;
 const CONNECTION_RETRY_DELAYS_MS = [2e3, 8e3];
@@ -28118,6 +28277,7 @@ function registerIpcHandlers(db) {
     const failure = await shell.openPath(folder2);
     if (failure) throw new Error(failure);
   });
+  handleIpc("cockpit:check-account-status", (_e, accountId) => checkAccountStatus(db, accountId));
   handleIpc("cockpit:open-backups", async () => {
     const folder2 = backupFolder(app.getPath("userData"));
     mkdirSync(folder2, { recursive: true });
@@ -28304,7 +28464,7 @@ app.whenReady().then(async () => {
   setTimeout(() => eventBriefs?.kick(), 2e4);
   eventBriefsTimer = setInterval(() => eventBriefs?.kick(), 10 * 6e4);
   setTimeout(maintenance.runBackupIfDue, 3 * 6e4);
-  backupTimer = setInterval(maintenance.runBackupIfDue, 3 * 60 * 6e4);
+  backupTimer = setInterval(maintenance.runBackupIfDue, BACKUP_CHECK_MS);
   setTimeout(maintenance.deleteRemovedAccountsMail, 8e3);
   setTimeout(maintenance.removeAgedMail, 5 * 6e4);
   agedMailTimer = setInterval(maintenance.removeAgedMail, 6 * 60 * 6e4);

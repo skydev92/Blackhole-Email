@@ -252,6 +252,7 @@ const shared = {
   setWindowTheme: (theme) => ipcRenderer.invoke("cockpit:set-theme", theme),
   openLogFolder: () => ipcRenderer.invoke("cockpit:open-logs"),
   openBackupFolder: () => ipcRenderer.invoke("cockpit:open-backups"),
+  checkAccountStatus: (accountId) => ipcRenderer.invoke("cockpit:check-account-status", accountId),
   onBeforeClose: (listener) => {
     const handler = () => {
       void ipcRenderer.invoke("cockpit:close-saving").catch(() => void 0);

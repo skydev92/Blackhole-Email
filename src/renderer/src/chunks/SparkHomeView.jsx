@@ -1,7 +1,5 @@
 import {
   ExternalLink,
-  Gauge,
-  RefreshCw,
   Info,
   TrendingUp,
   TrendingDown,
@@ -52,13 +50,7 @@ import React from "react";
 import jsxRuntime from "react/jsx-runtime";
 import { useShallow } from "zustand/shallow";
 import {
-  ah as Kn,
-  formatTime,
-  formatWeekdayShort,
-  formatMonthDayTime,
   ad as k,
-  af as Vn,
-  centralControlApi,
   formatNumber,
   shouldAnimate,
   getCssEasing,
@@ -111,178 +103,6 @@ import {
 } from "../main.jsx";
 import { WeatherBadge } from "./ProfileWeatherCard.jsx";
 import { useCalendarColorResolver, getEventSwatchProps, getEventColorStyle } from "./event-colors.jsx";
-const USAGE_REFRESH_INTERVAL_MS = 5 * 6e4,
-  USAGE_CACHE_TTL_MS = 6e4;
-let aiUsageCache = null;
-function formatUsageResetText(t) {
-  if (t.resetText) return `Resets ${t.resetText}`;
-  if (!t.resetsAt) return null;
-  const n = new Date(t.resetsAt);
-  return Kn(n, new Date())
-    ? `Resets ${formatTime(t.resetsAt)}`
-    : n.getTime() - Date.now() < 7 * 864e5
-      ? `Resets ${formatWeekdayShort(n)} ${formatTime(t.resetsAt)}`
-      : `Resets ${formatMonthDayTime(t.resetsAt)}`;
-}
-function UsageMeterRow({ meter, reset }) {
-  const s = meter.usedPercent === null ? null : Math.min(100, Math.max(0, meter.usedPercent));
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-baseline justify-between gap-3 text-xs">
-        <span className="shrink-0 font-medium text-foreground">{meter.label}</span>
-        <span className="min-w-0 text-right tabular-nums text-muted-foreground">
-          {meter.amount ?? `${Math.round(s ?? 0)}% used`}
-        </span>
-      </div>
-      {s !== null ? (
-        <div
-          role="progressbar"
-          aria-label={`${meter.label} used`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={Math.round(s)}
-          className="h-1.5 overflow-hidden rounded-full bg-secondary"
-        >
-          <div
-            className={k(
-              "h-full rounded-full",
-              s >= 90 ? "bg-destructive" : s >= 70 ? "bg-warning" : "bg-linear-to-r from-primary to-ai",
-            )}
-            style={{
-              width: `${s}%`,
-            }}
-          />
-        </div>
-      ) : null}
-      {reset ? <span className="text-[11px] text-muted-foreground">{reset}</span> : null}
-    </div>
-  );
-}
-function ProviderUsageCard({ usage }) {
-  const n = Vn[usage.id],
-    s = usage.meters.map(formatUsageResetText),
-    a = s.length > 1 && s[0] && s.every((r) => r === s[0]) ? s[0] : null;
-  return (
-    <div
-      role="group"
-      aria-label={`${n} usage`}
-      className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/70 bg-card/70 px-3.5 py-3"
-    >
-      <h3 className="flex min-h-5 items-center justify-between gap-2 text-xs font-semibold text-foreground">
-        <span>{n}</span>
-        {usage.plan ? (
-          <span className="rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-accent-foreground">
-            {usage.plan}
-          </span>
-        ) : null}
-      </h3>
-      {usage.meters.map((r, o) => (
-        <UsageMeterRow key={r.label} meter={r} reset={a ? null : s[o]} />
-      ))}
-      {a ? <p className="text-[11px] text-muted-foreground">{a}</p> : null}
-      {usage.error ? <p className="text-[11px] text-destructive">{usage.error}</p> : null}
-      {usage.note ? <p className="text-[11px] text-muted-foreground">{usage.note}</p> : null}
-      {usage.detailsUrl ? (
-        <a
-          href={usage.detailsUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-auto inline-flex w-fit items-center gap-1 rounded text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span>
-            Open usage page
-            <span className="sr-only">
-              {" for "}
-              {n}
-            </span>
-          </span>
-          <ExternalLink aria-hidden="true" className="size-3" />
-        </a>
-      ) : null}
-    </div>
-  );
-}
-function AiUsageSection() {
-  const [t, n] = React.useState(() => aiUsageCache?.report ?? null),
-    [s, a] = React.useState(false),
-    r = React.useCallback(async (o) => {
-      if (centralControlApi.readAiUsage) {
-        if (!o && aiUsageCache && Date.now() - aiUsageCache.at < USAGE_CACHE_TTL_MS) {
-          n(aiUsageCache.report);
-          return;
-        }
-        a(true);
-        try {
-          const l = await centralControlApi.readAiUsage(o);
-          ((aiUsageCache = {
-            report: l,
-            at: Date.now(),
-          }),
-            n(l));
-        } finally {
-          a(false);
-        }
-      }
-    }, []);
-  return (
-    React.useEffect(() => {
-      r(false);
-      const o = () => {
-          document.visibilityState === "visible" && r(true);
-        },
-        l = () => {
-          document.visibilityState === "visible" && r(false);
-        },
-        c = setInterval(o, USAGE_REFRESH_INTERVAL_MS);
-      return (
-        document.addEventListener("visibilitychange", l),
-        () => {
-          (clearInterval(c), document.removeEventListener("visibilitychange", l));
-        }
-      );
-    }, [r]),
-    !centralControlApi.readAiUsage || t?.tools.length === 0 ? null : (
-      <section aria-labelledby="home-ai-usage" className="home-glass overflow-hidden rounded-2xl">
-        <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2.5">
-          <h2 id="home-ai-usage" className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
-            <span
-              aria-hidden="true"
-              style={{
-                "--tone": "var(--ai)",
-              }}
-              className="soft-tone flex size-6 items-center justify-center rounded-lg"
-            >
-              <Gauge className="size-3.5" />
-            </span>
-            <span>AI usage</span>
-          </h2>
-          <button
-            type="button"
-            onClick={() => {
-              r(true);
-            }}
-            disabled={s}
-            className="inline-flex items-center gap-1.5 rounded text-[11px] text-muted-foreground hover:text-foreground disabled:cursor-default cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span aria-hidden="true" className={k("inline-flex", s && "animate-spin")}>
-              <RefreshCw className="size-3" />
-            </span>
-            <span aria-live="polite">{s ? "Checking…" : t ? `Updated ${formatTime(t.checkedAt)}` : "Refresh"}</span>
-          </button>
-        </div>
-        {t ? (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(15.5rem,1fr))] gap-2 border-t border-border p-2">
-            {t.tools.map((o) => (
-              <ProviderUsageCard key={o.id} usage={o} />
-            ))}
-          </div>
-        ) : (
-          <p className="border-t border-border px-4 py-3.5 text-xs text-muted-foreground">Checking your AI tools…</p>
-        )}
-      </section>
-    )
-  );
-}
 function AnimatedCounter({ value }) {
   const n = React.useRef(null),
     s = React.useRef(null);
@@ -4205,8 +4025,7 @@ function SparkHomeView() {
     w = getFirstName(resolveMainMailAccount(accounts, mainAccountId)),
     P = getRiseAnimationProps(b, 0),
     H = getRiseAnimationProps(b, 1),
-    K = getRiseAnimationProps(b, 2),
-    ee = getRiseAnimationProps(b, 3);
+    K = getRiseAnimationProps(b, 2);
   return (
     <main
       aria-label="Home"
@@ -4289,9 +4108,6 @@ function SparkHomeView() {
               <TodayEventsCard events={T} onOpenCalendar={() => setSurface("calendar")} />
               <MailboxesCard accounts={accounts} onOpenAccount={setActiveAccount} />
             </div>
-          </div>
-          <div style={ee.style} className={k("empty:hidden", ee.className)}>
-            {<AiUsageSection />}
           </div>
         </div>
       </div>

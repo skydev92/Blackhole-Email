@@ -31,6 +31,8 @@ import {
   Palette,
   Keyboard,
   RefreshCw,
+  Activity,
+  Gauge,
 } from "lucide-react";
 import { useIsPresent, m as m2, useReducedMotion, AnimatePresence } from "motion/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -133,6 +135,7 @@ import {
   BACKGROUND_BEHAVIOR_LABEL,
 } from "../main.jsx";
 import { AiProviderSettings } from "./AiProviderSettings.jsx";
+import { AiUsagePanel } from "./AiUsagePanel.jsx";
 import {
   DEFAULT_CALENDAR_COLOR,
   HUE_WHEEL_GRADIENT,
@@ -3161,6 +3164,110 @@ const APP_NAME = getAppBranding(true).name,
       className: "text-muted-foreground",
     },
   };
+const STATUS_CHECKS_AT_ONCE = 4;
+function StatusLine({ label, probe }) {
+  return (
+    <div className="flex min-w-0 items-start gap-2 text-[11px]">
+      {probe.ok ? (
+        <CheckCircle2 aria-hidden="true" className="mt-px size-3.5 shrink-0 text-success" />
+      ) : (
+        <AlertTriangle aria-hidden="true" className="mt-px size-3.5 shrink-0 text-destructive" />
+      )}
+      <span className="w-16 shrink-0 font-semibold text-foreground">{label}</span>
+      <span className="min-w-0 flex-1">
+        <span className={probe.ok ? "text-foreground" : "text-destructive"}>{probe.detail}</span>
+        <span className="block truncate text-muted-foreground">{probe.protocol}</span>
+      </span>
+      {probe.ms > 0 && <span className="shrink-0 tabular-nums text-muted-foreground">{probe.ms < 1e3 ? `${probe.ms} ms` : `${(probe.ms / 1e3).toFixed(1)} s`}</span>}
+    </div>
+  );
+}
+function AccountStatusPanel() {
+  const accounts = useAppStore((s) => s.accounts),
+    [results, setResults] = React.useState({}),
+    checking = Object.values(results).some((r) => r === "checking"),
+    check = async (ids) => {
+      setResults((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, "checking"])) }));
+      const queue = [...ids];
+      const worker = async () => {
+        for (let id = queue.shift(); id; id = queue.shift()) {
+          let result;
+          try {
+            result = await centralControlApi.checkAccountStatus(id);
+          } catch (err) {
+            const failed = { ok: false, protocol: "Status check", ms: 0, detail: getIpcErrorMessage(err, "The check couldn’t run") };
+            result = { incoming: failed, outgoing: failed };
+          }
+          setResults((prev) => ({ ...prev, [id]: result }));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(STATUS_CHECKS_AT_ONCE, ids.length) }, worker));
+    };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <span className="block text-xs font-bold text-foreground">Connected Mailboxes ({accounts.length})</span>
+          <span className="block text-[11px] text-muted-foreground">
+            Signs in to each server and reads something harmless. Nothing is sent.
+          </span>
+        </div>
+        <AppButton size="sm" variant="secondary" disabled={checking || accounts.length === 0} onClick={() => check(accounts.map((a) => a.id))}>
+          {checking ? <Spinner size={14} tone="current" /> : <Activity aria-hidden="true" className="size-3.5" />}
+          <span>Check status</span>
+        </AppButton>
+      </div>
+      {accounts.length === 0 && <EmptyState title="No mailboxes yet">Add an account in Accounts to check it here.</EmptyState>}
+      <div className="flex flex-col gap-1.5">
+        {accounts.map((account) => {
+          const result = results[account.id];
+          return (
+            <div key={account.id} className="rounded-xl border border-border bg-secondary/20">
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    style={{ backgroundColor: account.avatarHex }}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white"
+                  >
+                    <span translate="no">{account.initial}</span>
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-foreground">{account.displayName}</span>
+                    <span translate="no" className="block truncate text-[11px] text-muted-foreground">
+                      {account.email}
+                    </span>
+                  </div>
+                </div>
+                <AppButton
+                  size="sm"
+                  variant="outline"
+                  disabled={result === "checking"}
+                  aria-label={`Check ${account.email}`}
+                  onClick={() => check([account.id])}
+                >
+                  {result === "checking" ? <Spinner size={14} tone="current" /> : "Check"}
+                </AppButton>
+              </div>
+              {result && result !== "checking" && (
+                <div className="flex flex-col gap-1.5 border-t border-border px-3.5 py-2">
+                  {result.sample ? (
+                    <span className="text-[11px] text-muted-foreground">Sample account · there's no server to check.</span>
+                  ) : (
+                    <>
+                      <StatusLine label="Incoming" probe={result.incoming} />
+                      <StatusLine label="Outgoing" probe={result.outgoing} />
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 function UpdatesSettingsPanel() {
   const appUpdate = useAppStore((j) => j.appUpdate),
     autoUpdate = useAppStore((j) => j.settings.autoUpdate),
@@ -3321,6 +3428,11 @@ const mailRetentionLabels = {
       icon: Bot,
     },
     {
+      id: "usage",
+      label: "AI usage",
+      icon: Gauge,
+    },
+    {
       id: "appearance",
       label: "Appearance",
       icon: Palette,
@@ -3334,6 +3446,11 @@ const mailRetentionLabels = {
       id: "updates",
       label: "Updates",
       icon: RefreshCw,
+    },
+    {
+      id: "status",
+      label: "Status",
+      icon: Activity,
     },
   ].filter((t) => pn(t.id)),
   INLINE_CODE_CLASS = "rounded bg-secondary px-1 py-px font-mono text-[10.5px] text-foreground",
@@ -3547,7 +3664,7 @@ function SparkSettingsModal() {
                   <button
                     type="button"
                     onClick={k}
-                    title="A copy of your mail, rules and settings is saved each day; the two newest are kept."
+                    title="While the app is open, a copy of your mail, rules and settings is saved once a day at 00:00 UTC; copies older than a week are deleted."
                     className="rounded text-[11px] font-medium text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     Open backups folder
@@ -4055,6 +4172,7 @@ Thanks for reaching out about {{Role}}…`}
                   </div>
                 )}
                 {settingsTab === "ai" && <div className="flex flex-col gap-4">{<AiProviderSettings />}</div>}
+                {settingsTab === "usage" && <AiUsagePanel />}
                 {settingsTab === "appearance" && (
                   <div className="flex flex-col gap-3">
                     <p className="text-xs text-muted-foreground">
@@ -4203,6 +4321,7 @@ Thanks for reaching out about {{Role}}…`}
                 )}
                 {settingsTab === "shortcuts" && <ShortcutsSettingsPanel />}
                 {settingsTab === "updates" && <UpdatesSettingsPanel />}
+                {settingsTab === "status" && <AccountStatusPanel />}
               </div>
             </div>
           </DialogContent>
