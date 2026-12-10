@@ -400,9 +400,10 @@ export class AgentServer {
       const client = this.auth.readClient(session.clientId);
       if (!client || client.status !== "active") continue;
       const allowed = new Set(client.accountIds ?? []);
+      const seen = new Set(entitiesFor(makeCall(this.ctx, { client, scopes: client.scopes })));
       const uris = new Set();
       for (const row of rows) {
-        if (!allowed.has(row.account_id)) continue;
+        if (!allowed.has(row.account_id) || !seen.has(row.entity)) continue;
         if (session.subscriptions.has("blackhole://changes")) uris.add("blackhole://changes");
         const uri = row.entity === "series" ? null : `blackhole://${row.entity}/${encodeURIComponent(row.entity_id)}`;
         if (session.subscriptions.has(uri)) uris.add(uri);
