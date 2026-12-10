@@ -252,9 +252,10 @@ function seriesUndo(call, change) {
   const left = change.added.map((time) => [time.id, seenByUser(time)]);
   return () => {
     for (const [id, seen] of left) {
+      // A time that is gone was deleted or split off since: putting the old ones back would undo that too.
       const now = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(id));
-      if (now && seenByUser(now) !== seen) {
-        throw new AgentError("version_conflict", "A time of this repeating event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: now.id, currentVersion: versionOf(call.sql, "event", now.id) });
+      if (!now || seenByUser(now) !== seen) {
+        throw new AgentError("version_conflict", "A time of this repeating event changed or was removed after this change, so undoing it would overwrite that. Nothing was put back.", { id: now?.id ?? id, currentVersion: now ? versionOf(call.sql, "event", now.id) : null });
       }
     }
     return restored(call.ctx.services.calendar.undoSeriesChange(change.changeId));
