@@ -223,8 +223,11 @@ export function createAgentIntegration(ctx) {
   }
 
   async function writeEndpoint() {
-    const body = { url: server.mcpUrl, port: Number(new URL(server.url).port), pid: process.pid, version: ctx.appVersion, startedAt: new Date().toISOString() };
-    await writeFile(endpointFile, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
+    const body = { url: server.mcpUrl, port: Number(new URL(server.url).port), pid: process.pid, instance: server.instance, version: ctx.appVersion, startedAt: new Date().toISOString() };
+    // The instance is a secret the bridge checks the server against, so the file is always made
+    // new at 0600: a file left by a crash keeps whatever mode it had, and may be a link.
+    await rm(endpointFile, { force: true });
+    await writeFile(endpointFile, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   }
 
   // Start and stop run one at a time, so two starts can't both make a server.
