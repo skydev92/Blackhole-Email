@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, sep } from "node:path";
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
-import { AgentError, approvalIdSchema, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
+import { AgentError, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
 import { draftOf, outgoingOf } from "../present.js";
 import { parseAddresses, sendAllowedByPolicy } from "../approvals.js";
 
@@ -129,8 +129,38 @@ async function outgoingFrom(args, call) {
     attachments: await filesFor(args.attachments ?? [], call),
     includeSignature: args.includeSignature,
     replyToThreadId,
-    replyToMessageId: args.replyToMessageId
+    replyToMessageId: args.replyToMessageId,
+    template
   };
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+/**
+ * What an approval locks: a SHA-256 over who the mail is from and to, its words, each file's name
+ * and bytes, the template it was filled from, and when it goes. A retry whose fingerprint differs
+ * isn't covered by the approval.
+ */
+function fingerprintOf(mail, call, scheduledSendAt) {
+  const addresses = (list) => list.map((a) => a.toLowerCase()).sort();
+  return sha256(canonicalJson({
+    from: { accountId: mail.accountId, email: call.accountEmail(mail.accountId)?.toLowerCase() ?? null },
+    to: addresses(mail.to),
+    cc: addresses(mail.cc),
+    bcc: addresses(mail.bcc),
+    subject: mail.subject,
+    body: mail.body,
+    html: mail.html ?? null,
+    attachments: mail.attachments.map((a) => ({
+      name: a.filename,
+      sha256: a.contentBase64 ? sha256(Buffer.from(a.contentBase64, "base64")) : sha256(canonicalJson({ id: a.id, sizeBytes: a.sizeBytes ?? null, localPath: a.localPath ?? null }))
+    })),
+    includeSignature: mail.includeSignature ?? null,
+    template: mail.template ? { subject: mail.template.subject, body: mail.template.body } : null,
+    replyToThreadId: mail.replyToThreadId ?? null,
+    replyToMessageId: mail.replyToMessageId ?? null,
+    scheduledSendAt: scheduledSendAt ?? null
+  }));
 }
 
 function sendApproval(args, call, mail, when) {
@@ -151,7 +181,8 @@ function sendApproval(args, call, mail, when) {
       ...mail.replyToThreadId ? { replyToThreadId: mail.replyToThreadId } : {},
       ...when ? { scheduledSendAt: when } : {}
     },
-    targets: [mail.replyToThreadId].filter(Boolean)
+    targets: [mail.replyToThreadId].filter(Boolean),
+    fingerprint: fingerprintOf(mail, call, when)
   };
 }
 
@@ -342,10 +373,11 @@ export function composeTools() {
       input: { threadId: z.string(), expectedVersion: expectedVersion.optional(), idempotencyKey, approvalId: approvalIdSchema },
       output: sendOutput,
       async approval(args, call) {
-        return sendApproval(args, call, await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call));
+        call.outgoing = await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call);
+        return sendApproval(args, call, call.outgoing);
       },
       async run(args, call) {
-        return send(await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call), call);
+        return send(call.outgoing ?? await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call), call);
       }
     }),
     tool({
@@ -358,10 +390,11 @@ export function composeTools() {
       input: { ...sendFields, idempotencyKey, approvalId: approvalIdSchema },
       output: sendOutput,
       async approval(args, call) {
-        return sendApproval(args, call, await outgoingFrom(args, call));
+        call.outgoing = await outgoingFrom(args, call);
+        return sendApproval(args, call, call.outgoing);
       },
       async run(args, call) {
-        return send(await outgoingFrom(args, call), call);
+        return send(call.outgoing ?? await outgoingFrom(args, call), call);
       }
     }),
     tool({
@@ -381,12 +414,14 @@ export function composeTools() {
       },
       output: sendOutput,
       async approval(args, call) {
-        if (Date.parse(args.scheduledSendAt) <= Date.now() + 6e4) throw new AgentError("invalid_input", "Schedule at least a minute ahead.");
-        return sendApproval(args, call, await outgoingFrom(args, call), args.scheduledSendAt);
+        // Asked a minute ahead; the approved retry only has to come before the time.
+        if (!args.approvalId && Date.parse(args.scheduledSendAt) <= Date.now() + 6e4) throw new AgentError("invalid_input", "Schedule at least a minute ahead.");
+        call.outgoing = await outgoingFrom(args, call);
+        return sendApproval(args, call, call.outgoing, args.scheduledSendAt);
       },
       async run(args, call) {
         if (Date.parse(args.scheduledSendAt) <= Date.now()) throw new AgentError("invalid_input", "That time has passed.");
-        return send(await outgoingFrom(args, call), call, new Date(args.scheduledSendAt).toISOString());
+        return send(call.outgoing ?? await outgoingFrom(args, call), call, new Date(args.scheduledSendAt).toISOString());
       }
     }),
     tool({
