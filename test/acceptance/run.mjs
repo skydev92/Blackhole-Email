@@ -141,7 +141,7 @@ try {
     const solo = await userEvent({ title: "Design review", startAt: at("15:00"), endAt: at("15:30") });
     const panel = await userEvent({ title: "Panel sync", startAt: at("15:00"), endAt: at("16:00"), attendees: ["panel@palotao.test"] });
     log(`  [window] the user has “${solo.title}” and “${panel.title}” at 15:00 on Thursday ${thursday}`);
-    const { conflicts = [] } = await call("calendar_detect_conflicts", { from: today, to: thursday });
+    const { conflicts = [] } = await call("calendar_detect_conflicts", { from: today, to: addDays(thursday, 1) });
     const afternoon = conflicts.filter((c) => c.first.start?.startsWith(thursday) && c.first.start.slice(11, 13) >= "12");
     const pair = afternoon.find((c) => [c.first.id, c.second.id].sort().join() === [solo.id, panel.id].sort().join());
     if (pair) log(`    Thursday afternoon: ${pair.first.content.title} (${pair.first.start}) overlaps ${pair.second.content.title} (${pair.second.start}) by ${pair.overlapMinutes} minutes`);
