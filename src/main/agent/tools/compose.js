@@ -352,6 +352,7 @@ export function composeTools() {
             extraFiles = (message.attachments ?? []).map((a) => ({ threadId: thread.id, messageId: message.id, attachmentId: a.id }));
           } else {
             if (thread.draft) throw new AgentError("invalid_input", "That conversation already has a draft. Change it with mail_update_draft.", { draft: draftOf(thread, call.zone) });
+            if (args.replyToSender && isDeliveryReport(message)) throw new AgentError("invalid_input", "That email is a mail server’s report that an email bounced, which nobody reads. Reply to the person it’s for.");
             threadId = thread.id;
             replyToMessageId = message.id;
             const { reply, replyAll } = await replyRecipients(call, thread, message.id);
