@@ -229,6 +229,20 @@ function requireEditable(call, event) {
   if (cal?.canEdit === false) throw new AgentError("forbidden_scope", "That event is on a read-only calendar.");
 }
 
+const UNDO_FIELDS = ["title", "startAt", "endAt", "isAllDay", "location", "notes", "meetingUrl", "alertMinutes", "attendees"];
+
+/**
+ * The part of an event the user sees and the agent sets. Undo compares it, not the version: a sync,
+ * a provider refusal or the provider's id rewrite the event without the user changing it.
+ */
+function seenByUser(event) {
+  return JSON.stringify(UNDO_FIELDS.map((field) => {
+    if (field === "startAt" || field === "endAt") return Date.parse(event[field]);
+    if (field === "isAllDay") return Boolean(event[field]);
+    return event[field] || null;
+  }));
+}
+
 /**
  * Applies a patch to one event, this and later ones, or the whole series, and returns the event
  * the change left plus an undo token for the window and calendar_undo.
@@ -243,11 +257,11 @@ async function changeEvent(call, event, patch, scope, label) {
   }
   const before = Object.fromEntries(Object.keys(patch).map((k) => [k, event[k] ?? null]));
   const updated = calendar.updateEvent({ id: event.id, patch });
-  const versionNow = () => versionOf(call.sql, "event", call.store.calendarEventNowKnownAs(event.id));
-  const changedTo = versionNow();
+  const leftAs = updated && seenByUser(updated);
   const undoToken = call.ctx.undo.add(call.client.id, label, () => {
-    if (versionNow() !== changedTo) {
-      throw new AgentError("version_conflict", "The event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: event.id, currentVersion: versionNow() });
+    const now = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(event.id));
+    if (now && seenByUser(now) !== leftAs) {
+      throw new AgentError("version_conflict", "The event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: now.id, currentVersion: versionOf(call.sql, "event", now.id) });
     }
     restored(calendar.updateEvent({ id: event.id, patch: before }));
   }, "calendar");
