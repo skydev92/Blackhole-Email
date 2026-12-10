@@ -1,6 +1,7 @@
 appId: com.blackhole.email
 productName: Blackhole Email
 copyright: Copyright © 2026 Blackhole Email
+forceCodeSigning: true
 directories:
   output: release
   buildResources: build
@@ -17,8 +18,9 @@ extraResources:
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
-  identity: "-"
+  identity: "Blackhole Copilot Signing"
   hardenedRuntime: false
+  timestamp: none
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   minimumSystemVersion: "13.0"
@@ -27,9 +29,11 @@ mac:
     - dmg
     - zip
 dmg:
+  sign: true
   artifactName: Blackhole-Email-${version}-${arch}.${ext}
 publish:
-  provider: github
-  owner: chainworld007
-  repo: Central-Control-Releases
-  channel: lite
+  - provider: generic
+    url: https://blackholecopilot.com/api/v1/email/update
+  - provider: github
+    owner: skydev92
+    repo: B-mail-Blackhole
