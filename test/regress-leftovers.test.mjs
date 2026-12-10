@@ -31,3 +31,12 @@ test("an agent can't pile up more than 5 requests waiting for the user", async (
   app.integration.decideApproval(waiting(agent.id)[0].id, false);
   assert.equal((await agent.fails("mail_send_email", mail(6))).code, "approval_required", "an answer frees a place");
 });
+
+test("an internal failure isn't marked retryable, a provider failure is", async () => {
+  const { agentErrorFrom } = await import("../src/main/agent/schemas.js");
+  const internal = agentErrorFrom(new TypeError("Cannot read properties of undefined (reading 'id')")).toJSON();
+  assert.equal(internal.code, "provider_error");
+  assert.equal(internal.retryable, false, "retrying a bug in the app gives the same failure");
+  assert.doesNotMatch(internal.message, /Cannot read/);
+  assert.equal(agentErrorFrom(new Error("Gmail didn’t answer in time.")).toJSON().retryable, true);
+});
