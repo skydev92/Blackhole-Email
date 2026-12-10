@@ -17,7 +17,8 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 
 ## Required tools and scopes
 
-- `calendar:read`: `calendar_get_interviews`, `calendar_search_events`, `calendar_get_event`, `calendar_get_event_brief`, `calendar_list_invitations`, `calendar_create_event_from_email`, `changes_get`
+- `calendar:read`: `calendar_get_interviews`, `calendar_search_events`, `calendar_get_event`, `calendar_get_event_brief`, `calendar_list_invitations`, `changes_get`
+- `calendar:read` and `mail:read:body`: `calendar_create_event_from_email`, which sends the email's text to the AI
 - `mail:read`: `mail_search`, `mail_get_thread`
 - No scope: `settings_get`
 
@@ -34,14 +35,14 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
    - The `invitation.eventId` in `mail_get_thread`.
    - The linked conversation in the `calendar_get_interviews` result.
    - Otherwise, the same company in the event note or title and the thread, and a time in the thread that matches the event start. Mark this match as inferred.
-6. For a thread with interview details and no event, call `calendar_create_event_from_email` with `threadId`. It returns `suggestions` and creates nothing. List them as "not on the calendar".
+6. For a thread with interview details and no event, call `calendar_create_event_from_email` with `threadId`. It needs `mail:read:body` as well as `calendar:read`. It returns `suggestions` and creates nothing. List them as "not on the calendar".
 7. For changes since a time, call `changes_get` with `sinceTime`, `entities: ["event", "thread"]` and the matched `ids`. A reschedule shows the old and new times in `before` and `after`.
 8. If the user asks you to record details on an event, call `calendar_set_event_note` with `eventId` and `text` containing lines such as `Role: Staff Engineer`, `Company: Acme`, `Stage: Onsite`. This replaces the whole note, so read `calendar_get_event_brief` first and keep the user's existing text.
 
 ## Time zones and recurrence
 
 - Interview times carry the event's offset. Report them in the user's calendar zone. If the recruiter wrote another zone in the mail, show both.
-- An interview that moved keeps its `eventId`. Earlier times appear in the reschedule history from `calendar_get_interviews` and in `changes_get`.
+- An interview that moved keeps its event id. Earlier times appear in the reschedule history from `calendar_get_interviews`, from the newest journal rows, and in `changes_get`. A whole-series change that moves a repeating event's times to other days gives those times new ids, which the journal shows as a delete plus a create.
 - Interviews rarely repeat. If one has a `seriesId`, it is probably a recurring hold, not an interview. Say so instead of counting each time.
 
 ## Untrusted content

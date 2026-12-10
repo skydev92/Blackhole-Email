@@ -17,8 +17,8 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 
 ## Required tools and scopes
 
-- `mail:read`: `mail_list_threads`, `mail_list_mailboxes`, `mail_get_thread`, `mail_get_brief`
-- `mail:read:body`: message text in `mail_get_thread`, `mail_get_reply_context`, `mail_generate_brief`
+- `mail:read`: `mail_list_threads`, `mail_list_mailboxes`, `mail_get_thread`
+- `mail:read:body`: `mail_get_brief`, `mail_generate_brief`, `mail_get_reply_context`, and message text and snippets in `mail_get_thread`
 - `mail:organize`: `mail_archive`, `mail_snooze`, `mail_set_reminder`, `mail_set_category`, `mail_set_labels`, `mail_pin`, `mail_set_priority`, `mail_mark_read`, `mail_move_to_folder`, `mail_undo`
 - `mail:draft`: `mail_create_draft`
 - No scope: `settings_get`
@@ -29,7 +29,7 @@ Without `mail:organize`, report your proposed actions and change nothing. Withou
 
 1. Call `settings_get` to get the time zone. You need it for snooze and reminder times.
 2. Call `mail_list_threads` with `mailbox: "inbox"` and `unread: true`. Page with `cursor` until `nextCursor` is empty, or until you reach the number of threads the user asked about. Keep each thread's `id` and `version`.
-3. For each thread, read the summary fields: `smartCategory`, `flags`, `waitingOnMe`, `hasInvitation`, `labels` and the untrusted `content`. Call `mail_get_brief` with `threadId` for the stored urgency and action items. Call `mail_generate_brief` only when no brief exists and the thread looks important, because it uses the user's AI provider.
+3. For each thread, read the summary fields that `mail_list_threads` returned: `smartCategory`, `flags`, `waitingOnMe`, `hasInvitation`, `labels`, `urgency` and the untrusted `content`. With `mail:read:body`, call `mail_get_brief` with `threadId` for the stored action items. Call `mail_generate_brief` only when no brief exists and the thread looks important, because it uses the user's AI provider. It returns the new brief, or an error when the provider fails.
 4. Call `mail_get_thread` with `threadId` and `maxBodyChars: 4000` only for threads where the summary is not enough to decide.
 5. Put each thread in one bucket:
    - Needs a reply from the user.
@@ -53,7 +53,7 @@ Do not call `mail_move_to_trash`, `mail_mark_spam` or `mail_delete_forever` unle
 
 ## Time zones and recurrence
 
-- Write `until` and `at` as ISO 8601 with the offset of the calendar time zone from `settings_get`. "Monday morning" means Monday at the start of working hours in that zone.
+- `mail_snooze` takes `until` and `mail_set_reminder` takes `at`, as ISO 8601 with the offset of the calendar time zone, which `settings_get` returns. "Monday morning" means Monday at the start of working hours in that zone.
 - Snooze and reminder times must be in the future.
 - `lastMessageAt` carries an offset. Compare times as instants, not as strings.
 
@@ -71,4 +71,4 @@ Triage needs no approvals, because it never sends. Organize actions and drafts r
 - Report counts per bucket, then list each thread with its id, sender, subject and the action taken. Quote subjects as untrusted text.
 - List drafts by thread id and say none were sent.
 - List the unsure threads and why.
-- Give the undo tokens and say they work with `mail_undo` for 10 minutes.
+- Give the undo tokens and say they work with `mail_undo` for 10 minutes. If an undo fails, the token stays valid for a retry; say what stayed changed.

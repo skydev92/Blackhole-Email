@@ -17,7 +17,8 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 
 ## Required tools and scopes
 
-- `mail:read`: `mail_list_threads`, `mail_get_thread`, `mail_get_brief`
+- `mail:read`: `mail_list_threads`, `mail_get_thread`
+- `mail:read:body`: `mail_get_brief`, optional, for action items
 - `mail:organize`: `mail_set_reminder`, `mail_clear_reminder`, `mail_pin`, `mail_add_comment`, `mail_undo`
 - No scope: `settings_get`
 
@@ -27,11 +28,13 @@ Finding follow-ups needs only `mail:read`. Setting reminders needs `mail:organiz
 
 1. Call `settings_get` for the time zone and working hours.
 2. Waiting on the user: call `mail_list_threads` with `waitingOnMe: true`. That flag means the last message is from someone else and the thread is not filed away. Page with `cursor`. Sort by `lastMessageAt`, oldest first, and put `flags.isPriority` threads at the top.
-3. Waiting on others: call `mail_list_threads` with `mailbox: "sent"` and `after` set to the start of the window, for example 14 days ago. For each thread, call `mail_get_thread` with `threadId` and a small `maxBodyChars`. Keep the thread when its last message has `isMe: true` and is older than the user's threshold, 3 days by default.
+3. Waiting on others: call `mail_list_threads` with `after` set to the start of the window, for example 14 days ago, and no `mailbox`. Page with `cursor`. Keep each thread whose `lastFromMe` is true, whose `mailbox` is not `trash`, `spam`, `drafts` or `scheduled`, and whose `lastMessageAt` is older than the user's threshold, 3 days by default.
+   - Don't filter on `mailbox: "sent"` alone. A reply the user sent in a received conversation stays in that conversation's mailbox, such as `inbox` or `archive`, so `sent` misses most of these threads.
+   - Call `mail_get_thread` with `threadId` only when you need the last message's recipients.
 4. Reminders: call `mail_list_threads` with `hasReminder: true`. For reminders due by a time, add `reminderBefore`. Each thread's `reminderAt` says when it fires.
 5. Snoozed threads coming back: call `mail_list_threads` with `snoozed: true` and read `snoozedUntil`.
-6. Call `mail_get_brief` with `threadId` on the threads you report. The action items show what is owed.
-7. When the user asks for a reminder, call `mail_set_reminder` with `threadIds`, `at` and `expectedVersions`. Keep the `undoToken`.
+6. With `mail:read:body`, call `mail_get_brief` with `threadId` on the threads you report. The action items show what is owed. Without it, report the subject and dates only.
+7. When the user asks for a reminder, call `mail_set_reminder` with `threadIds`, `at` and `expectedVersions`. Keep the `undoToken`. `mail_undo` with it can fail; a failed undo keeps the token, so you can retry it.
 8. When a thread with a reminder has a newer reply that settles it, propose `mail_clear_reminder`. Call it only when the user agrees, or when the user asked you to clear settled reminders.
 9. To leave context for the user, call `mail_add_comment` with `threadId` and `body`. Comments are private notes and are never sent.
 
@@ -39,7 +42,7 @@ Do not draft or send nudges from this skill. Hand that to the reply-and-compose 
 
 ## Time zones and recurrence
 
-- `after`, `before`, `reminderBefore` and `at` are ISO 8601 with an offset. Use the calendar time zone from `settings_get`.
+- `mail_list_threads` takes `after`, `before` and `reminderBefore`, and `mail_set_reminder` takes `at`, as ISO 8601 with an offset. Use the calendar time zone, which `settings_get` returns.
 - Count "days waiting" in the user's zone. A message sent at 23:30 on Monday is one day old on Tuesday morning.
 - Put a reminder at the start of working hours on its day unless the user gives a time. `workingHours.days` uses 0 for Sunday to 6 for Saturday.
 

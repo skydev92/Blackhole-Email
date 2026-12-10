@@ -23,12 +23,13 @@ The job tracker exists only in the full edition of Blackhole Email. In the lite 
 - `jobs:write`: `jobs_add`, `jobs_update`, `jobs_remove`
 - `calendar:read` or `mail:read`: `changes_get`
 - `calendar:read`: `calendar_get_interviews`, `calendar_get_event`
-- `mail:read`: `mail_get_thread`, `mail_get_brief`, `mail_search`
+- `mail:read`: `mail_get_thread`, `mail_search`
+- `mail:read:body`: `mail_get_brief`, optional, to read what recruiter mail says
 - `calendar:write`: `calendar_set_event_note`, lite edition fallback only
 
 ## Steps
 
-1. Call `app_get_info`. If `unavailableTools` lists `jobs_list`, or any job tool returns `edition_unavailable`, stop the sync and go to "Lite edition" below.
+1. Call `app_get_info`. If the `unavailableTools` list from `app_get_info` holds `jobs_list`, or any job tool returns `edition_unavailable`, stop the sync and go to "Lite edition" below.
 2. Pick the start of the change window. Use the `nextSince` value saved from the last run, if your client keeps state between runs. If there is none, call `changes_get` with `sinceTime` set to 7 days ago, or to the time the user names.
 3. Call `changes_get` with `since` or `sinceTime`, `entities: ["event", "thread"]` and `limit: 200`. While `more` is true, call it again with `since` set to `nextSince`. Skip changes whose `source` is `agent:` plus your own client id, so the sync does not react to its own writes.
 4. Call `calendar_get_interviews` over the same window and the next 90 days. It gives each interview event's company, role, stage, interviewer and linked thread.
