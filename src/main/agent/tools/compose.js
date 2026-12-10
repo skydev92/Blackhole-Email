@@ -613,7 +613,9 @@ async function keepAsDraft(call, thread, message, words, attachments) {
   const saved = await call.ctx.services.mail.saveDraft({
     ...after && !after.draft ? { threadId: after.id } : {},
     accountId: message.fromAccountId ?? thread.accountId,
-    ...message.replyToMessageId ? { replyToMessageId: message.replyToMessageId } : {},
+    // Its To was settled when it was sent, as one typed in the window is: a reply that went to the
+    // sender in place of a list still asks the user again, and doesn't get refused.
+    ...message.replyToMessageId ? { replyToMessageId: message.replyToMessageId, toTyped: true } : {},
     to: message.recipientEmail ?? "",
     cc: (message.ccEmails ?? []).join(", ") || void 0,
     bcc: (message.bccEmails ?? []).join(", ") || void 0,
