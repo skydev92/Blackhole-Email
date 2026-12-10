@@ -5140,7 +5140,6 @@ function wrapBridgeApi(e) {
     getBootstrap: async () => hydrateMailState(await e.getBootstrap()),
     signOutAllAccounts: async () => hydrateMailState(await e.signOutAllAccounts()),
     clearDemoAccounts: async () => hydrateMailState(await e.clearDemoAccounts()),
-    restoreDemoAccounts: async () => hydrateMailState(await e.restoreDemoAccounts()),
   };
 }
 const unavailableBridgeApi = new Proxy(
@@ -6719,10 +6718,6 @@ const createAccountsSlice = (e, t) => ({
   },
   clearDemoData: async () => {
     (await t().bootstrap(await centralControlApi.clearDemoAccounts()), t().showUndoBanner("Removed demo accounts"));
-  },
-  restoreDemoData: async () => {
-    (await t().bootstrap(await centralControlApi.restoreDemoAccounts()),
-      t().showUndoBanner("Restored Spark sample accounts"));
   },
   saveCandidateProfile: async (o) => {
     const r = await centralControlApi.saveProfile(o);
@@ -17543,7 +17538,7 @@ function AddAccountPanel({
     </section>
   );
 }
-function WelcomeView({ onExploreSamples }) {
+function WelcomeView() {
   return (
     <main
       id="main-workspace"
@@ -17587,16 +17582,6 @@ function WelcomeView({ onExploreSamples }) {
               className="home-glass rounded-[26px] p-6"
             />
           </div>
-          <button
-            type="button"
-            onClick={onExploreSamples}
-            style={{
-              "--rise": 6,
-            }}
-            className="home-rise rounded-full px-2 py-0.5 text-xs font-semibold text-foreground/70 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-          >
-            Explore with sample data instead
-          </button>
         </div>
       </div>
     </main>
@@ -21774,11 +21759,6 @@ function hasExploredSamples() {
     return false;
   }
 }
-function markSamplesExplored() {
-  try {
-    localStorage.setItem(EXPLORE_SAMPLES_STORAGE_KEY, "1");
-  } catch {}
-}
 const surfaceScreens = {
   home: {
     label: "Home",
@@ -21878,8 +21858,7 @@ function AppRoot() {
   const hydrated = useAppStore((B) => B.hydrated),
     t = useAppStore((B) => B.accounts.some(isMailCapableAccount)),
     o = useAppStore((B) => B.accounts.some((de) => !isMailCapableAccount(de))),
-    restoreDemoData = useAppStore((B) => B.restoreDemoData),
-    [s, l] = React.useState(hasExploredSamples),
+    [s] = React.useState(hasExploredSamples),
     bootstrap = useAppStore((B) => B.bootstrap),
     refreshProfileWeather = useAppStore((B) => B.refreshProfileWeather),
     applyThreadsChanged = useAppStore((B) => B.applyThreadsChanged),
@@ -22135,16 +22114,13 @@ function AppRoot() {
     ),
     hydrated && !t && !(s && o))
   ) {
-    const B = () => {
-      (markSamplesExplored(), l(true), o || restoreDemoData());
-    };
     return (
       <LazyMotion features={loadMotionFeatures} strict={true}>
         <MotionConfig reducedMotion="user">
           {
             <AppTooltipProvider>
               <div className="flex h-screen w-screen overflow-clip bg-background text-foreground">
-                {<WelcomeView onExploreSamples={B} />}
+                {<WelcomeView />}
               </div>
               <CloseAppDialog />
             </AppTooltipProvider>

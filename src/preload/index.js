@@ -163,7 +163,6 @@ const shared = {
   removeAccount: (accountId) => ipcRenderer.invoke("cockpit:remove-account", accountId),
   reorderAccounts: (accountIds) => ipcRenderer.invoke("cockpit:reorder-accounts", accountIds),
   clearDemoAccounts: () => ipcRenderer.invoke("cockpit:clear-demo"),
-  restoreDemoAccounts: () => ipcRenderer.invoke("cockpit:restore-demo"),
   saveProfile: (input) => ipcRenderer.invoke("cockpit:save-profile", input),
   deleteProfile: (profileId) => ipcRenderer.invoke("cockpit:delete-profile", profileId),
   confirmProfileAddress: (rawAddress) => ipcRenderer.invoke("cockpit:confirm-address", rawAddress),
