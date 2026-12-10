@@ -40,3 +40,22 @@ test("an internal failure isn't marked retryable, a provider failure is", async 
   assert.doesNotMatch(internal.message, /Cannot read/);
   assert.equal(agentErrorFrom(new Error("Gmail didn’t answer in time.")).toJSON().retryable, true);
 });
+
+test("a sync started from the window or by connecting an account is journaled as sync", async () => {
+  const { syncAccountsOrchestrator } = await import("../src/main/index.js");
+  const { runAs, currentSource } = await import("../src/main/agent/changes.js");
+  const demo = app.accounts().find((a) => a.authMode === "demo" || !a.authMode);
+  const seen = [];
+  const original = app.db.updateAccount;
+  app.db.updateAccount = function (...a) {
+    seen.push(currentSource());
+    return original.apply(this, a);
+  };
+  try {
+    await runAs("user", () => syncAccountsOrchestrator(app.db, demo.id));
+  } finally {
+    app.db.updateAccount = original;
+  }
+  assert.ok(seen.length > 0);
+  assert.deepEqual([...new Set(seen)], ["sync"]);
+});

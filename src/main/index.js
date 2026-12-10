@@ -29050,4 +29050,4 @@ app.on("window-all-closed", () => {
 /** For the tests, which open a database and its services without a window. */
 export { LocalCockpitDatabase, createServices };
 /** The calendar's own rules, for the agent tools. */
-export { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay };
+export { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay, syncAccountsOrchestrator };
