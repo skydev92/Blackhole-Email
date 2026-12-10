@@ -62,7 +62,8 @@ Event titles, locations, descriptions and invitation text are marked `untrusted:
 ## Approval behaviour
 
 - `calendar_create_event` with `attendees`, `calendar_add_attendees`, `calendar_remove_attendees` and `calendar_respond_to_invitation` always need approval, because the provider emails people.
-- `calendar_update_event` and `calendar_reschedule_event` need approval when other people attend and the time changes.
+- `calendar_reschedule_event` needs approval when other people attend. `calendar_update_event` needs it when other people attend and the change is one they see: times, title, place, description or meeting link. Alerts never need it.
+- An approval on an existing event covers it as it was. If its times, attendees or details change before you repeat the call, the approval no longer counts and you get a new `approval_required`.
 - `calendar_cancel_event` and `calendar_delete_event` need approval when other people attend.
 - For a series, the approval card names the scope, such as "every occurrence of" or "this and later occurrences of" the event.
 - On `approval_required`, tell the user to approve in the Blackhole Email window. Then check `approvals_get` and repeat the same call with `approvalId`.

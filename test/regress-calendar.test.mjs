@@ -247,6 +247,7 @@ test("a repeated create with the same idempotency key returns the event it made"
 
 test("an unchanged start on an event without isAllDay doesn't ask for approval", async () => {
   insertEvent({ id: "evt-no-allday-flag", accountId, title: "Old shape", startAt: "2035-06-11T14:00:00.000Z", endAt: "2035-06-11T15:00:00.000Z", attendees: ["you", "guest@outside.test"] });
-  const done = await agent.call("calendar_update_event", { eventId: "evt-no-allday-flag", start: "2035-06-11T14:00:00Z", title: "Old shape renamed" });
-  assert.equal(done.event.content.title, "Old shape renamed");
+  // Alerts are the user's own: with the same start sent again, nothing the guest sees changes.
+  const done = await agent.call("calendar_update_event", { eventId: "evt-no-allday-flag", start: "2035-06-11T14:00:00Z", alertMinutes: [15] });
+  assert.deepEqual(app.db.getCalendarEvent(done.event.id).alertMinutes, [15]);
 });

@@ -1166,7 +1166,7 @@ Returns: `event`.
 
 ### `calendar_update_event`
 
-Changes an event's title, times, location, description, meeting link or alerts. Fields left out stay. For a repeating event, scope picks which times change. Moving a meeting with other attendees needs the user's approval.
+Changes an event's title, times, location, description, meeting link or alerts. Fields left out stay. For a repeating event, scope picks which times change. Changing a meeting with other attendees needs the user's approval, except for alerts.
 
 - Scope: `calendar:write`
 - Kind: write (idempotent, openWorld)

@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
-import { AgentError, approvalIdSchema, cursorSchema, expectedVersion, idempotencyKey, limitSchema, listOutput, notFound, page, shapes, untrusted } from "../schemas.js";
+import { AgentError, approvalIdSchema, canonicalJson, cursorSchema, expectedVersion, idempotencyKey, limitSchema, listOutput, notFound, page, shapes, untrusted } from "../schemas.js";
 import { eventOf, hasOtherAttendees, interviewFieldsOf, invitationOf, looksLikeInterview, myResponseOf, offerOf, providerSeriesOf, seriesOf, threadSummary } from "../present.js";
 import { readChanges, versionOf, versionsOf } from "../changes.js";
 import { addDays, allDayDates, allDayStored, dateInZone, formatDate, freeSlots, isZone, isoInZone, mergeIntervals, overlaps, parseDate, parseHourMinute, parseInstant, spanOf, wallToInstant } from "../time.js";
@@ -177,6 +178,35 @@ function describeWhen(event, call) {
 const others = (event, call) => hasOtherAttendees(event, call.accountEmail(event.accountId));
 const timesMoved = (patch, event) =>
   ["startAt", "endAt"].some((k) => k in patch && Date.parse(patch[k]) !== Date.parse(event[k])) || ("isAllDay" in patch && Boolean(patch.isAllDay) !== Boolean(event.isAllDay));
+
+/**
+ * What the other attendees see of an event, hashed. An approval on an event carries it, so a
+ * change since (a new guest, other times) asks again.
+ */
+function seenFingerprint(event) {
+  const seen = {
+    title: event.title ?? "",
+    startAt: event.startAt,
+    endAt: event.endAt,
+    isAllDay: Boolean(event.isAllDay),
+    location: event.location ?? "",
+    notes: event.notes ?? "",
+    meetingUrl: event.meetingUrl ?? "",
+    organizer: event.organizer ?? null,
+    attendees: (event.attendees ?? []).map((a) => String(a).toLowerCase()).sort()
+  };
+  return createHash("sha256").update(canonicalJson(seen)).digest("hex");
+}
+
+const SEEN_FIELDS = [["title", "title"], ["location", "place"], ["notes", "description"], ["meetingUrl", "meeting link"]];
+
+/** The changes in a patch the other attendees see, as an approval names them. Alerts are the user's own. */
+function seenChanges(patch, event, call) {
+  const quoted = (value) => (value ? `“${value.length > 120 ? `${value.slice(0, 120)}…` : value}”` : "nothing");
+  const changes = SEEN_FIELDS.filter(([key]) => key in patch && (patch[key] ?? "") !== (event[key] ?? "")).map(([key, name]) => `${name} to ${quoted(patch[key])}`);
+  if (timesMoved(patch, event)) changes.unshift(`time from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}`);
+  return changes;
+}
 
 const isRepeating = (event) => Boolean(event.series?.id);
 
@@ -670,7 +700,7 @@ export function calendarWriteTools() {
       approval(args, call) {
         const event = call.event(args.eventId);
         if (!others(event, call)) return null;
-        return { summary: `${title} ${named(event, args.scope)} ${describeWhen(event, call)}; the other attendees are told.`, targets: [event.id] };
+        return { summary: `${title} ${named(event, args.scope)} ${describeWhen(event, call)}; the other attendees are told.`, targets: [event.id], fingerprint: seenFingerprint(event) };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -723,7 +753,7 @@ export function calendarWriteTools() {
       output: { event: shapes.event.nullable(), undoToken: z.string() },
       approval(args, call) {
         const event = call.event(args.eventId);
-        return { summary: `${adding ? "Invite" : "Remove"} ${args.emails.join(", ")} ${adding ? "to" : "from"} ${named(event, args.scope)} ${describeWhen(event, call)}.`, targets: [event.id] };
+        return { summary: `${adding ? "Invite" : "Remove"} ${args.emails.join(", ")} ${adding ? "to" : "from"} ${named(event, args.scope)} ${describeWhen(event, call)}.`, targets: [event.id], fingerprint: seenFingerprint(event) };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -819,16 +849,16 @@ export function calendarWriteTools() {
       name: "calendar_update_event",
       kind: "write",
       title: "Change an event",
-      description: "Changes an event's title, times, location, description, meeting link or alerts. Fields left out stay. For a repeating event, scope picks which times change. Moving a meeting with other attendees needs the user's approval.",
+      description: "Changes an event's title, times, location, description, meeting link or alerts. Fields left out stay. For a repeating event, scope picks which times change. Changing a meeting with other attendees needs the user's approval, except for alerts.",
       scope: "calendar:write",
       annotations: { openWorldHint: true, idempotentHint: true },
       input: { eventId: z.string(), scope: scopeSchema, expectedVersion: expectedVersion.optional(), ...eventFields, approvalId: approvalIdSchema },
       output: { event: shapes.event.nullable(), undoToken: z.string() },
       approval(args, call) {
         const event = call.event(args.eventId);
-        const patch = patchFrom(args, call, event);
-        if (!others(event, call) || !timesMoved(patch, event)) return null;
-        return { summary: `Move ${named(event, args.scope)} from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
+        const changes = others(event, call) ? seenChanges(patchFrom(args, call, event), event, call) : [];
+        if (!changes.length) return null;
+        return { summary: `Change the ${changes.join(", the ")} of ${named(event, args.scope)}; the other attendees are told.`, targets: [event.id], fingerprint: seenFingerprint(event) };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -863,7 +893,7 @@ export function calendarWriteTools() {
         const event = call.event(args.eventId);
         if (!others(event, call)) return null;
         const patch = timesFrom(args, call, event);
-        return { summary: `Move ${named(event, args.scope)} from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
+        return { summary: `Move ${named(event, args.scope)} from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id], fingerprint: seenFingerprint(event) };
       },
       async run(args, call) {
         if (args.start === void 0 && args.startDate === void 0) throw new AgentError("invalid_input", "Give start, or startDate for an all-day event.");
@@ -914,7 +944,7 @@ export function calendarWriteTools() {
       output: { myResponse: z.string(), event: shapes.event.nullable(), invitation: shapes.invitation.nullable() },
       approval(args, call) {
         const target = respondTarget(args, call);
-        return { summary: `Answer “${target.title}” ${target.when} with ${args.response}; the organizer is told.`, targets: [target.id] };
+        return { summary: `Answer “${target.title}” ${target.when} with ${args.response}; the organizer is told.`, targets: [target.id], ...target.event ? { fingerprint: seenFingerprint(target.event) } : {} };
       },
       async run(args, call) {
         const target = respondTarget(args, call);

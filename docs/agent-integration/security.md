@@ -30,7 +30,7 @@ Two ways, both bound to this server.
 - Clients register themselves (RFC 7591), at most 20 registrations an hour. A registration nobody approved is deleted after a week. PKCE with S256 is required. Plain is refused.
 - Consent happens in the Blackhole Email window, not in a browser login. The authorize page in the browser only says "Approve “name” in Blackhole Email" and waits. The window shows the client's name, the host it signs in through (its redirect address), the scopes it asked for, and the accounts. Every account is ticked by default. Of the scopes the client asked for, only the default ones (see below) start ticked, so a write scope is never granted by one click. The user can change any of them, then selects **Allow** or **Don't allow**. A consent request expires after 10 minutes. A client that calls `/authorize` again while its request waits gets the same card and one notification, and the 10 minutes don't restart.
 - Access tokens last 1 hour. Refresh tokens last 30 days and work once: each refresh issues a new pair, with the client's current scopes.
-- Tokens are audience-bound (RFC 8707) to this server's `/mcp` on its exact port. A token issued for another resource is refused, a token request for another resource is refused, and a refresh for another resource fails with `invalid_grant`. If the port changes, OAuth clients must sign in again.
+- Tokens are audience-bound (RFC 8707) to this server's `/mcp` on its exact port. A token issued for another resource is refused, a token request for another resource is refused, and a refresh for another resource fails with `invalid_grant`. A refresh token works only on the port it was issued for: if the port changes, OAuth clients must sign in again.
 - A client secret, when a client registers one, is stored encrypted with `encryptSecret`, the app's keychain-backed vault.
 
 **Personal tokens** (Codex, Claude Desktop through the bridge, scripts):
@@ -94,7 +94,7 @@ These actions need the user's approval in the Blackhole Email window:
 
 - sending or scheduling mail;
 - anything that emails other people about an event: invitations, added or removed attendees, cancellations, RSVP answers;
-- rescheduling or deleting an event that has other attendees;
+- rescheduling, changing (other than its alerts) or deleting an event that has other attendees;
 - deleting mail forever, and deleting folders;
 - blocking contacts;
 - changing AI rules;
@@ -106,7 +106,7 @@ How it works:
 2. The app shows a notification and an approval card with the full action. For an email, the card lists From, To, Cc, Bcc and each attachment's name and size, with the body under **Show the email**. For a meeting it lists the attendees. For a repeating event it names the scope, such as "every occurrence of" or "this and later occurrences of" the event.
 3. The user selects **Approve** or **Deny** in the window. Nothing else counts: an MCP elicitation, a "yes" in the agent's chat, or a tool call. No tool can approve. The agent's own client renders those, so they are not trusted.
 4. The agent repeats the same call with `approvalId`. The approval covers exactly the arguments that were shown (a hash of them, without `approvalId` and `idempotencyKey`). Other arguments get `invalid_input`.
-5. The approval also locks the content the card showed: recipients, subject, body, attachment bytes, template text and send time. If the agent changes a draft, a template or an attached file after approval, the repeat gets a fresh `approval_required` that says the content changed. The old approval is withdrawn and shows as `expired`, with the reason.
+5. The approval also locks the content the card showed. For mail that is the recipients, subject, body, attachment bytes (a draft's files included), template text and send time. For an existing event it is what the attendees see: times, title, place, description, meeting link, organizer and attendee list. If any of that changes after approval, the repeat gets a fresh `approval_required` that says the content changed. The old approval is withdrawn and shows as `expired`, with the reason.
 6. An approval is spent only when the action succeeds, so a provider error doesn't use it up. It expires 15 minutes after it was requested. A denied, used or expired approval gets `approval_denied`.
 
 **Send policy.** Per client, the user can let sends go without asking: never (the default), to the user's own addresses only, or to listed domains only. Every recipient must qualify. Other approvals cannot be turned off.
@@ -154,7 +154,7 @@ The Settings page writes outside the app's own data folder only when you select 
 | List page | 200 items |
 | Calendar range | 366 days |
 
-Over a rate limit, a call gets `rate_limited` with `details.retryAfterSeconds`. An `approval_required` answer and an idempotent replay don't count toward any limit.
+Over a rate limit, a call gets `rate_limited` with `details.retryAfterSeconds`. An idempotent replay doesn't count toward any limit. A call that can need approval counts once against the write limit before the app prepares what the approval covers. It counts against its own limit (sends: 20 an hour) only when it runs, so an `approval_required` answer doesn't use up the send limit.
 
 **Idempotency keys.** A key lasts 24 hours. The same key with the same arguments returns the first result; with different arguments it fails with `invalid_input`. A second call with the key while the first still runs waits and gets the first call's result.
 
