@@ -3430,7 +3430,8 @@ function SparkSettingsModal() {
             onInteractOutside={(s) => {
               s.target instanceof Element && s.target.closest("[data-undo-banner]") && s.preventDefault();
             }}
-            className="app-no-drag cc-dialog fixed top-1/2 left-1/2 z-50 flex h-[610px] max-h-[90vh] w-[860px] max-w-[95vw] -translate-x-1/2 -translate-y-1/2 overflow-clip rounded-[26px] border border-border bg-popover text-popover-foreground spark-floating-shadow focus:outline-none"
+            style={{ width: 1120, height: 820 }}
+            className="app-no-drag cc-dialog fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] max-w-[95vw] -translate-x-1/2 -translate-y-1/2 overflow-clip rounded-[26px] border border-border bg-popover text-popover-foreground spark-floating-shadow focus:outline-none"
           >
             <DialogTitle className="sr-only">Settings</DialogTitle>
             <aside className="flex w-52 shrink-0 flex-col border-r border-border bg-surface-subtle p-3 select-none">
