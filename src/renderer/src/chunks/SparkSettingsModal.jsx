@@ -33,6 +33,7 @@ import {
   RefreshCw,
   Activity,
   Gauge,
+  Plug,
 } from "lucide-react";
 import { useIsPresent, m as m2, useReducedMotion, AnimatePresence } from "motion/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -137,6 +138,7 @@ import {
 } from "../main.jsx";
 import { AiProviderSettings } from "./AiProviderSettings.jsx";
 import { AiUsagePanel } from "./AiUsagePanel.jsx";
+import { AgentIntegrationsPanel } from "./AgentIntegrationsPanel.jsx";
 import { SignInAppsPanel } from "./SignInAppsPanel.jsx";
 import {
   DEFAULT_CALENDAR_COLOR,
@@ -3261,6 +3263,11 @@ const mailRetentionLabels = {
       icon: Gauge,
     },
     {
+      id: "agent-integrations",
+      label: "AI Agent Integrations",
+      icon: Plug,
+    },
+    {
       id: "appearance",
       label: "Appearance",
       icon: Palette,
@@ -4002,6 +4009,7 @@ Thanks for reaching out about {{Role}}…`}
                 )}
                 {settingsTab === "ai" && <div className="flex flex-col gap-4">{<AiProviderSettings />}</div>}
                 {settingsTab === "usage" && <AiUsagePanel />}
+                {settingsTab === "agent-integrations" && <AgentIntegrationsPanel />}
                 {settingsTab === "signin-apps" && <SignInAppsPanel />}
                 {settingsTab === "appearance" && (
                   <div className="flex flex-col gap-3">

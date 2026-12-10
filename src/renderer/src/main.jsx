@@ -5601,6 +5601,7 @@ const calendarScreenLoader = createLazyLoader(() =>
     import("./chunks/SparkCalendarView.jsx").then((e) => e.CalendarInDialog),
   ),
   emptyScreenLoader = createLazyLoader(() => Promise.resolve(() => null)),
+  agentRequestsLoader = createLazyLoader(() => import("./chunks/AgentRequests.jsx").then((e) => e.AgentRequests)),
   homeScreenLoader = createLazyLoader(() => import("./chunks/SparkHomeView.jsx").then((e) => e.SparkHomeView)),
   composerDockLoader = createLazyLoader(() =>
     import("./chunks/SparkComposerDock.jsx").then((e) => e.SparkComposerDock),
@@ -22021,11 +22022,13 @@ function AppRoot() {
     React.useEffect(
       () =>
         centralControlApi.onNotificationClicked?.((B) => {
-          B.eventId
-            ? (setSurface("calendar"), inspectEvent(B.eventId))
-            : B.threadId
-              ? (setSurface("mail"), selectThread(B.threadId))
-              : B.surface && setSurface(B.surface);
+          B.surface === "agent-approvals"
+            ? undefined
+            : B.eventId
+              ? (setSurface("calendar"), inspectEvent(B.eventId))
+              : B.threadId
+                ? (setSurface("mail"), selectThread(B.threadId))
+                : B.surface && setSurface(B.surface);
         }),
       [inspectEvent, selectThread, setSurface],
     ),
@@ -22055,6 +22058,33 @@ function AppRoot() {
       [showUndoBanner],
     ),
     React.useEffect(() => centralControlApi.onOpenBrowserSite?.(showBrowserSite), [showBrowserSite]));
+  const [agentRequests, setAgentRequests] = React.useState(null);
+  (React.useEffect(() => {
+    let live = true;
+    centralControlApi
+      .agentRequests?.()
+      .then((r) => live && setAgentRequests(r))
+      .catch(() => {});
+    const stop = centralControlApi.onAgentRequests?.(setAgentRequests);
+    return () => {
+      ((live = false), stop?.());
+    };
+  }, []),
+    React.useEffect(
+      () =>
+        centralControlApi.onAgentActivity?.((activity) => {
+          const undo = activity.undoToken
+              ? () =>
+                  centralControlApi
+                    .agentUndo(activity.undoToken)
+                    .catch((err) => showUndoBanner(getIpcErrorMessage(err, "Couldn’t undo that")))
+              : undefined,
+            text = `${activity.clientName}: ${activity.message}`;
+          activity.send && undo ? useAppStore.getState().showUndoSendBanner(undo) : showUndoBanner(text, undo);
+        }),
+      [showUndoBanner],
+    ));
+  const agentRequestsWaiting = Boolean(agentRequests && (agentRequests.approvals.length || agentRequests.consents.length));
   const te = (B) => {
       switch (B) {
         case "commandMenu":
@@ -22215,6 +22245,11 @@ function AppRoot() {
                 </MountOnFirstOpen>
               </ErrorBoundary>
               {dialogOverlays}
+              {agentRequestsWaiting ? (
+                <ErrorBoundary label="AI agent requests" overlay={true}>
+                  <LazyComponentHost what={agentRequestsLoader} props={{ requests: agentRequests }} />
+                </ErrorBoundary>
+              ) : null}
             </div>
           </AppTooltipProvider>
         }

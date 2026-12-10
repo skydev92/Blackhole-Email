@@ -179,6 +179,29 @@ const shared = {
   deleteRule: (ruleId) => ipcRenderer.invoke("cockpit:delete-rule", ruleId),
   updateSettings: (input) => ipcRenderer.invoke("cockpit:update-settings", input),
   runContactAction: (action, email) => ipcRenderer.invoke("cockpit:contact-action", action, email),
+  agentState: () => ipcRenderer.invoke("cockpit:agent-state"),
+  agentSaveSettings: (patch) => ipcRenderer.invoke("cockpit:agent-save-settings", patch),
+  agentUpdateClient: (id, edit) => ipcRenderer.invoke("cockpit:agent-update-client", id, edit),
+  agentRevokeClient: (id) => ipcRenderer.invoke("cockpit:agent-revoke-client", id),
+  agentCreateToken: (input) => ipcRenderer.invoke("cockpit:agent-create-token", input),
+  agentRequests: () => ipcRenderer.invoke("cockpit:agent-requests"),
+  agentDecideApproval: (id, approve) => ipcRenderer.invoke("cockpit:agent-decide-approval", id, approve),
+  agentDecideConsent: (id, decision) => ipcRenderer.invoke("cockpit:agent-decide-consent", id, decision),
+  agentUndo: (token) => ipcRenderer.invoke("cockpit:agent-undo", token),
+  agentAudit: (filters) => ipcRenderer.invoke("cockpit:agent-audit", filters),
+  agentExportAudit: () => ipcRenderer.invoke("cockpit:agent-export-audit"),
+  agentSkillText: (name) => ipcRenderer.invoke("cockpit:agent-skill-text", name),
+  agentInstallSkills: (target) => ipcRenderer.invoke("cockpit:agent-install-skills", target),
+  onAgentActivity: (listener) => {
+    const handler = (_event, activity) => listener(activity);
+    ipcRenderer.on("cockpit:agent-activity", handler);
+    return () => ipcRenderer.removeListener("cockpit:agent-activity", handler);
+  },
+  onAgentRequests: (listener) => {
+    const handler = (_event, requests) => listener(requests);
+    ipcRenderer.on("cockpit:agent-requests", handler);
+    return () => ipcRenderer.removeListener("cockpit:agent-requests", handler);
+  },
   onThreadsChanged: (listener) => {
     const handler = (_event, update) => {
       listener(update);
