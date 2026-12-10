@@ -20,6 +20,7 @@ mac:
   icon: build/icon.icns
   identity: "Blackhole Copilot Signing"
   hardenedRuntime: false
+  timestamp: none
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   minimumSystemVersion: "13.0"
