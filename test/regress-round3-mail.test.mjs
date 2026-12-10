@@ -125,3 +125,22 @@ test("a reply draft made with replyToSender goes to the sender and its send asks
   await agent.call("mail_send_draft", { threadId: list.id, approvalId: asked.details.approvalId });
   assert.equal(app.db.getThreadById(list.id).messages.at(-1).recipientEmail, "person@y.test");
 });
+
+test("a private reply taken back with mail_undo_send can be sent again after approval", async () => {
+  const real = await app.addRealAccount("acc-private-undo", "me@undo.test");
+  const agent = await autoSender("Private undoer");
+  const list = listEmail(real, "List undo");
+  const args = { accountId: real, to: ["person@y.test"], subject: "Re: List undo", body: "Just to you.", replyToThreadId: list.id, replyToMessageId: list.messages[0].id, replyToSender: true };
+  const asked = await agent.fails("mail_send_email", args);
+  app.integration.decideApproval(asked.details.approvalId, true);
+  const sent = await agent.call("mail_send_email", { ...args, approvalId: asked.details.approvalId });
+
+  const undone = await agent.call("mail_undo_send", { threadId: sent.threadId, messageId: sent.messageId });
+  assert.equal(undone.undone, true);
+  const draftThreadId = undone.threadId;
+  assert.ok(app.db.getThreadById(draftThreadId)?.draft, `the words came back as a draft: ${JSON.stringify(undone)}`);
+
+  const again = await agent.fails("mail_send_draft", { threadId: draftThreadId });
+  assert.equal(again?.code, "approval_required", `the user's choice of the sender is kept, so it asks again rather than refusing: ${JSON.stringify(again)}`);
+  assert.match(app.integration.requests().approvals.find((a) => a.id === again.details.approvalId).summary, /privately to person@y\.test/);
+});
