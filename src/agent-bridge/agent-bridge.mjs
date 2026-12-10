@@ -23,14 +23,18 @@ function dataFolders() {
   return APP_FOLDERS.map((n) => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), n));
 }
 
-/** The endpoint now: read each time, since the app may have moved to another port. */
+/**
+ * The endpoint now: read each time, since the app may have moved to another port. A file whose
+ * app process has exited is left over from a crash, and whatever listens on its port now is not
+ * the app, so it never gets the token.
+ */
 export function endpointUrl(env = process.env) {
   if (env.BLACKHOLE_MCP_URL) return env.BLACKHOLE_MCP_URL;
   const files = env.BLACKHOLE_ENDPOINT_FILE ? [env.BLACKHOLE_ENDPOINT_FILE] : dataFolders().map((d) => join(d, "agent-endpoint.json"));
   for (const file of files) {
     try {
-      const { url } = JSON.parse(readFileSync(file, "utf8"));
-      if (typeof url === "string") return url;
+      const { url, pid } = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof url === "string" && isRunning(pid)) return url;
     } catch {
       // Not there: the app isn't running, or is another edition.
     }
@@ -38,10 +42,25 @@ export function endpointUrl(env = process.env) {
   return null;
 }
 
-const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
-const fail = (id, message, code = -32000) => {
-  if (id !== void 0 && id !== null) write({ jsonrpc: "2.0", id, error: { code, message } });
+function isRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+/** Why the app refused a request, by the `error` its guard answers with. */
+const REFUSED = {
+  bad_origin: "Blackhole Email refused the request because of its Origin header: only requests from this computer to the app's own address are allowed.",
+  bad_host: "Blackhole Email refused the request because of its Host header: use the address in the app's endpoint file, 127.0.0.1 or localhost on the app's port.",
+  loopback_only: "Blackhole Email only answers requests from this computer."
 };
+const TOKEN_REFUSED = "The token was refused: make a new one in Settings → AI Agent Integrations.";
+
+const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** Reads a text/event-stream body and hands each event's data to `onData`. */
 async function readEvents(body, onData) {
@@ -74,6 +93,10 @@ export class Bridge {
     this.initialize = null;
     this.ready = Promise.resolve();
     this.listening = null;
+    this.subscriptions = new Set();
+    this.reconnecting = null;
+    this.reviveTimer = null;
+    this.closed = false;
   }
 
   headers() {
@@ -84,6 +107,11 @@ export class Bridge {
       ...this.session ? { "mcp-session-id": this.session } : {},
       ...this.protocolVersion ? { "mcp-protocol-version": this.protocolVersion } : {}
     };
+  }
+
+  /** An error answer to the client's request; notifications get none. */
+  fail(id, message, code = -32000) {
+    if (id !== void 0 && id !== null) this.out({ jsonrpc: "2.0", id, error: { code, message } });
   }
 
   async post(message) {
@@ -109,16 +137,44 @@ export class Bridge {
     for (const one of Array.isArray(body) ? body : [body]) onMessage(one);
   }
 
-  /** Starts a session again after the app restarted, replaying the client's initialize. */
-  async reconnect() {
+  /** Starts a session again after the app restarted; one at a time, however many ask. */
+  reconnect() {
+    this.reconnecting ??= this.restart().finally(() => (this.reconnecting = null));
+    return this.reconnecting;
+  }
+
+  /**
+   * Replays what the client did to set up its session: initialize, initialized, and each resource
+   * it subscribed to, then listens again. The answers are the client's from the first time, so
+   * none of them reach it.
+   */
+  async restart() {
     this.session = null;
-    if (!this.initialize) return false;
+    if (!this.initialize || this.closed) return false;
     const res = await this.post(this.initialize);
+    // A refused token stays refused: stop reviving, and let the client's next request say why.
+    if (res.status === 401 || res.status === 403) this.subscriptions.clear();
     if (!res.ok) return false;
     this.session = res.headers.get("mcp-session-id");
     await this.relay(res, () => void 0);
     await this.post({ jsonrpc: "2.0", method: "notifications/initialized" }).catch(() => void 0);
+    let n = 0;
+    for (const uri of this.subscriptions) {
+      const sub = await this.post({ jsonrpc: "2.0", id: `bridge-resubscribe-${++n}`, method: "resources/subscribe", params: { uri } }).catch(() => null);
+      if (sub) await this.relay(sub, () => void 0).catch(() => void 0);
+    }
+    this.listen();
     return true;
+  }
+
+  /** After the server's stream ends, keeps trying to start again while the client has subscriptions. */
+  revive(delay = 1000) {
+    if (this.closed || this.reviveTimer || this.subscriptions.size === 0) return;
+    this.reviveTimer = setTimeout(async () => {
+      this.reviveTimer = null;
+      if (!(await this.reconnect().catch(() => false))) this.revive(Math.min(delay * 2, 30000));
+    }, delay);
+    this.reviveTimer.unref?.();
   }
 
   async send(message) {
@@ -127,8 +183,8 @@ export class Bridge {
     let res = await this.post(message);
     if (res.status === 404 && this.session && !isInit && (await this.reconnect())) res = await this.post(message);
     if (res.status === 401 || res.status === 403) {
-      const reason = (await res.json().catch(() => ({}))).error_description ?? "The token was refused: make a new one in Settings → AI Agent Integrations.";
-      fail(message.id, reason, -32001);
+      const body = await res.json().catch(() => ({}));
+      this.fail(message.id, REFUSED[body.error] ?? body.error_description ?? (res.status === 401 ? TOKEN_REFUSED : `Blackhole Email refused the request (${res.status}).`), -32001);
       return;
     }
     if (!res.ok && res.status !== 202) {
@@ -140,13 +196,23 @@ export class Bridge {
         body = null;
       }
       if (body?.jsonrpc) this.out(body);
-      else fail(message.id, `Blackhole Email answered ${res.status}.`);
+      else this.fail(message.id, `Blackhole Email answered ${res.status}.`);
       return;
     }
     if (isInit) {
       this.session = res.headers.get("mcp-session-id") ?? this.session;
       await this.relay(res, (reply) => {
         if (reply.id === message.id && reply.result?.protocolVersion) this.protocolVersion = reply.result.protocolVersion;
+        this.out(reply);
+      });
+      return;
+    }
+    if (message.method === "resources/subscribe" || message.method === "resources/unsubscribe") {
+      await this.relay(res, (reply) => {
+        if (reply.id === message.id && reply.result) {
+          if (message.method === "resources/subscribe") this.subscriptions.add(message.params?.uri);
+          else this.subscriptions.delete(message.params?.uri);
+        }
         this.out(reply);
       });
       return;
@@ -159,15 +225,18 @@ export class Bridge {
   listen() {
     if (this.listening || !this.session) return;
     this.listening = (async () => {
+      let opened = false;
       try {
         const url = this.url();
         if (!url) return;
         const res = await this.fetch(url, { method: "GET", headers: { ...this.headers(), accept: "text/event-stream" } });
-        if (res.ok && res.body) await readEvents(res.body, (data) => this.out(JSON.parse(data)));
+        opened = res.ok && Boolean(res.body);
+        if (opened) await readEvents(res.body, (data) => this.out(JSON.parse(data)));
       } catch {
-        // The stream ends when the app closes; requests still say so.
+        // The stream ends when the app closes or ends the session.
       } finally {
         this.listening = null;
+        if (opened) this.revive();
       }
     })();
   }
@@ -183,7 +252,7 @@ export class Bridge {
     }
     const run = () =>
       this.send(message).catch((err) => {
-        if (message.id !== void 0) fail(message.id, err.notRunning ? NOT_RUNNING : `The bridge failed: ${err.message}`);
+        this.fail(message.id, err.notRunning ? NOT_RUNNING : `The bridge failed: ${err.message}`);
       });
     if (message.method === "initialize" || message.method === "notifications/initialized") {
       this.ready = this.ready.then(run);
@@ -193,6 +262,9 @@ export class Bridge {
   }
 
   async close() {
+    this.closed = true;
+    clearTimeout(this.reviveTimer);
+    this.reviveTimer = null;
     const url = this.url();
     if (!url || !this.session) return;
     await this.fetch(url, { method: "DELETE", headers: this.headers() }).catch(() => void 0);
