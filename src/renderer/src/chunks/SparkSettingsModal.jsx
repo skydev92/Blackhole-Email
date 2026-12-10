@@ -33,6 +33,7 @@ import {
   Activity,
   Gauge,
   Plug,
+  Cloud,
 } from "lucide-react";
 import { useIsPresent, m as m2, useReducedMotion, AnimatePresence } from "motion/react";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -142,6 +143,7 @@ import { AiProviderSettings } from "./AiProviderSettings.jsx";
 import { AiUsagePanel } from "./AiUsagePanel.jsx";
 import { AgentIntegrationsPanel } from "./AgentIntegrationsPanel.jsx";
 import { SignInAppsPanel } from "./SignInAppsPanel.jsx";
+import { CloudBackupPanel } from "./CloudBackupPanel.jsx";
 import {
   DEFAULT_CALENDAR_COLOR,
   HUE_WHEEL_GRADIENT,
@@ -3324,6 +3326,11 @@ const mailRetentionLabels = {
       icon: ShieldCheck,
     },
     {
+      id: "cloud-backup",
+      label: "Cloud backup",
+      icon: Cloud,
+    },
+    {
       id: "templates",
       label: "Templates",
       icon: FileText,
@@ -4076,6 +4083,7 @@ Thanks for reaching out about {{Role}}…`}
                 {settingsTab === "usage" && <AiUsagePanel />}
                 {settingsTab === "agent-integrations" && <AgentIntegrationsPanel />}
                 {settingsTab === "signin-apps" && <SignInAppsPanel />}
+                {settingsTab === "cloud-backup" && <CloudBackupPanel />}
                 {settingsTab === "appearance" && (
                   <div className="flex flex-col gap-3">
                     <p className="text-xs text-muted-foreground">
