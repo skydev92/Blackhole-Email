@@ -67,8 +67,9 @@ function writeAgentSettings(db, settings) {
 
 /**
  * Undo for what agents change: the tool keeps how to put it back under a token, which the agent
- * can spend with mail_undo or calendar_undo and the window with its undo banner. Each token is
- * good once, for 10 minutes.
+ * can spend with mail_undo or calendar_undo and the window with its undo banner. A token is good
+ * for 10 minutes, until an undo with it works; an undo that throws, having put nothing back,
+ * leaves it to be tried again.
  */
 export class UndoStore {
   constructor(now = () => Date.now()) {
@@ -79,30 +80,34 @@ export class UndoStore {
   add(clientId, label, run, kind = "mail") {
     this.sweep();
     const token = `undo-${randomUUID()}`;
-    this.entries.set(token, { clientId, label, run, kind, expires: this.now() + UNDO_MS });
+    this.entries.set(token, { clientId, label, run, kind, expires: this.now() + UNDO_MS, running: false });
     return token;
   }
 
-  take(token, check) {
+  /** Runs the undo kept under `token`, if `check` allows it, and spends the token once it worked. */
+  async take(token, check) {
     this.sweep();
     const entry = this.entries.get(token);
     if (!entry || !check(entry)) throw new AgentError("not_found", "That undo token wasn’t found. Tokens last 10 minutes and work once.");
+    if (entry.running) throw new AgentError("invalid_input", "That undo is already running.");
+    entry.running = true;
+    try {
+      await entry.run();
+    } finally {
+      entry.running = false;
+    }
     this.entries.delete(token);
-    return entry;
+    return entry.label;
   }
 
   /** For an agent: only its own tokens, of the right kind. */
-  async run(clientId, token, kind) {
-    const entry = this.take(token, (e) => e.clientId === clientId && e.kind === kind);
-    await entry.run();
-    return entry.label;
+  run(clientId, token, kind) {
+    return this.take(token, (e) => e.clientId === clientId && e.kind === kind);
   }
 
   /** For the window's undo banner. */
-  async runFromWindow(token) {
-    const entry = this.take(token, () => true);
-    await entry.run();
-    return entry.label;
+  runFromWindow(token) {
+    return this.take(token, () => true);
   }
 
   sweep() {

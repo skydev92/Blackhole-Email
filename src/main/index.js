@@ -11820,6 +11820,28 @@ function seriesTimes(series, after, untilMs, limit = MOST_SERIES_TIMES) {
   }
   return times;
 }
+/** A repeating event as made from the create input, before its times are. */
+function seriesDraftOf(input, repeat, event) {
+  return {
+    id: event.id,
+    accountId: input.accountId,
+    ...input.calendarId ? { calendarId: input.calendarId } : {},
+    event,
+    repeat,
+    timeZone: input.timeZone && isTimeZone(input.timeZone) ? input.timeZone : systemTimeZone(),
+    except: [],
+    through: ""
+  };
+}
+function firstSeriesTime(draft) {
+  return seriesTimes(draft, null, Number.POSITIVE_INFINITY, 1)[0] ?? null;
+}
+/** Whether a create input's repeat falls on a day; one that never does makes a single event instead. */
+function repeatFallsOnADay(input) {
+  const repeat = repeatOf(input.repeat);
+  const event = { id: `${SERIES_ID_PREFIX}draft`, startAt: input.startAt, endAt: input.endAt, isAllDay: input.isAllDay };
+  return Boolean(repeat && firstSeriesTime(seriesDraftOf(input, repeat, event)));
+}
 const sameAddress = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function mailboxAccountId(db, connector, email) {
   const prefix = `acc-${connector}-`;
@@ -15024,17 +15046,8 @@ class CalendarStore extends OutboxStore {
    */
   createCalendarSeries(input, repeat, now2 = Date.now()) {
     const id = `${SERIES_ID_PREFIX}${randomUUID()}`;
-    const draft = {
-      id,
-      accountId: input.accountId,
-      ...input.calendarId ? { calendarId: input.calendarId } : {},
-      event: this.eventFromInput(input, id),
-      repeat,
-      timeZone: input.timeZone && isTimeZone(input.timeZone) ? input.timeZone : systemTimeZone(),
-      except: [],
-      through: ""
-    };
-    const [first] = seriesTimes(draft, null, Number.POSITIVE_INFINITY, 1);
+    const draft = seriesDraftOf(input, repeat, this.eventFromInput(input, id));
+    const first = firstSeriesTime(draft);
     if (!first) return null;
     const series = { ...draft, event: { ...draft.event, startAt: first.startAt, endAt: first.endAt } };
     const times = seriesTimes(series, null, Math.max(now2, Date.parse(first.startAt)) + SERIES_REACH_MS);
@@ -29087,3 +29100,5 @@ app.on("window-all-closed", () => {
 
 /** For the tests, which open a database and its services without a window. */
 export { LocalCockpitDatabase, createServices };
+/** The calendar's own rules, for the agent tools. */
+export { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay };

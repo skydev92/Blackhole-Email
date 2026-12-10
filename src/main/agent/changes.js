@@ -147,15 +147,37 @@ const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
  * Temporary triggers on this connection that keep versions and the change journal for every write,
  * whatever makes it. `INSERT OR REPLACE` deletes the old row without firing delete triggers, so a
  * BEFORE INSERT trigger keeps the old payload and the AFTER INSERT trigger compares against it.
+ *
+ * A record deleted and put back under the same id in one change, as the app does with the times of
+ * a repeating event it changes whole, is one update: its version goes on rising, and its journal
+ * row says what changed instead of a delete and a create. One change is one synchronous run of the
+ * app's code, which `agent_batch()` numbers; a version is kept when its record is deleted, so a
+ * record put back later still never repeats a version.
  */
 export function installChangeTracking(db) {
   db.function("agent_change_source", { deterministic: false, varargs: false }, () => currentSource());
-  db.exec(`CREATE TEMP TABLE IF NOT EXISTS agent_pre (entity TEXT NOT NULL, id TEXT NOT NULL, payload TEXT, PRIMARY KEY (entity, id))`);
+  let batch = 0;
+  let batchOpen = false;
+  db.function("agent_batch", { deterministic: false, varargs: false }, () => {
+    if (!batchOpen) {
+      batchOpen = true;
+      batch++;
+      queueMicrotask(() => {
+        batchOpen = false;
+      });
+    }
+    return batch;
+  });
+  db.exec(`
+    CREATE TEMP TABLE IF NOT EXISTS agent_pre (entity TEXT NOT NULL, id TEXT NOT NULL, payload TEXT, PRIMARY KEY (entity, id));
+    CREATE TEMP TABLE IF NOT EXISTS agent_gone (entity TEXT NOT NULL, id TEXT NOT NULL, payload TEXT, seq INTEGER, batch INTEGER NOT NULL, PRIMARY KEY (entity, id));
+    CREATE INDEX IF NOT EXISTS temp.agent_gone_batch ON agent_gone (batch);
+  `);
   for (const { table, entity, account } of TRACKED) {
     const project = PROJECTIONS[entity];
-    const bump = (id) => `INSERT INTO main.agent_versions (entity, id, version) VALUES ('${entity}', ${id}, 1)
-        ON CONFLICT (entity, id) DO UPDATE SET version = version + 1`;
     const pre = `(SELECT payload FROM temp.agent_pre WHERE entity = '${entity}' AND id = NEW.id)`;
+    const gone = (what) => `(SELECT ${what} FROM temp.agent_gone WHERE entity = '${entity}' AND id = NEW.id AND batch = agent_batch())`;
+    const was = `coalesce(${pre}, ${gone("payload")})`;
     const journal = (kind, before, after, row, when) => project ? `INSERT INTO main.agent_changes (at, entity, entity_id, account_id, kind, before, after, source)
         SELECT ${NOW}, '${entity}', ${row}.id, ${account(row)}, ${kind}, ${before}, ${after}, agent_change_source() WHERE ${when};` : "";
     db.exec(`
@@ -164,26 +186,32 @@ export function installChangeTracking(db) {
         INSERT INTO temp.agent_pre (entity, id, payload) SELECT '${entity}', NEW.id, payload FROM main.${table} WHERE id = NEW.id;
       END;
       CREATE TEMP TRIGGER IF NOT EXISTS agent_${entity}_inserted AFTER INSERT ON main.${table}
-      WHEN ${pre} IS NOT NEW.payload BEGIN
-        ${bump("NEW.id")};
+      WHEN ${pre} IS NOT NEW.payload OR ${gone("1")} IS NOT NULL BEGIN
+        DELETE FROM main.agent_changes WHERE seq = ${gone("seq")};
+        INSERT INTO main.agent_versions (entity, id, version) SELECT '${entity}', NEW.id, 1 WHERE ${was} IS NOT NEW.payload
+          ON CONFLICT (entity, id) DO UPDATE SET version = version + 1;
         ${journal(
-          `CASE WHEN ${pre} IS NULL THEN 'create' ELSE 'update' END`,
-          project ? `CASE WHEN ${pre} IS NULL THEN NULL ELSE ${project(pre)} END` : "NULL",
+          `CASE WHEN ${was} IS NULL THEN 'create' ELSE 'update' END`,
+          project ? `CASE WHEN ${was} IS NULL THEN NULL ELSE ${project(was)} END` : "NULL",
           project ? project("NEW.payload") : "NULL",
           "NEW",
-          project ? `${pre} IS NULL OR ${project(pre)} IS NOT ${project("NEW.payload")}` : "1"
+          project ? `${was} IS NULL OR ${project(was)} IS NOT ${project("NEW.payload")}` : "1"
         )}
         DELETE FROM temp.agent_pre WHERE entity = '${entity}' AND id = NEW.id;
+        DELETE FROM temp.agent_gone WHERE entity = '${entity}' AND id = NEW.id;
       END;
       CREATE TEMP TRIGGER IF NOT EXISTS agent_${entity}_updated AFTER UPDATE OF payload ON main.${table}
       WHEN OLD.payload IS NOT NEW.payload BEGIN
-        ${bump("NEW.id")};
+        INSERT INTO main.agent_versions (entity, id, version) VALUES ('${entity}', NEW.id, 1)
+          ON CONFLICT (entity, id) DO UPDATE SET version = version + 1;
         ${journal("'update'", project ? project("OLD.payload") : "NULL", project ? project("NEW.payload") : "NULL", "NEW",
           project ? `${project("OLD.payload")} IS NOT ${project("NEW.payload")}` : "1")}
       END;
       CREATE TEMP TRIGGER IF NOT EXISTS agent_${entity}_deleted AFTER DELETE ON main.${table} BEGIN
-        DELETE FROM main.agent_versions WHERE entity = '${entity}' AND id = OLD.id;
+        DELETE FROM temp.agent_gone WHERE batch < agent_batch();
         ${journal("'delete'", project ? project("OLD.payload") : "NULL", "NULL", "OLD", "1")}
+        INSERT OR REPLACE INTO temp.agent_gone (entity, id, payload, seq, batch)
+          VALUES ('${entity}', OLD.id, OLD.payload, ${project ? `(SELECT max(seq) FROM main.agent_changes WHERE entity = '${entity}' AND entity_id = OLD.id)` : "NULL"}, agent_batch());
       END;
     `);
   }
@@ -205,7 +233,7 @@ const EVENT_TIME_FIELDS = new Set(["startAt", "endAt", "isAllDay"]);
 /** The fields that differ, and a kind more telling than create/update/delete. */
 export function describeChange(entity, kind, before, after) {
   if (kind !== "update" || !before || !after) {
-    return { fields: Object.keys(after ?? before ?? {}), kind: kind === "create" && entity === "thread" ? "create" : kind };
+    return { fields: Object.keys(after ?? before ?? {}), kind };
   }
   const fields = Object.keys(after).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
   const changed = new Set(fields);
@@ -229,9 +257,9 @@ export function describeChange(entity, kind, before, after) {
 
 /**
  * Journal rows after `since` (a seq), oldest first, for the accounts given only. `ids` narrows to
- * records; `entities` to kinds of record.
+ * records; `entities` to kinds of record. `newest` takes the latest `limit` rows instead of the earliest.
  */
-export function readChanges(db, { since = 0, limit = 50, accountIds, entities, ids, fromAt } = {}) {
+export function readChanges(db, { since = 0, limit = 50, accountIds, entities, ids, fromAt, newest = false } = {}) {
   const where = ["seq > ?", "account_id IN (SELECT value FROM json_each(?))"];
   const params = [since, JSON.stringify([...accountIds])];
   if (entities?.length) {
@@ -246,10 +274,12 @@ export function readChanges(db, { since = 0, limit = 50, accountIds, entities, i
     where.push("at >= ?");
     params.push(fromAt);
   }
-  const rows = db.prepare(`SELECT * FROM agent_changes WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`).all(...params, limit + 1);
+  const rows = db.prepare(`SELECT * FROM agent_changes WHERE ${where.join(" AND ")} ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`).all(...params, limit + 1);
   const more = rows.length > limit;
+  const kept = rows.slice(0, limit);
+  if (newest) kept.reverse();
   return {
-    changes: rows.slice(0, limit).map((r) => {
+    changes: kept.map((r) => {
       const before = r.before ? JSON.parse(r.before) : null;
       const after = r.after ? JSON.parse(r.after) : null;
       const { fields, kind } = describeChange(r.entity, r.kind, before, after);
@@ -278,10 +308,19 @@ export function rememberResult(db, clientId, tool, key, result) {
   );
 }
 
-/** Drops journal and audit rows past 90 days, idempotency keys past 48 hours, and spent approvals and tokens. */
+/**
+ * Drops journal and audit rows past 90 days, idempotency keys past 48 hours, spent approvals and
+ * tokens, and the versions of records that are gone and have left nothing in the journal.
+ */
 export function pruneAgentData(db, now = Date.now()) {
   const journalCut = new Date(now - JOURNAL_DAYS * 864e5).toISOString();
   db.prepare("DELETE FROM agent_changes WHERE at < ?").run(journalCut);
+  for (const { table, entity } of TRACKED) {
+    db.prepare(
+      `DELETE FROM agent_versions WHERE entity = ? AND id NOT IN (SELECT id FROM ${table})
+         AND NOT EXISTS (SELECT 1 FROM agent_changes c WHERE c.entity = agent_versions.entity AND c.entity_id = agent_versions.id)`
+    ).run(entity);
+  }
   db.prepare("DELETE FROM agent_audit WHERE at < ?").run(journalCut);
   db.prepare("DELETE FROM agent_idempotency WHERE created_at < ?").run(new Date(now - IDEMPOTENCY_HOURS * 36e5).toISOString());
   db.prepare("DELETE FROM agent_approvals WHERE expires_at < ?").run(new Date(now - 864e5).toISOString());
