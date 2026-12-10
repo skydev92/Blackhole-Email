@@ -88,6 +88,7 @@ import {
   MIN_YEAR_OPTION_AGE,
   centralControlApi,
   groupProfilesByAccountId,
+  groupAccountsByProfile,
   pickPaletteColorForName,
   getIpcErrorMessage,
   Spinner,
@@ -152,7 +153,7 @@ import {
 } from "./CalendarTimeZonePicker.jsx";
 import { WeatherBadge } from "./ProfileWeatherCard.jsx";
 import { AnimatedHeight } from "./animated-height.jsx";
-import { getEventColorStyle, EVENT_BAR_CLASS, toneClassNames, groupAccountsByProfile } from "./event-colors.jsx";
+import { getEventColorStyle, EVENT_BAR_CLASS, toneClassNames } from "./event-colors.jsx";
 import { Switch } from "./switch.jsx";
 const Dialog = DialogPrimitive.Dialog;
 const DialogPortal = DialogPrimitive.DialogPortal;

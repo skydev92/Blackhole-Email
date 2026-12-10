@@ -1032,6 +1032,33 @@ function getResumeExportFolder(e) {
 function findProfileWithSameExportFolder(e, t, o) {
   if (o) return e.find((r) => r.id !== t && arePathsEqual(getResumeExportFolder(r), o));
 }
+const NO_PROFILE_GROUP_ID = "no-profile";
+function groupAccountsByProfile(n, e) {
+  const t = new Map();
+  for (const s of e) for (const a of s.accountIds) t.has(a) || t.set(a, s.id);
+  const o = e.flatMap((s) => {
+      const a = n.filter((c) => t.get(c.id) === s.id);
+      return a.length > 0
+        ? [
+            {
+              id: s.id,
+              profile: s,
+              accounts: a,
+            },
+          ]
+        : [];
+    }),
+    r = n.filter((s) => !t.has(s.id));
+  return (
+    r.length > 0 &&
+      o.push({
+        id: NO_PROFILE_GROUP_ID,
+        profile: null,
+        accounts: r,
+      }),
+    o
+  );
+}
 function groupProfilesByAccountId(e) {
   const t = new Map();
   for (const o of e)
@@ -13315,11 +13342,19 @@ function suppressNextClick() {
       0,
     ));
 }
-function useAccountReorder(e) {
+function useAccountReorder(e, shownIds) {
   const t = useAppStore(getAccountOrderKey),
     moveAccount = useAppStore((l) => l.moveAccount),
     r = React.useRef(null),
-    s = React.useRef(null);
+    s = React.useRef(null),
+    order = () => {
+      const all = useAppStore.getState().accounts.map((y) => y.id);
+      return { all, shown: shownIds ?? all };
+    },
+    moveToShownIndex = (id, index) => {
+      const { all, shown } = order();
+      moveAccount(id, all.indexOf(shown[index]));
+    };
   return (
     React.useEffect(
       () =>
@@ -13357,7 +13392,7 @@ function useAccountReorder(e) {
                   return;
                 if (
                   ((b = createReorderDragController(f, h, clientY, (_) => {
-                    moveAccount(c, _);
+                    moveToShownIndex(c, _);
                   })),
                   !b)
                 )
@@ -13392,12 +13427,44 @@ function useAccountReorder(e) {
       onKeyDown(l, c) {
         if (!l.altKey || (l.key !== "ArrowUp" && l.key !== "ArrowDown")) return;
         l.preventDefault();
-        const f = useAppStore.getState().accounts.map((y) => y.id),
+        const f = order().shown,
           h = f.indexOf(c),
           p = h + (l.key === "ArrowUp" ? -1 : 1);
-        h < 0 || p < 0 || p >= f.length || ((s.current = c), moveAccount(c, p));
+        h < 0 || p < 0 || p >= f.length || ((s.current = c), moveToShownIndex(c, p));
       },
     }
+  );
+}
+function SidebarProfileGroup({ profile, label, accounts, renderAccount }) {
+  const ref = React.useRef(null),
+    reorder = useAccountReorder(
+      ref,
+      accounts.map((a) => a.id),
+    );
+  return (
+    <div role="group" aria-label={label ?? undefined} className="flex flex-col gap-0.5">
+      {label && (
+        <div
+          aria-hidden="true"
+          className="flex h-6 shrink-0 items-end gap-1.5 pr-2 pb-0.5 pl-2.5 text-[11px] font-semibold text-(--spark-rail-muted)"
+        >
+          {profile && (
+            <span
+              style={{
+                backgroundColor: profile.avatarHex,
+              }}
+              className="mb-1 size-1.5 shrink-0 rounded-full"
+            />
+          )}
+          <span translate="no" className="min-w-0 truncate">
+            {label}
+          </span>
+        </div>
+      )}
+      <div ref={ref} className="flex flex-col gap-0.5">
+        {accounts.map((a) => renderAccount(a, reorder))}
+      </div>
+    </div>
   );
 }
 const ICON_STROKE_WIDTH = 1.75,
@@ -14278,6 +14345,8 @@ const SidebarContent = React.memo(function ({ expanded }) {
     ce = React.useId(),
     Y = React.useRef(null),
     oe = useAccountReorder(Y),
+    profiles = useAppStore((X) => X.profiles),
+    accountGroups = React.useMemo(() => groupAccountsByProfile(accounts, profiles), [accounts, profiles]),
     [re, ye] = React.useState(null),
     J = React.useRef(false),
     Ae = React.useRef(false),
@@ -14441,56 +14510,64 @@ const SidebarContent = React.memo(function ({ expanded }) {
               closedHint={<AccountAvatarStack accounts={accounts} />}
             />
             {inboxAccountsOpen && (
-              <div ref={Y} className="flex flex-col gap-0.5">
-                {accounts.map((X) => {
-                  const Qe = te && activeAccountId === X.id,
-                    qe = !!Te.get(X.id),
-                    Nt = getWithDefault(folderTreeOpen, X.id, true);
-                  return (
-                    <div key={X.id} data-reorder-item={X.id} className="reorder-item flex flex-col gap-0.5">
-                      <SidebarRow
-                        icon={
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              backgroundColor: X.avatarHex,
+              <div className="flex flex-col gap-1">
+                {accountGroups.map((group) => (
+                  <SidebarProfileGroup
+                    key={group.id}
+                    profile={group.profile}
+                    label={group.profile?.name ?? (accountGroups.length > 1 ? "No profile" : null)}
+                    accounts={group.accounts}
+                    renderAccount={(X, oe) => {
+                      const Qe = te && activeAccountId === X.id,
+                        qe = !!Te.get(X.id),
+                        Nt = getWithDefault(folderTreeOpen, X.id, true);
+                      return (
+                        <div key={X.id} data-reorder-item={X.id} className="reorder-item flex flex-col gap-0.5">
+                          <SidebarRow
+                            icon={
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  backgroundColor: X.avatarHex,
+                                }}
+                                className="flex size-4 items-center justify-center rounded-full text-[8px] font-bold text-white"
+                              >
+                                {X.initial}
+                              </span>
+                            }
+                            label={<span translate="no">{X.email}</span>}
+                            count={X.unreadCount}
+                            active={Qe}
+                            onClick={() => setActiveAccount(X.id)}
+                            onPointerDown={(Zt) => oe.onPointerDown(Zt, X.id)}
+                            onKeyDown={(Zt) => oe.onKeyDown(Zt, X.id)}
+                            keyShortcuts={ACCOUNT_REORDER_KEYSHORTCUTS}
+                            drop={{
+                              target: getDropTargetKey({
+                                kind: "account",
+                                accountId: X.id,
+                              }),
+                              opens: qe && !Nt ? X.id : undefined,
+                              refused: isDraggingFromOtherAccount(draggingMail, X.id),
                             }}
-                            className="flex size-4 items-center justify-center rounded-full text-[8px] font-bold text-white"
-                          >
-                            {X.initial}
-                          </span>
-                        }
-                        label={<span translate="no">{X.email}</span>}
-                        count={X.unreadCount}
-                        active={Qe}
-                        onClick={() => setActiveAccount(X.id)}
-                        onPointerDown={(Zt) => oe.onPointerDown(Zt, X.id)}
-                        onKeyDown={(Zt) => oe.onKeyDown(Zt, X.id)}
-                        keyShortcuts={ACCOUNT_REORDER_KEYSHORTCUTS}
-                        drop={{
-                          target: getDropTargetKey({
-                            kind: "account",
-                            accountId: X.id,
-                          }),
-                          opens: qe && !Nt ? X.id : undefined,
-                          refused: isDraggingFromOtherAccount(draggingMail, X.id),
-                        }}
-                        {...At(X, X.email, Qe)}
-                        trailing={
-                          qe ? (
-                            <FolderToggleButton
-                              open={Nt}
-                              what={X.email}
-                              active={Qe}
-                              onToggle={() => setFolderTreeOpen(X.id, !Nt)}
-                            />
-                          ) : undefined
-                        }
-                      />
-                      {Nt && <FolderTree accountId={X.id} inset={28} />}
-                    </div>
-                  );
-                })}
+                            {...At(X, X.email, Qe)}
+                            trailing={
+                              qe ? (
+                                <FolderToggleButton
+                                  open={Nt}
+                                  what={X.email}
+                                  active={Qe}
+                                  onToggle={() => setFolderTreeOpen(X.id, !Nt)}
+                                />
+                              ) : undefined
+                            }
+                          />
+                          {Nt && <FolderTree accountId={X.id} inset={28} />}
+                        </div>
+                      );
+                    }}
+                  />
+                ))}
               </div>
             )}
             <SidebarDivider />
@@ -22171,6 +22248,7 @@ export {
   useCalendarTimeZone,
   useDayChangeTimestamp,
   groupProfilesByAccountId,
+  groupAccountsByProfile,
   getTimeZoneCityName,
   getTimeZoneAbbreviation,
   getLocalTimeZone,

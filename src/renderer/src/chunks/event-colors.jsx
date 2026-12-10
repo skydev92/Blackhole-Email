@@ -1,32 +1,5 @@
 import React from "react";
 import { resolveCalendarColorSource, useAppStore, normalizeHexColor, e_ as x } from "../main.jsx";
-const NO_PROFILE_GROUP_ID = "no-profile";
-function groupAccountsByProfile(n, e) {
-  const t = new Map();
-  for (const s of e) for (const a of s.accountIds) t.has(a) || t.set(a, s.id);
-  const o = e.flatMap((s) => {
-      const a = n.filter((c) => t.get(c.id) === s.id);
-      return a.length > 0
-        ? [
-            {
-              id: s.id,
-              profile: s,
-              accounts: a,
-            },
-          ]
-        : [];
-    }),
-    r = n.filter((s) => !t.has(s.id));
-  return (
-    r.length > 0 &&
-      o.push({
-        id: NO_PROFILE_GROUP_ID,
-        profile: null,
-        accounts: r,
-      }),
-    o
-  );
-}
 function createCalendarColorResolver(n, e, t = "sub-calendar") {
   const o = new Map(n.map((a) => [a.id, a])),
     r = new Map(),
@@ -172,7 +145,6 @@ export {
   toneClassNames,
   getEventBaseColor,
   getCustomEventColor,
-  groupAccountsByProfile,
   resolveCssColor,
   getEventSwatchProps,
   useTopHighlightColors,

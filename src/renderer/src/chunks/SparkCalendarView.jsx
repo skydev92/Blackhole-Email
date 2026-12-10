@@ -178,6 +178,7 @@ import {
   getKeyComboFromEvent,
   bJ as Hs,
   resolveComposeFromAccount,
+  groupAccountsByProfile,
 } from "../main.jsx";
 import {
   COMPACT_EVENT_HEIGHT_PX,
@@ -235,7 +236,6 @@ import {
   getCustomEventColor,
   EVENT_BAR_CLASS,
   resolveCssColor,
-  groupAccountsByProfile,
   getEventBaseColor,
   useCalendarColorResolver,
   useTopHighlightColors,
