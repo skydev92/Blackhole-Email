@@ -133,6 +133,8 @@ A message's `from`, `to`, `cc`, `bcc` and `replyTo` outside `content` are bare a
 
 These actions need the user's approval in the Blackhole Email window: sending or scheduling mail, inviting or removing attendees, answering invitations, creating events with attendees, rescheduling, changing (other than alerts) or cancelling events with other attendees, deleting forever, deleting folders, blocking contacts, creating, changing, deleting or turning on AI rules, removing jobs, and sending the job mail queue. `approvalsNeededFor` in `app_get_info` lists them for this client.
 
+A client's send policy can let some sends go without asking, but never a reply sent to its sender in place of the email's Reply-To address, as `mail_send_email` with `replyToSender` sends.
+
 1. Make the call. If it needs approval, it returns `approval_required` with `details.approvalId`, `details.expiresAt` and `details.summary`. Nothing has happened yet.
 2. Tell the user what you asked for and that they approve or deny it in the Blackhole Email window. Approval never happens in chat or through an MCP elicitation form. A "yes" in chat is not an approval.
 3. Check with `approvals_get` and `approvalId`. The status is `pending`, `approved`, `denied`, `used` or `expired`.
