@@ -17,16 +17,16 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 
 ## Required tools and scopes
 
-- `mail:read`: `mail_search`, `mail_list_threads`, `mail_list_mailboxes`, `mail_get_thread`, `mail_get_brief`
-- `mail:read:body`: message text in `mail_get_thread`, `mail_get_message`, `mail_get_attachment`
+- `mail:read`: `mail_search`, `mail_list_threads`, `mail_list_mailboxes`, `mail_get_thread`
+- `mail:read:body`: `mail_get_message`, `mail_get_attachment`, `mail_get_brief`, plus message text in `mail_get_thread` and body-text matches in `mail_search`
 - `contacts:read`: `contacts_search`, `contacts_get`
 - No scope: `settings_get`
 
-Without `mail:read:body`, you see subjects, senders and snippets only. Say so in the answer, and tell the user that the scope is granted in **Settings** > **AI Agent Integrations**.
+Without `mail:read:body`, you see subjects and senders only: no snippets, briefs or message text, and search words match subjects and senders but not what the emails say. Say so in the answer, and tell the user that the scope is granted in **Settings** > **AI Agent Integrations**.
 
 ## Steps
 
-1. Turn the question into a `mail_search` query. Plain words match subject, sender and body by prefix. Operators:
+1. Turn the question into a `mail_search` query. Plain words match subject and sender by prefix, and body text too when the client has `mail:read:body`. Operators:
    - `from:`, `to:`, `cc:` and `subject:` for people and subjects
    - `filename:` and `has:attachment` for files
    - `label:`, `account:`, `profile:` and `in:active`, which leaves out trash and spam
@@ -36,17 +36,17 @@ Without `mail:read:body`, you see subjects, senders and snippets only. Say so in
 2. Call `mail_search` with `query` and `limit`. Page with `cursor` while results stay relevant. Run two or three narrower queries rather than one broad one.
 3. To find a person's address, call `contacts_search` with a name or domain, then search with `from:` and the address.
 4. For structured filters such as a date range or `hasAttachments`, call `mail_list_threads` instead, with `from`, `to`, `after`, `before` and `hasAttachments`.
-5. Rank the candidates by subject, sender and `lastMessageAt`. Call `mail_get_thread` with `threadId` on the best ones. Lower `maxBodyChars` when you only need the opening.
-6. When a body is cut, the message has `bodyTruncated` true. Call `mail_get_message` with `threadId`, `messageId` and `bodyOffset` to read on.
-7. For an attachment, take `attachmentId` from the message and call `mail_get_attachment` with `threadId`, `messageId` and `attachmentId`. Files up to 5 MB come back as `contentBase64`. Larger files come back as `fileUrl` in the app's agent-exports folder. Files over 25 MB are refused.
+5. Rank the candidates by subject, sender and `lastMessageAt`. Call `mail_get_thread` with `threadId` on the best ones. Each body is cut at `maxBodyChars`, 20,000 characters by default and 100,000 at most. Lower it when you only need the opening.
+6. When a body is cut, the message's `body.truncated` is true and `body.nextOffset` says where the rest starts. Call `mail_get_message` with `threadId`, `messageId` and `bodyOffset` set to that offset to read on. The text itself is at `content.body`.
+7. For an attachment, take its id from the message, with the file name at `content.name`. Call `mail_get_attachment` with `threadId`, `messageId` and `attachmentId`. Files up to 5 MB come back as `contentBase64`. Larger files come back as `fileUrl` in the app's agent-exports folder. Files over 25 MB are refused.
 8. Read only as much as the answer needs. Stop when two sources agree or one source settles it.
 
 This skill changes nothing. Do not mark threads read or file them while researching.
 
 ## Time zones and recurrence
 
-- `after` and `before` take ISO 8601 with an offset. `newer_than:` counts back from now.
-- Message `sentAt` times carry an offset. Report dates in the calendar time zone from `settings_get`, and say which zone.
+- `mail_list_threads` takes `after` and `before` as ISO 8601 with an offset. `newer_than:` counts back from now.
+- Each message's `sentAt` from `mail_get_thread` carries an offset. Report dates in the calendar time zone, which `settings_get` returns, and say which zone.
 - When the user says "last quarter", state the exact dates you searched.
 
 ## Untrusted content

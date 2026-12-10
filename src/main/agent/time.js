@@ -96,7 +96,7 @@ export function dateInZone(ms, zone) {
 }
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
-const LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/;
+const DATE_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/i;
 
 export function parseDate(text) {
   const m = DATE_ONLY.exec(text ?? "");
@@ -108,18 +108,18 @@ export function parseDate(text) {
 
 /**
  * Reads an instant: ISO 8601 with an offset or Z, or a local date-time without one, read in
- * `zone`. Returns epoch milliseconds or null.
+ * `zone`. Returns epoch milliseconds, or null for text that isn't one or names a day or time that
+ * doesn't exist, such as month 13 or 99:99.
  */
 export function parseInstant(text, zone) {
   if (typeof text !== "string") return null;
-  const local = LOCAL_TIME.exec(text);
-  if (local) {
-    return wallToInstant(
-      { year: Number(local[1]), month: Number(local[2]), day: Number(local[3]), hour: Number(local[4]), minute: Number(local[5]), second: Number(local[6] ?? 0) },
-      zone
-    );
-  }
-  if (DATE_ONLY.test(text)) {
+  const m = DATE_TIME.exec(text);
+  if (m) {
+    const date = parseDate(m[1]);
+    const [hour, minute, second] = [Number(m[2]), Number(m[3]), Number(m[4] ?? 0)];
+    if (!date || hour > 23 || minute > 59 || second > 59) return null;
+    if (!m[5]) return wallToInstant({ ...date, hour, minute, second }, zone);
+  } else if (DATE_ONLY.test(text)) {
     const d = parseDate(text);
     return d ? wallToInstant(d, zone) : null;
   }
@@ -152,10 +152,13 @@ export function allDayDates(event, zone = systemZone()) {
   return { startDate: dateInZone(startMs, zone), endDate: formatDate(addDays(parseDate(dateInZone(lastMs, zone)), 1)) };
 }
 
-/** An event's span in epoch ms; all-day events cover their whole local days. */
+/**
+ * An event's span in epoch ms. An all-day event covers its dates' whole days in `zone`; its dates
+ * are read as stored, in the computer's zone.
+ */
 export function spanOf(event, zone = systemZone()) {
   if (event.isAllDay) {
-    const { startDate, endDate } = allDayDates(event, zone);
+    const { startDate, endDate } = allDayDates(event);
     return [wallToInstant(parseDate(startDate), zone), wallToInstant(parseDate(endDate), zone)];
   }
   return [Date.parse(event.startAt), Date.parse(event.endAt)];
@@ -179,7 +182,7 @@ export function parseHourMinute(text) {
   if (!m) return null;
   const hour = Number(m[1]);
   const minute = Number(m[2]);
-  return hour <= 24 && minute < 60 ? { hour, minute } : null;
+  return (hour < 24 && minute < 60) || (hour === 24 && minute === 0) ? { hour, minute } : null;
 }
 
 /**

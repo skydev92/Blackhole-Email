@@ -5,26 +5,39 @@
 import { readFileSync } from "node:fs";
 
 const css = readFileSync(new URL("../src/renderer/src/styles/index.css", import.meta.url), "utf8");
-const escape = (name) => name.replace(/[^A-Za-z0-9_-]/g, (c) => `\\${c}`);
 const MARKERS = /^(group|peer)(\/|$)/;
+
+/** Every class the stylesheet has a rule for, unescaped, so a name is matched whole. */
+const known = new Set([...css.matchAll(/\.((?:\\.|[A-Za-z0-9_-])+)/g)].map((m) => m[1].replace(/\\(.)/g, "$1")));
+
+/** The string literals in `text`, in any quotes, with template holes blanked; object keys left out. */
+function literals(text) {
+  const found = [];
+  for (const m of text.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`/g)) {
+    if (/^\s*:/.test(text.slice(m.index + m[0].length))) continue;
+    found.push((m[1] ?? m[2] ?? m[3]).replace(/\$\{[^}]*\}/g, " "));
+  }
+  return found;
+}
+
+/** The text from `start` up to the matching close of the bracket just before it. */
+function balanced(source, start) {
+  let depth = 1;
+  let i = start;
+  for (; i < source.length && depth; i++) depth += "{([".includes(source[i]) ? 1 : "})]".includes(source[i]) ? -1 : 0;
+  return source.slice(start, i - 1);
+}
 
 function classStrings(source) {
   const found = [];
-  const literals = (text) => {
-    for (const m of text.matchAll(/"([^"]*)"|`([^`]*)`/g)) found.push((m[1] ?? m[2]).replace(/\$\{[^}]*\}/g, " "));
-  };
-  for (const m of source.matchAll(/className=("([^"]*)"|\{)/g)) {
-    if (m[2] !== void 0) {
-      found.push(m[2]);
-      continue;
-    }
-    let depth = 1;
-    let i = m.index + m[0].length;
-    const start = i;
-    for (; i < source.length && depth; i++) depth += source[i] === "{" ? 1 : source[i] === "}" ? -1 : 0;
-    literals(source.slice(start, i - 1));
+  for (const m of source.matchAll(/className=(?:"([^"]*)"|'([^']*)'|\{)/g)) {
+    if (m[1] !== void 0 || m[2] !== void 0) found.push(m[1] ?? m[2]);
+    else found.push(...literals(balanced(source, m.index + m[0].length)));
   }
-  for (const m of source.matchAll(/[A-Z_]+_CLASS\s*=\s*\n?\s*("[^"]*")/g)) literals(m[1]);
+  // Class constants: `FOO_CLASS = "…"`, or a map of them, `FOO_CLASS = { ok: "…" }`.
+  for (const m of source.matchAll(/[A-Z_]+_CLASS\s*=\s*(\{|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g)) {
+    found.push(...literals(m[1] === "{" ? balanced(source, m.index + m[0].length) : m[1]));
+  }
   return found;
 }
 
@@ -33,7 +46,7 @@ for (const file of process.argv.slice(2)) {
   const names = new Set(classStrings(readFileSync(file, "utf8")).flatMap((s) => s.split(/\s+/)).filter(Boolean));
   for (const name of names) {
     if (MARKERS.test(name) || /[^\x21-\x7e]/.test(name)) continue;
-    if (!css.includes(`.${escape(name)}`)) {
+    if (!known.has(name)) {
       console.log(`${file}: ${name}`);
       missing++;
     }

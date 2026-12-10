@@ -8,6 +8,11 @@ function visibleProfiles(call) {
   return call.store.listProfiles().filter((p) => (p.accountIds ?? []).length === 0 || p.accountIds.some((id) => call.accountIds.has(id)));
 }
 
+/** A profile as this client sees it: only the accounts it may use. */
+function shownProfile(call, profile, version) {
+  return { ...profileOf(profile, version), accountIds: (profile.accountIds ?? []).filter((id) => call.accountIds.has(id)) };
+}
+
 function listTemplates(call) {
   return call.sql.prepare("SELECT payload FROM templates ORDER BY updated_at DESC").all().map((r) => JSON.parse(r.payload));
 }
@@ -26,7 +31,7 @@ export function profileTools() {
         const profiles = visibleProfiles(call);
         const versions = versionsOf(call.sql, "profile", profiles.map((p) => p.id));
         return {
-          result: { profiles: profiles.map((p) => ({ ...profileOf(p, versions.get(p.id) ?? 0), accountIds: (p.accountIds ?? []).filter((id) => call.accountIds.has(id)) })) },
+          result: { profiles: profiles.map((p) => shownProfile(call, p, versions.get(p.id) ?? 0)) },
           summary: `${profiles.length} profiles.`
         };
       }
@@ -41,7 +46,7 @@ export function profileTools() {
       run(args, call) {
         const profile = visibleProfiles(call).find((p) => p.id === args.profileId);
         if (!profile) throw notFound("That profile");
-        return { result: { profile: { ...profileOf(profile, call.version("profile", profile.id)), accountIds: (profile.accountIds ?? []).filter((id) => call.accountIds.has(id)) } }, summary: profile.name, targets: [profile.id] };
+        return { result: { profile: shownProfile(call, profile, call.version("profile", profile.id)) }, summary: profile.name, targets: [profile.id] };
       }
     }),
     tool({
@@ -56,14 +61,14 @@ export function profileTools() {
       async run(args, call) {
         const profile = visibleProfiles(call).find((p) => p.id === args.profileId);
         if (!profile) throw notFound("That profile");
-        call.checkVersion("profile", profile.id, args.expectedVersion, () => profileOf(profile, call.version("profile", profile.id)));
+        call.checkVersion("profile", profile.id, args.expectedVersion, () => shownProfile(call, profile, call.version("profile", profile.id)));
         let accountIds = profile.accountIds ?? [];
         if (args.accountIds) {
           for (const id of args.accountIds) call.requireAccount(id);
           accountIds = [...accountIds.filter((id) => !call.accountIds.has(id)), ...args.accountIds];
         }
         const saved = await call.ctx.services.profiles.saveProfile({ ...profile, name: args.name ?? profile.name, accountIds });
-        return { result: { profile: profileOf(saved, call.version("profile", saved.id)) }, summary: "Profile saved.", targets: [profile.id], activity: { message: `Changed the profile ${saved.name}` } };
+        return { result: { profile: shownProfile(call, saved, call.version("profile", saved.id)) }, summary: "Profile saved.", targets: [profile.id], activity: { message: `Changed the profile ${saved.name}` } };
       }
     }),
     tool({

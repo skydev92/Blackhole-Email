@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AgentAuth, DEFAULT_SCOPES, SCOPES, SCOPE_LABELS } from "./auth.js";
 import { Approvals } from "./approvals.js";
 import { AuditLog } from "./audit.js";
@@ -23,6 +23,12 @@ const SETTINGS_KEY = "agent_settings";
 export const DEFAULT_WORKING_HOURS = { days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" };
 export const UNDO_MS = 10 * 6e4;
 const PRUNE_MS = 6 * 36e5;
+
+/** Skills for tools only the full edition has: the lite edition doesn't offer them. */
+const FULL_EDITION_SKILLS = new Set(["job-tracker-sync"]);
+/** Beside each skill it installs, the hash of the SKILL.md it wrote, so it knows its own from the user's. */
+const INSTALL_MARKER = ".installed-by-blackhole-email";
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 export const SKILL_TARGETS = {
   claude: { label: "Claude Code", folder: () => join(homedir(), ".claude", "skills") },
@@ -67,8 +73,9 @@ function writeAgentSettings(db, settings) {
 
 /**
  * Undo for what agents change: the tool keeps how to put it back under a token, which the agent
- * can spend with mail_undo or calendar_undo and the window with its undo banner. Each token is
- * good once, for 10 minutes.
+ * can spend with mail_undo or calendar_undo and the window with its undo banner. A token is good
+ * for 10 minutes, until an undo with it works; an undo that throws, having put nothing back,
+ * leaves it to be tried again.
  */
 export class UndoStore {
   constructor(now = () => Date.now()) {
@@ -79,30 +86,34 @@ export class UndoStore {
   add(clientId, label, run, kind = "mail") {
     this.sweep();
     const token = `undo-${randomUUID()}`;
-    this.entries.set(token, { clientId, label, run, kind, expires: this.now() + UNDO_MS });
+    this.entries.set(token, { clientId, label, run, kind, expires: this.now() + UNDO_MS, running: false });
     return token;
   }
 
-  take(token, check) {
+  /** Runs the undo kept under `token`, if `check` allows it, and spends the token once it worked. */
+  async take(token, check) {
     this.sweep();
     const entry = this.entries.get(token);
     if (!entry || !check(entry)) throw new AgentError("not_found", "That undo token wasn’t found. Tokens last 10 minutes and work once.");
+    if (entry.running) throw new AgentError("invalid_input", "That undo is already running.");
+    entry.running = true;
+    try {
+      await entry.run();
+    } finally {
+      entry.running = false;
+    }
     this.entries.delete(token);
-    return entry;
+    return entry.label;
   }
 
   /** For an agent: only its own tokens, of the right kind. */
-  async run(clientId, token, kind) {
-    const entry = this.take(token, (e) => e.clientId === clientId && e.kind === kind);
-    await entry.run();
-    return entry.label;
+  run(clientId, token, kind) {
+    return this.take(token, (e) => e.clientId === clientId && e.kind === kind);
   }
 
   /** For the window's undo banner. */
-  async runFromWindow(token) {
-    const entry = this.take(token, () => true);
-    await entry.run();
-    return entry.label;
+  runFromWindow(token) {
+    return this.take(token, () => true);
   }
 
   sweep() {
@@ -160,8 +171,19 @@ export function createAgentIntegration(ctx) {
   let pruneTimer = null;
   const undo = new UndoStore();
   const endpointFile = join(ctx.paths.userData, "agent-endpoint.json");
+  const executable = ctx.paths.executable ?? process.execPath;
+  let expiryTimer = null;
 
-  const announceRequests = () => ctx.tellWindow("cockpit:agent-requests", requests());
+  /** Tells the window what is waiting, and tells it again when the next request runs out. */
+  function announceRequests() {
+    const waiting = requests();
+    ctx.tellWindow("cockpit:agent-requests", waiting);
+    clearTimeout(expiryTimer);
+    const ends = [...waiting.approvals.map((a) => Date.parse(a.expiresAt)), ...waiting.consents.map((c) => c.expiresAt)].filter(Number.isFinite);
+    if (!ends.length) return;
+    expiryTimer = setTimeout(announceRequests, Math.max(0, Math.min(...ends) - Date.now()) + 50);
+    expiryTimer.unref?.();
+  }
   const approvals = new Approvals({
     db,
     onChange(approval, what) {
@@ -205,7 +227,15 @@ export function createAgentIntegration(ctx) {
     await writeFile(endpointFile, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
   }
 
-  async function start() {
+  // Start and stop run one at a time, so two starts can't both make a server.
+  let lifecycle = Promise.resolve();
+  const oneAtATime = (work) => {
+    const done = lifecycle.then(work);
+    lifecycle = done.catch(() => void 0);
+    return done;
+  };
+
+  async function startNow() {
     if (server) return status();
     lastError = null;
     const next = new AgentServer({ ctx: fullCtx, tools, auth, approvals, audit, port: settings.port });
@@ -224,7 +254,7 @@ export function createAgentIntegration(ctx) {
     return status();
   }
 
-  async function stop() {
+  async function stopNow() {
     clearInterval(pruneTimer);
     pruneTimer = null;
     const running = server;
@@ -246,14 +276,14 @@ export function createAgentIntegration(ctx) {
       if (!hours) throw new Error("Working hours need at least one day and an end after the start.");
       next.workingHours = hours;
     }
-    const restart = server && next.port !== settings.port;
     settings = next;
     writeAgentSettings(db, settings);
-    if (!settings.enabled) await stop();
-    else if (restart) {
-      await stop();
-      await start();
-    } else await start();
+    await oneAtATime(async () => {
+      // A new port restarts the server; so does asking again for the port it fell back from.
+      const port = server?.url ? Number(new URL(server.url).port) : null;
+      if (!settings.enabled || (port !== null && patch.port !== void 0 && port !== settings.port)) await stopNow();
+      if (settings.enabled) await startNow();
+    });
     return state();
   }
 
@@ -272,7 +302,10 @@ export function createAgentIntegration(ctx) {
 
   async function skills() {
     const names = await readdir(ctx.paths.skills, { withFileTypes: true }).catch(() => []);
-    return names.filter((d) => d.isDirectory()).map((d) => d.name).sort();
+    return names
+      .filter((d) => d.isDirectory() && (ctx.edition.kind === "full" || !FULL_EDITION_SKILLS.has(d.name)))
+      .map((d) => d.name)
+      .sort();
   }
 
   async function installSkills(target) {
@@ -282,25 +315,41 @@ export function createAgentIntegration(ctx) {
     const names = await skills();
     if (names.length === 0) throw new Error("This copy of the app has no skills to install.");
     const installed = [];
+    const skipped = [];
     for (const name of names) {
+      const ours = await readFile(join(ctx.paths.skills, name, "SKILL.md"));
+      const there = await readFile(join(folder, name, "SKILL.md")).catch(() => null);
+      const marker = await readFile(join(folder, name, INSTALL_MARKER), "utf8").catch(() => null);
+      // A SKILL.md that isn't ours and isn't one we wrote earlier is the user's: leave it be.
+      if (there && !there.equals(ours) && marker?.trim() !== sha256(there)) {
+        skipped.push(name);
+        continue;
+      }
       await mkdir(join(folder, name), { recursive: true });
-      await copyFile(join(ctx.paths.skills, name, "SKILL.md"), join(folder, name, "SKILL.md"));
+      await writeFile(join(folder, name, "SKILL.md"), ours);
+      await writeFile(join(folder, name, INSTALL_MARKER), `${sha256(ours)}\n`);
       installed.push(name);
     }
-    return { folder, installed };
+    return { folder, installed, skipped };
   }
 
-  /** Every skill in one ZIP, as `<name>/SKILL.md`: unzipped into a skills folder, each is ready to use. */
+  /**
+   * Every skill in one ZIP, as `<name>/SKILL.md`: unzipped into a skills folder, each is ready to
+   * use. Claude Desktop takes one skill per upload, so `claude-desktop/<name>.zip` holds each alone.
+   * That folder has no SKILL.md, so Claude Code and Codex pass over it.
+   */
   async function skillsZip() {
     const names = await skills();
     if (names.length === 0) throw new Error("This copy of the app has no skills to download.");
     const files = await Promise.all(names.map(async (name) => ({ path: `${name}/SKILL.md`, data: await readFile(join(ctx.paths.skills, name, "SKILL.md")) })));
-    return { names, zip: zipFiles(files) };
+    const single = files.map((file, i) => ({ path: `claude-desktop/${names[i]}.zip`, data: zipFiles([file]) }));
+    return { names, zip: zipFiles([...files, ...single]) };
   }
 
   /**
    * Adds this app as the "blackhole" server in Claude Desktop's config, through the stdio bridge,
-   * keeping every other server. The old file is copied beside it first.
+   * keeping every other server. The first config it changes is kept beside it, private, and the
+   * token of the entry it replaces is revoked. The new file is written whole, then moved in place.
    */
   async function connectClaudeDesktop(token) {
     if (auth.authenticate(token).error) throw new Error("That token isn’t valid any more. Make a new one and try again.");
@@ -315,15 +364,28 @@ export function createAgentIntegration(ctx) {
       }
       if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Claude Desktop’s config at ${configPath} isn’t a JSON object, so it was left alone.`);
     }
-    const env = { BLACKHOLE_MCP_TOKEN: token, BLACKHOLE_ENDPOINT_FILE: endpointFile };
-    const server = ctx.paths.executable
-      ? { command: ctx.paths.executable, args: [ctx.paths.bridge], env: { ELECTRON_RUN_AS_NODE: "1", ...env } }
-      : { command: "node", args: [ctx.paths.bridge], env };
+    const server = { command: executable, args: [ctx.paths.bridge], env: { ELECTRON_RUN_AS_NODE: "1", BLACKHOLE_MCP_TOKEN: token, BLACKHOLE_ENDPOINT_FILE: endpointFile } };
     const updated = { ...config, mcpServers: { ...config.mcpServers, blackhole: server } };
     await mkdir(dirname(configPath), { recursive: true });
     const backupPath = old === null ? null : `${configPath}.blackhole-backup`;
-    if (backupPath) await writeFile(backupPath, old);
-    await writeFile(configPath, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+    if (backupPath) {
+      await writeFile(backupPath, old, { mode: 0o600, flag: "wx" }).catch((err) => (err.code === "EEXIST" ? void 0 : Promise.reject(err)));
+      // An older build's backup may be readable by others: tighten it, but never through a link.
+      if ((await lstat(backupPath)).isFile()) await chmod(backupPath, 0o600);
+    }
+    const target = await realpath(configPath).catch(() => configPath);
+    const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(temp, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+      await chmod(temp, 0o600);
+      await rename(temp, target);
+    } catch (err) {
+      await rm(temp, { force: true });
+      throw err;
+    }
+    const previous = auth.authenticate(config.mcpServers?.blackhole?.env?.BLACKHOLE_MCP_TOKEN);
+    const current = auth.authenticate(token);
+    if (!previous.error && previous.client.kind === "token" && previous.client.id !== current.client?.id) auth.revokeClient(previous.client.id);
     return { configPath, backupPath, replaced: Boolean(config.mcpServers?.blackhole) };
   }
 
@@ -348,10 +410,18 @@ export function createAgentIntegration(ctx) {
       bridgePath: ctx.paths.bridge,
       skillsFolder: ctx.paths.skills,
       claudeDesktopConfig: ctx.paths.claudeDesktopConfig ?? claudeDesktopConfigPath(),
-      executable: ctx.paths.executable ?? null,
+      executable,
+      appTranslocated: executable.includes("/AppTranslocation/"),
       skillTargets: Object.fromEntries(Object.entries(SKILL_TARGETS).map(([id, t]) => [id, { label: t.label, folder: t.folder() }]))
     };
   }
+
+  const start = () => oneAtATime(startNow);
+  const stop = () =>
+    oneAtATime(() => {
+      clearTimeout(expiryTimer);
+      return stopNow();
+    });
 
   return {
     tools,
@@ -368,6 +438,7 @@ export function createAgentIntegration(ctx) {
     /** Starts the server if the user left the switch on. */
     async resume() {
       pruneAgentData(db);
+      announceRequests();
       return settings.enabled ? start() : status();
     },
     requests,

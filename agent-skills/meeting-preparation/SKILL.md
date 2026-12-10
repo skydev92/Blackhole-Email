@@ -18,8 +18,8 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 ## Required tools and scopes
 
 - `calendar:read`: `calendar_get_upcoming`, `calendar_search_events`, `calendar_get_event`, `calendar_get_event_brief`, `calendar_get_series`
-- `mail:read`: `mail_get_thread`, `mail_get_brief`, `mail_search`
-- `mail:read:body`: message text in `mail_get_thread`
+- `mail:read`: `mail_get_thread`, `mail_search`
+- `mail:read:body`: `mail_get_brief`, and message text in `mail_get_thread`
 - `contacts:read`: `contacts_get`
 - No scope: `settings_get`
 
@@ -32,8 +32,8 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 3. Call `calendar_get_event` with `eventId`. Keep the time, `content` (title, location, description), `meetingUrl`, `videoProvider`, `attendees` with `isOrganizer`, `myResponse`, `note`, `invitationThreadId` and `linkedThreadId`.
 4. Call `calendar_get_event_brief` with `eventId` for the note and any `Role`, `Company`, `Stage`, `Interviewer` and `Via` lines.
 5. If the event repeats, call `calendar_get_series` with `eventId` to learn how often it happens. Look for the last time's thread only if the user asks.
-6. Call `contacts_get` with `email` for each attendee except the user, up to about ten. Keep the name, `autoSummary`, the mail counts each way, and the last interaction.
-7. Read the linked thread. Use `linkedThreadId` or `invitationThreadId` with `mail_get_brief`, then `mail_get_thread` with `maxBodyChars: 6000` if the brief is not enough.
+6. Call `contacts_get` with `email` for each attendee except the user, up to about ten. Keep the name from `content.name`, the category, the mail counts each way, and the last interaction. `autoSummary` is only a true or false setting for whether the app summarizes that person's mail; it holds no summary text.
+7. Read the linked thread. Take the thread id from the `linkedThreadId` or `invitationThreadId` that `calendar_get_event` returned. With `mail:read:body`, call `mail_get_brief` with that `threadId`, then `mail_get_thread` with `maxBodyChars: 6000` if the brief is not enough. Without it, `mail_get_thread` gives senders and dates only.
 8. Find recent mail with the attendees. Call `mail_search` with `from:<address> newer_than:30d` for the two or three key attendees. Open only threads that look related to the meeting.
 9. Write the brief. Keep it under about 200 words:
    - When and where: start and end with zone, location or `meetingUrl`, and the user's `myResponse`.

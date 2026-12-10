@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, sep } from "node:path";
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
-import { AgentError, approvalIdSchema, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
+import { AgentError, agentErrorFrom, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
 import { draftOf, outgoingOf } from "../present.js";
 import { parseAddresses, sendAllowedByPolicy } from "../approvals.js";
+import { addressesIn, checkReply, isDeliveryReport, messageToAnswer, partsWithoutAddress, replyAddresses, writtenByMailbox } from "../../../shared/mail.js";
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MIME = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", txt: "text/plain", csv: "text/csv", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", zip: "application/zip", ics: "text/calendar", md: "text/markdown", html: "text/html", json: "application/json" };
@@ -84,6 +85,57 @@ export function readTemplate(call, id) {
 
 const joined = (list) => (list.length ? list.join(", ") : void 0);
 
+/** The account a reply in this conversation goes from, and every address of the user's. */
+function mailboxOf(call, thread) {
+  return { address: call.store.getAccountById(thread.accountId)?.email ?? "", own: call.store.getAllAccounts().map((a) => a.email) };
+}
+
+/**
+ * Who a reply and a reply-all to a message go to, as the window's Reply button works them out:
+ * the message named, or the latest someone else wrote past bounce reports; its Reply-To, read from
+ * the provider when not known yet; everyone a message of the user's own went to; and the user's
+ * own addresses left out of Cc. A bounce report gets no recipients: say who the reply is for.
+ */
+export async function replyRecipients(call, thread, messageId) {
+  const message = messageId ? thread.messages.find((m) => m.id === messageId) : messageToAnswer(thread.messages);
+  if (!message) throw notFound("That message");
+  const mailbox = mailboxOf(call, thread);
+  let replyTo = message.replyTo;
+  if (!replyTo && !writtenByMailbox(message, mailbox.address)) replyTo = (await call.ctx.services.mail.replyTo(thread.id, message.id).catch(() => null)) ?? void 0;
+  if (isDeliveryReport(message)) return { message, reply: { to: [] }, replyAll: { to: [], cc: [] } };
+  const reply = replyAddresses({ ...message, replyTo }, mailbox, false);
+  const all = replyAddresses({ ...message, replyTo }, mailbox, true);
+  return { message, reply: { to: addressesIn(reply.to) }, replyAll: { to: addressesIn(all.to), cc: addressesIn(all.cc) } };
+}
+
+/**
+ * Checks a reply's To against where the email it answers asks replies to go, as the window does
+ * before sending: refused when that email asks for another address or is a bounce report. Returns
+ * whether the To was confirmed; one that couldn't be checked is checked again when a scheduled
+ * reply comes due.
+ */
+async function replyGoesWhereAsked(call, thread, mail, toTyped) {
+  const mailbox = mailboxOf(call, thread);
+  const reply = { to: mail.to.join(", "), replyToMessageId: mail.replyToMessageId, toTyped };
+  let check = checkReply(reply, thread.messages, mailbox);
+  if (check.found === "unknown") {
+    for (const message of check.messages) await call.ctx.services.mail.replyTo(thread.id, message.id).catch(() => null);
+    check = checkReply(reply, call.store.getThreadById(thread.id)?.messages ?? [], mailbox);
+  }
+  if (check.found === "elsewhere") {
+    throw new AgentError("invalid_input", `That email asks for replies to go to ${check.to}, not ${mail.to[0]}. Address the reply to ${check.to}.`, { replyTo: addressesIn(check.to) });
+  }
+  if (check.found === "mail-server") throw new AgentError("invalid_input", "That reply goes to a mail server’s report that an email bounced, which nobody reads. Address it to the person it’s for.");
+  return check.found === "fine";
+}
+
+/** A draft's recipients as typed in the window. A part that isn't an address is refused, never dropped. */
+function draftRecipients(text) {
+  const unreadable = partsWithoutAddress(text);
+  if (unreadable.length) throw new AgentError("invalid_input", `The draft’s recipients include text that isn’t an email address: ${unreadable.slice(0, 5).join(", ")}. Fix the draft first.`);
+  return parseAddresses(addressesIn(text));
+}
+
 /** The mail an approval shows and a send carries, worked out once from the arguments. */
 async function outgoingFrom(args, call) {
   if (args.draftThreadId) {
@@ -95,31 +147,30 @@ async function outgoingFrom(args, call) {
     }
     const accountId = draft.accountId ?? thread.accountId;
     call.requireAccount(accountId, "The draft’s sender");
-    return {
+    const mail = {
       accountId,
-      to: parseAddresses(draft.to),
-      cc: parseAddresses(draft.cc ?? ""),
-      bcc: parseAddresses(draft.bcc ?? ""),
+      to: draftRecipients(draft.to),
+      cc: draftRecipients(draft.cc),
+      bcc: draftRecipients(draft.bcc),
       subject: draft.subject ?? "",
       body: draft.body ?? "",
-      attachments: call.store.withKeptFiles?.([{ ...thread, messages: [{ id: "__draft", attachments: draft.attachments ?? [] }] }])?.[0]?.messages[0].attachments ?? draft.attachments ?? [],
+      attachments: await call.ctx.services.mail.filesToSend(draft.attachments ?? [], thread.id, accountId).catch((err) => {
+        throw refusal(err);
+      }),
       includeSignature: draft.includeSignature,
       replyToThreadId: thread.id,
       replyToMessageId: draft.replyToMessageId,
       availabilityOfferId: draft.availabilityOfferId,
       fromDraft: draft.revision ?? 0
     };
+    return { ...mail, toConfirmed: await replyGoesWhereAsked(call, thread, mail, draft.toTyped) };
   }
   if (!args.accountId) throw new AgentError("invalid_input", "Give accountId (the sender) or draftThreadId.");
   call.requireAccount(args.accountId, "The sender");
   const template = args.templateId ? fillTemplate(call, args.templateId, args.templateValues) : null;
-  let replyToThreadId;
-  if (args.replyToThreadId) {
-    const thread = call.thread(args.replyToThreadId);
-    replyToThreadId = thread.id;
-    if (args.replyToMessageId && !thread.messages.some((m) => m.id === args.replyToMessageId)) throw notFound("That message");
-  }
-  return {
+  const thread = args.replyToThreadId ? call.thread(args.replyToThreadId) : null;
+  if (args.replyToMessageId && !thread?.messages.some((m) => m.id === args.replyToMessageId)) throw notFound("That message");
+  const mail = {
     accountId: args.accountId,
     to: parseAddresses(args.to),
     cc: parseAddresses(args.cc),
@@ -128,9 +179,42 @@ async function outgoingFrom(args, call) {
     body: args.body || template?.body || "",
     attachments: await filesFor(args.attachments ?? [], call),
     includeSignature: args.includeSignature,
-    replyToThreadId,
-    replyToMessageId: args.replyToMessageId
+    replyToThreadId: thread?.id,
+    replyToMessageId: args.replyToMessageId,
+    // Not sent from a draft: a draft the user is writing on the conversation stays as it is.
+    fromDraft: null,
+    template
   };
+  return { ...mail, toConfirmed: thread ? await replyGoesWhereAsked(call, thread, mail, false) : true };
+}
+
+const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+
+/**
+ * What an approval locks: a SHA-256 over who the mail is from and to, its words, each file's name
+ * and bytes, the template it was filled from, and when it goes. A retry whose fingerprint differs
+ * isn't covered by the approval.
+ */
+function fingerprintOf(mail, call, scheduledSendAt) {
+  const addresses = (list) => list.map((a) => a.toLowerCase()).sort();
+  return sha256(canonicalJson({
+    from: { accountId: mail.accountId, email: call.accountEmail(mail.accountId)?.toLowerCase() ?? null },
+    to: addresses(mail.to),
+    cc: addresses(mail.cc),
+    bcc: addresses(mail.bcc),
+    subject: mail.subject,
+    body: mail.body,
+    html: mail.html ?? null,
+    attachments: mail.attachments.map((a) => ({
+      name: a.filename,
+      sha256: a.contentBase64 ? sha256(Buffer.from(a.contentBase64, "base64")) : sha256(canonicalJson({ id: a.id, sizeBytes: a.sizeBytes ?? null, localPath: a.localPath ?? null }))
+    })),
+    includeSignature: mail.includeSignature ?? null,
+    template: mail.template ? { subject: mail.template.subject, body: mail.template.body } : null,
+    replyToThreadId: mail.replyToThreadId ?? null,
+    replyToMessageId: mail.replyToMessageId ?? null,
+    scheduledSendAt: scheduledSendAt ?? null
+  }));
 }
 
 function sendApproval(args, call, mail, when) {
@@ -151,8 +235,15 @@ function sendApproval(args, call, mail, when) {
       ...mail.replyToThreadId ? { replyToThreadId: mail.replyToThreadId } : {},
       ...when ? { scheduledSendAt: when } : {}
     },
-    targets: [mail.replyToThreadId].filter(Boolean)
+    targets: [mail.replyToThreadId].filter(Boolean),
+    fingerprint: fingerprintOf(mail, call, when)
   };
+}
+
+/** The app refusing a send: retrying the same call can't change its answer. */
+function refusal(err) {
+  const error = agentErrorFrom(err);
+  return error.code === "provider_error" ? new AgentError("invalid_input", error.message) : error;
 }
 
 async function send(mail, call, scheduledSendAt) {
@@ -169,8 +260,10 @@ async function send(mail, call, scheduledSendAt) {
     replyToMessageId: mail.replyToMessageId,
     availabilityOfferId: mail.availabilityOfferId,
     ...mail.fromDraft !== void 0 ? { fromDraft: mail.fromDraft } : {},
-    toConfirmed: true,
+    toConfirmed: mail.toConfirmed,
     scheduledSendAt: scheduledSendAt ?? null
+  }).catch((err) => {
+    throw refusal(err);
   });
   const message = thread.messages.at(-1);
   const out = outgoingOf(thread, message, call.zone);
@@ -220,7 +313,7 @@ export function composeTools() {
         if (args.mode !== "new") {
           if (!args.threadId) throw new AgentError("invalid_input", "Give threadId for a reply or forward.");
           const thread = call.thread(args.threadId);
-          const message = args.messageId ? thread.messages.find((m) => m.id === args.messageId) : thread.messages.at(-1);
+          const message = args.messageId ? thread.messages.find((m) => m.id === args.messageId) : args.mode === "forward" ? thread.messages.at(-1) : messageToAnswer(thread.messages);
           if (!message) throw notFound("That message");
           base.accountId ??= thread.accountId;
           const subject = String(thread.subject ?? "");
@@ -234,12 +327,9 @@ export function composeTools() {
             if (thread.draft) throw new AgentError("invalid_input", "That conversation already has a draft. Change it with mail_update_draft.", { draft: draftOf(thread, call.zone) });
             threadId = thread.id;
             replyToMessageId = message.id;
-            const context = await call.ctx.services.mail.replyTo(thread.id, message.id);
-            const me = call.accountEmail(base.accountId)?.toLowerCase();
-            const replyAddr = context?.length ? context : [message.isMe ? String(message.recipientEmail ?? "").split(",")[0].trim() : message.senderEmail];
-            const others = [...String(message.recipientEmail ?? "").split(","), ...(message.ccEmails ?? [])].map((a) => a.trim()).filter((a) => a && a.toLowerCase() !== me && !replyAddr.includes(a));
-            if (!args.to.length) base.to = replyAddr.filter(Boolean);
-            if (!args.cc.length && args.mode === "reply_all") base.cc = [...new Set(others)];
+            const { reply, replyAll } = await replyRecipients(call, thread, message.id);
+            if (!args.to.length) base.to = args.mode === "reply_all" ? replyAll.to : reply.to;
+            if (!args.cc.length && args.mode === "reply_all") base.cc = replyAll.cc;
             base.subject = args.subject ?? template?.subject ?? (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
           }
         }
@@ -294,7 +384,7 @@ export function composeTools() {
         }
         const accountId = draft.accountId ?? thread.accountId;
         call.requireAccount(accountId, "The draft’s sender");
-        const kept = (call.store.withKeptFiles?.([{ ...thread, messages: [{ id: "__draft", attachments: draft.attachments ?? [] }] }])?.[0]?.messages[0].attachments ?? draft.attachments ?? []);
+        const kept = call.store.draftFiles(thread);
         const attachments = args.attachments ? [...kept.filter((a) => args.keepAttachmentIds?.includes(a.id)), ...await filesFor(args.attachments, call)] : draft.attachments ?? [];
         const saved = await call.ctx.services.mail.saveDraft({
           threadId: thread.id,
@@ -342,10 +432,11 @@ export function composeTools() {
       input: { threadId: z.string(), expectedVersion: expectedVersion.optional(), idempotencyKey, approvalId: approvalIdSchema },
       output: sendOutput,
       async approval(args, call) {
-        return sendApproval(args, call, await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call));
+        call.outgoing = await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call);
+        return sendApproval(args, call, call.outgoing);
       },
       async run(args, call) {
-        return send(await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call), call);
+        return send(call.outgoing ?? await outgoingFrom({ draftThreadId: args.threadId, expectedVersion: args.expectedVersion }, call), call);
       }
     }),
     tool({
@@ -358,10 +449,11 @@ export function composeTools() {
       input: { ...sendFields, idempotencyKey, approvalId: approvalIdSchema },
       output: sendOutput,
       async approval(args, call) {
-        return sendApproval(args, call, await outgoingFrom(args, call));
+        call.outgoing = await outgoingFrom(args, call);
+        return sendApproval(args, call, call.outgoing);
       },
       async run(args, call) {
-        return send(await outgoingFrom(args, call), call);
+        return send(call.outgoing ?? await outgoingFrom(args, call), call);
       }
     }),
     tool({
@@ -381,12 +473,14 @@ export function composeTools() {
       },
       output: sendOutput,
       async approval(args, call) {
-        if (Date.parse(args.scheduledSendAt) <= Date.now() + 6e4) throw new AgentError("invalid_input", "Schedule at least a minute ahead.");
-        return sendApproval(args, call, await outgoingFrom(args, call), args.scheduledSendAt);
+        // Asked a minute ahead; the approved retry only has to come before the time.
+        if (!args.approvalId && Date.parse(args.scheduledSendAt) <= Date.now() + 6e4) throw new AgentError("invalid_input", "Schedule at least a minute ahead.");
+        call.outgoing = await outgoingFrom(args, call);
+        return sendApproval(args, call, call.outgoing, args.scheduledSendAt);
       },
       async run(args, call) {
         if (Date.parse(args.scheduledSendAt) <= Date.now()) throw new AgentError("invalid_input", "That time has passed.");
-        return send(await outgoingFrom(args, call), call, new Date(args.scheduledSendAt).toISOString());
+        return send(call.outgoing ?? await outgoingFrom(args, call), call, new Date(args.scheduledSendAt).toISOString());
       }
     }),
     tool({
@@ -407,17 +501,16 @@ export function composeTools() {
       name: "mail_cancel_scheduled",
       kind: "write",
       title: "Cancel a scheduled email",
-      description: "Takes back an email scheduled for later before it goes. Its words are kept as a draft.",
+      description: "Takes back the email scheduled for later in a conversation before it goes. Its words are kept as a draft. messageId, when given, must be the scheduled email's.",
       scope: "mail:send",
-      input: { threadId: z.string(), messageId: z.string().optional() },
+      input: { threadId: z.string(), messageId: z.string().optional().describe("The scheduled email's id; the conversation's scheduled email if left out") },
       output: { cancelled: z.boolean(), threadId: z.string(), draftThreadId: z.string().nullable() },
       async run(args, call) {
         const thread = call.thread(args.threadId);
-        const messageId = args.messageId ?? thread.messages.at(-1)?.id;
-        const words = call.store.getThreadText(thread.id)[messageId];
-        const removed = await call.ctx.services.mail.cancelScheduled(thread.id, messageId);
+        const texts = call.store.getThreadText(thread.id);
+        const removed = await call.ctx.services.mail.cancelScheduled(thread.id, args.messageId);
         if (!removed) return { result: { cancelled: false, threadId: thread.id, draftThreadId: null }, summary: "Nothing scheduled there now.", targets: [thread.id] };
-        const draftThreadId = await keepAsDraft(call, thread, removed, words, call.store.withKeptFiles?.([{ ...thread, messages: [removed] }])?.[0]?.messages[0].attachments ?? removed.attachments);
+        const draftThreadId = await keepAsDraft(call, thread, removed, texts[removed.id], call.store.withKeptFiles?.([{ ...thread, messages: [removed] }])?.[0]?.messages[0].attachments ?? removed.attachments);
         return { result: { cancelled: true, threadId: thread.id, draftThreadId }, summary: "Cancelled; kept as a draft.", targets: [thread.id], activity: { message: "Cancelled a scheduled email" } };
       }
     }),
@@ -433,7 +526,7 @@ export function composeTools() {
         const thread = call.thread(args.threadId);
         const message = thread.messages.find((m) => m.id === args.messageId);
         if (!message) throw notFound("That message");
-        if (message.deliveryStatus !== "failed" && message.deliveryStatus !== "queued") throw new AgentError("invalid_input", "That email hasn’t failed.");
+        if (message.deliveryStatus !== "failed") throw new AgentError("invalid_input", "That email hasn’t failed.");
         const updated = await call.ctx.services.mail.retrySend(thread.id, message.id);
         const now = updated ?? call.store.getThreadById(thread.id);
         const out = outgoingOf(now, now.messages.find((m) => m.id === message.id), call.zone);
@@ -442,22 +535,24 @@ export function composeTools() {
     }),
     tool({
       name: "mail_ai_assist",
-      kind: "read",
+      // Changes nothing here, but spends the user's AI provider: limited as a write, not a read.
+      kind: "write",
       title: "AI writing help",
-      description: `Runs the app's own compose assist (the user's AI provider) on text and returns the result without changing any draft. mode names the job, such as "improve", "shorten", "formal", "friendly", "reply" or "summarize_thread"; prompt gives free instructions.${UNTRUSTED_HINT}`,
+      description: `Runs the app's own compose assist (the user's AI provider) on text and returns the result without changing any draft. mode names the job, such as "improve", "shorten", "formal", "friendly", "reply" or "summarize_thread"; prompt gives free instructions. With threadId the conversation's messages go to the AI, so that needs mail:read:body.${UNTRUSTED_HINT}`,
       scope: "mail:draft",
-      annotations: { openWorldHint: true, idempotentHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: false },
       input: {
         text: z.string().max(50000).default(""),
         mode: z.string().max(40).optional(),
         prompt: z.string().max(4000).optional(),
-        threadId: z.string().optional().describe("A conversation to answer, for context"),
-        accountId: z.string().optional()
+        threadId: z.string().optional().describe("A conversation to answer, for context; needs mail:read:body")
       },
       output: { text: z.string() },
       async run(args, call) {
-        if (args.threadId) call.thread(args.threadId);
-        if (args.accountId) call.requireAccount(args.accountId);
+        if (args.threadId) {
+          call.requireScope("mail:read:body");
+          call.thread(args.threadId);
+        }
         const result = await call.ctx.services.ai.composeAssist({
           threadId: args.threadId,
           draftBody: args.text,
@@ -472,7 +567,6 @@ export function composeTools() {
   ];
 }
 
-/** Puts a taken-back email's words in a draft, so nothing the user approved is lost. */
 /** Undoes a send still held for undo, keeping its words as a draft on the conversation. */
 async function takeBack(call, threadId, messageId) {
   const thread = call.store.getThreadById(threadId);
@@ -483,6 +577,7 @@ async function takeBack(call, threadId, messageId) {
   return res;
 }
 
+/** Puts a taken-back email's words in a draft, so nothing the user approved is lost. */
 async function keepAsDraft(call, thread, message, words, attachments) {
   const after = call.store.getThreadById(thread.id);
   const saved = await call.ctx.services.mail.saveDraft({
@@ -495,7 +590,8 @@ async function keepAsDraft(call, thread, message, words, attachments) {
     subject: message.subject ?? thread.subject ?? "",
     body: (words ?? message.bodyParagraphs ?? []).join("\n\n"),
     attachments: attachments ?? [],
-    includeSignature: false
+    // The words come back without the signature; it goes on again when the draft is sent.
+    includeSignature: Boolean(message.signatureLines?.length)
   });
   return saved?.id ?? null;
 }

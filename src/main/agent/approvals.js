@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AgentError, hashOf } from "./schemas.js";
 
 export const APPROVAL_MS = 15 * 6e4;
+/** Requests one client may have waiting for the user at once. */
+export const MAX_WAITING = 10;
 
 /** The arguments an approval is bound to: everything but the approval id and idempotency key. */
 export function approvalArgsHash(tool, args) {
@@ -12,12 +14,15 @@ export function approvalArgsHash(tool, args) {
 /**
  * Requests for the user to approve what an agent wants to do. The tool records one and returns
  * approval_required at once; only the app's own window or notification can approve it. An
- * approval is good for 15 minutes, for the same client, tool and arguments, and is used once.
+ * approval is good for 15 minutes, for the same client, tool and arguments, and for the content
+ * the user saw (its fingerprint). A call holds it while it runs, and spends it only on success.
  */
 export class Approvals {
   constructor({ db, onChange }) {
     this.db = db;
     this.onChange = onChange;
+    /** Approvals a running call holds, so a second call can't use one at the same time. */
+    this.held = new Set();
   }
 
   row(id) {
@@ -30,7 +35,9 @@ export class Approvals {
     const expired = row.status === "pending" || row.status === "approved" ? Date.parse(row.expires_at) < Date.now() : false;
     return {
       id: row.id,
-      status: expired ? "expired" : row.status,
+      // Withdrawn because what it covered changed: it counts for nothing, as if it had expired.
+      status: expired || row.status === "withdrawn" ? "expired" : row.status,
+      ...row.status === "withdrawn" ? { withdrawn: payload.withdrawn } : {},
       tool: row.tool,
       clientId: row.client_id,
       clientName: payload.clientName,
@@ -42,15 +49,30 @@ export class Approvals {
     };
   }
 
-  request({ client, tool, args, summary, details }) {
-    const id = `apr-${randomUUID()}`;
+  /**
+   * Records a request, or returns the one already waiting for the same call and content. A client
+   * may have at most MAX_WAITING requests waiting; past that it gets rate_limited until one is
+   * answered or expires, so an agent can't flood the user with requests.
+   */
+  request({ client, tool, args, summary, details, fingerprint }) {
     const now = Date.now();
+    const waiting = this.db
+      .prepare("SELECT * FROM agent_approvals WHERE client_id = ? AND status = 'pending' AND expires_at > ? ORDER BY expires_at ASC")
+      .all(client.id, new Date(now).toISOString());
+    const argsHash = approvalArgsHash(tool, args);
+    const same = waiting.find((r) => r.tool === tool && r.args_hash === argsHash && (JSON.parse(r.payload).fingerprint ?? null) === (fingerprint ?? null));
+    if (same) return this.present(same);
+    if (waiting.length >= MAX_WAITING) {
+      const wait = Math.max(1, Math.ceil((Date.parse(waiting[0].expires_at) - now) / 1e3));
+      throw new AgentError("rate_limited", `${MAX_WAITING} requests are already waiting for the user’s answer. Wait for an answer before asking for more.`, { retryAfterSeconds: wait });
+    }
+    const id = `apr-${randomUUID()}`;
     this.db.prepare("INSERT INTO agent_approvals (id, client_id, tool, args_hash, payload, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)").run(
       id,
       client.id,
       tool,
-      approvalArgsHash(tool, args),
-      JSON.stringify({ clientName: client.name, summary, details }),
+      argsHash,
+      JSON.stringify({ clientName: client.name, summary, details, fingerprint: fingerprint ?? null }),
       new Date(now).toISOString(),
       new Date(now + APPROVAL_MS).toISOString()
     );
@@ -86,10 +108,12 @@ export class Approvals {
   }
 
   /**
-   * Spends an approval on this call. Throws the error the agent should see when it can't be used:
-   * still pending, denied, expired, used, or made for something else.
+   * Holds an approval for this call while it runs. Throws the error the agent should see when it
+   * can't be used: made for something else, still pending, denied, expired, used or in use. When
+   * the content it covered changed since (another fingerprint), withdraws it and returns null, so
+   * the caller asks the user again.
    */
-  consume({ approvalId, client, tool, args }) {
+  hold({ approvalId, client, tool, args, fingerprint }) {
     const row = this.row(approvalId);
     if (!row || row.client_id !== client.id) throw new AgentError("not_found", "That approval wasn’t found for this client.");
     const approval = this.present(row);
@@ -99,10 +123,25 @@ export class Approvals {
     if (approval.status === "pending") throw new AgentError("approval_required", "The user hasn’t answered yet. Check again with approvals_get.", { approvalId });
     if (approval.status === "denied") throw new AgentError("approval_denied", "The user said no. Don’t try again unless they ask you to.", { approvalId });
     if (approval.status === "expired") throw new AgentError("approval_denied", "That approval expired. Ask again if the user still wants this.", { approvalId, expired: true });
-    if (approval.status === "used") throw new AgentError("approval_denied", "That approval was already used. Each approval covers one action.", { approvalId, used: true });
-    const taken = this.db.prepare("UPDATE agent_approvals SET status = 'used' WHERE id = ? AND status = 'approved'").run(approvalId);
-    if (taken.changes !== 1) throw new AgentError("approval_denied", "That approval was already used.", { approvalId, used: true });
+    if (approval.status === "used" || this.held.has(approvalId)) throw new AgentError("approval_denied", "That approval was already used. Each approval covers one action.", { approvalId, used: true });
+    if ((JSON.parse(row.payload).fingerprint ?? null) !== (fingerprint ?? null)) {
+      this.withdraw(approvalId, "What it covered changed after the user approved it.");
+      return null;
+    }
+    this.held.add(approvalId);
     return approval;
+  }
+
+  /** Lets go of a held approval: spent when its call succeeded, usable again when it failed. */
+  release(approvalId, { spent }) {
+    this.held.delete(approvalId);
+    if (spent) this.db.prepare("UPDATE agent_approvals SET status = 'used' WHERE id = ? AND status = 'approved'").run(approvalId);
+  }
+
+  withdraw(approvalId, reason) {
+    const payload = { ...JSON.parse(this.row(approvalId).payload), withdrawn: reason };
+    this.db.prepare("UPDATE agent_approvals SET status = 'withdrawn', payload = ? WHERE id = ?").run(JSON.stringify(payload), approvalId);
+    this.onChange?.(this.get(approvalId), "decided");
   }
 }
 

@@ -27,13 +27,13 @@ All of these are on by default. Planning changes nothing.
 ## Steps
 
 1. Call `settings_get` for `timeZone` and `workingHours`. Next week runs from next Monday up to, but not including, the Monday after, in that zone. Use another span if the user names one.
-2. Events: call `calendar_list_events` with `from` and `to` as `YYYY-MM-DD` dates and `includeDeclined: false`. Page with `cursor` until `nextCursor` is empty.
+2. Events: call `calendar_list_events` with `from` set to next Monday's date, `to` set to the Monday after, both as `YYYY-MM-DD`, and `includeDeclined: false`. A date in `to` is exclusive, so this covers Monday to Sunday. Page with `cursor` until `nextCursor` is empty.
 3. Load and conflicts: call `calendar_detect_conflicts` with the same range. Use `busyMinutesByDay` for each day's meeting load. Compare it with the working-hours length for that day.
-4. Free blocks: call `calendar_find_free_slots` with the same range, `durationMinutes` set to the block the user wants (90 by default), and `bufferMinutes: 10`. Pass `allDayBlocks: true` so days with leave or travel stay clear.
+4. Free blocks: call `calendar_find_free_slots` with the same `from` and `to`, `durationMinutes` set to the block the user wants (90 by default), and `bufferMinutes: 10`. Pass `allDayBlocks: true` so days with leave or travel stay clear.
 5. Holidays: if you know the user's country, call `calendar_list_holidays` with `countries` and `years`. Mark holidays that fall on working days.
 6. Invitations: call `calendar_list_invitations` with `status: "needs_action"` and keep those that start next week.
 7. Repeating meetings: for events with a `seriesId`, group them by series. Call `calendar_get_series` only when the user asks about a series.
-8. Reminders: call `mail_list_threads` with `hasReminder: true` and `reminderBefore` set to the end of next week, if the user wants mail follow-ups in the plan.
+8. Reminders: call `mail_list_threads` with `hasReminder: true` and `reminderBefore` set to 00:00 on the Monday after, as ISO 8601 with the zone's offset, if the user wants mail follow-ups in the plan.
 9. Write the plan:
    1. A one-line summary: total meeting hours and the busiest day.
    2. One line per day: meeting hours, first and last meeting, all-day items, and conflicts.

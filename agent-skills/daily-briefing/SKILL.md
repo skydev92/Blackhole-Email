@@ -19,19 +19,20 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
 
 - `calendar:read`: `calendar_get_upcoming`, `calendar_list_events`, `calendar_list_invitations`
 - `calendar:availability`: `calendar_detect_conflicts`
-- `mail:read`: `mail_list_threads`, `mail_get_brief`, `mail_list_outbox`
+- `mail:read`: `mail_list_threads`, `mail_list_outbox`
+- `mail:read:body`: `mail_get_brief`, optional, for action items
 - No scope: `settings_get`
 
-All of these are on by default. The briefing changes nothing.
+Everything but `mail_get_brief` works with the default scopes. The briefing changes nothing.
 
 ## Steps
 
 1. Call `settings_get` for `timeZone` and `workingHours`. Work out today's date in that zone.
-2. Events: call `calendar_list_events` with `from` set to today's date and `to` set to tomorrow's date, both as `YYYY-MM-DD`, and `includeDeclined: false`. For "the next 24 hours", call `calendar_get_upcoming` with `hours: 24` instead.
+2. Events: call `calendar_list_events` with `from` set to today's date and `to` set to tomorrow's date, both as `YYYY-MM-DD`, and `includeDeclined: false`. A date in `to` is exclusive, so this covers today only. For "the next 24 hours", call `calendar_get_upcoming` with `hours: 24` instead.
 3. Conflicts: call `calendar_detect_conflicts` with today's date as `from` and tomorrow's date as `to`.
 4. Invitations: call `calendar_list_invitations` with `status: "needs_action"`. Keep those for today and the next two days.
-5. Mail waiting on a reply: call `mail_list_threads` with `mailbox: "inbox"` and `waitingOnMe: true`. Put `flags.isPriority` threads first. Call `mail_get_brief` on the top ten and put `urgent` and `timely` ones first.
-6. Follow-ups due: call `mail_list_threads` with `hasReminder: true` and `reminderBefore` set to the end of today. Then call it with `snoozed: true` and keep threads whose `snoozedUntil` is today. Then call it with `pinned: true`.
+5. Mail waiting on a reply: call `mail_list_threads` with `mailbox: "inbox"` and `waitingOnMe: true`. Put `flags.isPriority` threads first, then threads whose `urgency` is `urgent` or `timely`. With `mail:read:body`, call `mail_get_brief` on the top ten for their action items.
+6. Follow-ups due: call `mail_list_threads` with `hasReminder: true` and `reminderBefore` set to the start of tomorrow, as ISO 8601 with the zone's offset. Then call it with `snoozed: true` and keep threads whose `snoozedUntil` is today. Then call it with `pinned: true`.
 7. Delivery problems: call `mail_list_outbox` with `status: "failed"`, then with `status: "queued"`. Each item has `failureReason` when there is one.
 8. Write the briefing in this order:
    1. Today's schedule, one line per event with time, title and event id. Mark conflicts.

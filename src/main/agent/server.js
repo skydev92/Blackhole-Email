@@ -15,20 +15,24 @@ import {
   ReadResourceRequestSchema,
   SubscribeRequestSchema,
   UnsubscribeRequestSchema,
+  ErrorCode,
   LATEST_PROTOCOL_VERSION
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { SCOPES } from "./auth.js";
-import { AgentError, agentErrorFrom, UNTRUSTED_NOTE } from "./schemas.js";
+import { AgentError, agentErrorFrom, notFound, UNTRUSTED_NOTE } from "./schemas.js";
 import { makeCall } from "./call.js";
 import { runAs, rememberedResult, rememberResult, readChanges, latestChangeSeq } from "./changes.js";
 import { RateLimiter } from "./limits.js";
+import { approvalArgsHash } from "./approvals.js";
 import { PROMPTS } from "./prompts.js";
 import { eventOf, threadSummary, messageOf, calendarZone } from "./present.js";
 
 export const DEFAULT_PORT = 47821;
 export const MAX_BODY = "1mb";
 export const PROTOCOL_VERSION = LATEST_PROTOCOL_VERSION;
+/** A session with no request for this long is closed; the client initializes again. */
+export const SESSION_IDLE_MS = 36e5;
 
 const LOOPBACK_ADDRESSES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
@@ -51,9 +55,12 @@ export class AgentServer {
     this.audit = audit;
     this.port = port;
     this.limits = new RateLimiter(limits);
+    this.inFlight = new Map();
     this.sessions = new Map();
+    this.calls = new Set();
     this.http = null;
     this.watchTimer = null;
+    this.stopWatchingRevokes = null;
     this.lastSeq = 0;
   }
 
@@ -95,19 +102,19 @@ export class AgentServer {
         issuerUrl: base,
         scopesSupported: SCOPES,
         resourceServerUrl: resource,
-        resourceName: "Blackhole Email",
-        clientRegistrationOptions: { rateLimit: { windowMs: 6e4, limit: 20 } }
+        resourceName: "Blackhole Email"
       })
     );
     app.get("/oauth/consent/:id", (req, res) => res.json(this.auth.consentStatus(req.params.id)));
     const bearer = requireBearerAuth({ verifier: this.auth.provider(), resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource) });
     app.all("/mcp", express.json({ limit: MAX_BODY }), bearer, (req, res) => this.handleMcp(req, res));
-    app.use((err, _req, res, _next) => {
-      const tooBig = err?.type === "entity.too.large";
-      res.status(tooBig ? 413 : 400).json({ error: tooBig ? "request_too_large" : "bad_request" });
-    });
+    app.use(transportError);
     this.lastSeq = latestChangeSeq(this.ctx.store.db);
-    this.watchTimer = setInterval(() => this.announceChanges(), 2000);
+    this.stopWatchingRevokes = this.auth.onRevoke((clientId) => this.closeSessions((session) => session.clientId === clientId));
+    this.watchTimer = setInterval(() => {
+      this.expireSessions();
+      this.announceChanges();
+    }, 2000);
     this.watchTimer.unref?.();
     return this.url;
   }
@@ -115,6 +122,8 @@ export class AgentServer {
   async stop() {
     clearInterval(this.watchTimer);
     this.watchTimer = null;
+    this.stopWatchingRevokes?.();
+    this.stopWatchingRevokes = null;
     for (const session of this.sessions.values()) await session.transport.close().catch(() => void 0);
     this.sessions.clear();
     const http = this.http;
@@ -123,6 +132,8 @@ export class AgentServer {
       http.closeAllConnections?.();
       await new Promise((resolve) => http.close(() => resolve()));
     }
+    // Calls already running finish their writes before the caller closes the database.
+    await Promise.allSettled([...this.calls]);
   }
 
   /**
@@ -149,6 +160,8 @@ export class AgentServer {
       const session = this.sessions.get(sessionId);
       if (!session) return res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found. Initialize again." }, id: null });
       if (session.clientId !== clientId) return res.status(403).json({ jsonrpc: "2.0", error: { code: -32003, message: "This session belongs to another client." }, id: null });
+      session.token = req.auth.token;
+      session.lastSeenAt = Date.now();
       return session.transport.handleRequest(req, res, req.body);
     }
     if (req.method !== "POST" || req.body?.method !== "initialize") {
@@ -157,7 +170,7 @@ export class AgentServer {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        this.sessions.set(id, { transport, server, clientId, subscriptions: new Set() });
+        this.sessions.set(id, { transport, server, clientId, token: req.auth.token, lastSeenAt: Date.now(), subscriptions: new Set() });
       }
     });
     transport.onclose = () => {
@@ -168,13 +181,31 @@ export class AgentServer {
     await transport.handleRequest(req, res, req.body);
   }
 
+  /** Closes every session `which` picks; closing a transport ends its SSE streams too. */
+  closeSessions(which) {
+    for (const [id, session] of this.sessions) {
+      if (!which(session)) continue;
+      this.sessions.delete(id);
+      void session.transport.close().catch(() => void 0);
+    }
+  }
+
+  /** Ends sessions left idle, and those whose token expired or whose client was revoked. */
+  expireSessions(now = Date.now()) {
+    this.closeSessions((session) => now - session.lastSeenAt > SESSION_IDLE_MS || Boolean(this.auth.authenticate(session.token).error));
+  }
+
   mcpServer(sessionId) {
     const server = new Server(
       { name: "blackhole-email", title: "Blackhole Email", version: this.ctx.appVersion },
       { capabilities: { tools: { listChanged: false }, resources: { subscribe: true, listChanged: false }, prompts: { listChanged: false } }, instructions: INSTRUCTIONS }
     );
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...this.tools.values()].map(toolListing) }));
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => this.callTool(request.params.name, request.params.arguments ?? {}, extra.authInfo));
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      const call = this.callTool(request.params.name, request.params.arguments ?? {}, extra.authInfo);
+      this.calls.add(call);
+      return call.finally(() => this.calls.delete(call));
+    });
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({
       resources: [{ uri: "blackhole://changes", name: "changes", title: "Recent changes", description: "The latest 100 changes to mail and calendar the client may see.", mimeType: "application/json" }]
     }));
@@ -186,7 +217,7 @@ export class AgentServer {
     }));
     server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) => this.readResource(request.params.uri, extra.authInfo));
     server.setRequestHandler(SubscribeRequestSchema, async (request, extra) => {
-      this.readResource(request.params.uri, extra.authInfo);
+      await this.readResource(request.params.uri, extra.authInfo, "resources/subscribe");
       this.sessions.get(sessionId())?.subscriptions.add(request.params.uri);
       return {};
     });
@@ -207,12 +238,12 @@ export class AgentServer {
 
   grantOf(authInfo) {
     const found = this.auth.authenticate(authInfo?.token);
-    if (found.error) throw new AgentError("forbidden_scope", "This client’s access was revoked or expired. Connect it again.");
+    if (found.error) throw new AgentError("unauthorized", "This client’s access was revoked or expired. Connect it again.");
     return found;
   }
 
   /**
-   * One tool call, end to end: grant, scope, rate limit, input, approval, idempotency, the work
+   * One tool call, end to end: grant, scope, input, idempotency, approval, rate limit, the work
    * itself under the agent's name, the window refresh, and the audit row. Every failure comes back
    * as `{ error: { code, message, retryable } }` with isError set.
    */
@@ -240,33 +271,40 @@ export class AgentServer {
       }
       const args = parsed.data;
       for (const extra of tool.extraScopes?.(args, call) ?? []) call.requireScope(extra);
-      const wait = this.limits.take(client.id, tool.kind);
-      if (wait) throw new AgentError("rate_limited", `Too many ${tool.kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
-      const outcome = await runAs(call.source, async () => {
-        if (tool.idempotent && args.idempotencyKey) {
-          const earlier = rememberedResult(this.ctx.store.db, client.id, name, args.idempotencyKey);
-          if (earlier) return { ...earlier, replayed: true };
-        }
+      // Preparing what an approval covers reads files and asks the provider, so it counts as a
+      // write call. The tool's own limit counts only calls that run, and an approval is spent only
+      // when its run succeeds.
+      const limit = (kind) => {
+        const wait = this.limits.take(client.id, kind);
+        if (wait) throw new AgentError("rate_limited", `Too many ${kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
+      };
+      const work = async () => {
+        if (tool.approval) limit("write");
         const need = tool.approval ? await tool.approval(args, call) : null;
-        if (need) {
-          if (args.approvalId) {
-            approvalId = args.approvalId;
-            this.approvals.consume({ approvalId: args.approvalId, client, tool: name, args });
-          } else {
-            const approval = this.approvals.request({ client, tool: name, args, summary: need.summary, details: need.details });
-            approvalId = approval.id;
-            targets = need.targets ?? [];
-            throw new AgentError("approval_required", `${need.summary} This needs the user’s approval in Blackhole Email. Ask them to approve it there, then call approvals_get or repeat this call with approvalId.`, {
-              approvalId: approval.id,
-              expiresAt: approval.expiresAt,
-              summary: need.summary
-            });
-          }
+        const held = need && args.approvalId ? this.approvals.hold({ approvalId: args.approvalId, client, tool: name, args, fingerprint: need.fingerprint }) : null;
+        if (need) approvalId = args.approvalId ?? null;
+        if (need && !held) {
+          const approval = this.approvals.request({ client, tool: name, args, summary: need.summary, details: need.details, fingerprint: need.fingerprint });
+          approvalId = approval.id;
+          targets = need.targets ?? [];
+          const changed = args.approvalId ? "What the user approved changed since, so that approval no longer counts. " : "";
+          throw new AgentError("approval_required", `${changed}${need.summary} This needs the user’s approval in Blackhole Email. Ask them to approve it there, then call approvals_get or repeat this call with approvalId.`, {
+            approvalId: approval.id,
+            expiresAt: approval.expiresAt,
+            summary: need.summary
+          });
         }
-        const done = await tool.run(args, call);
-        if (tool.idempotent && args.idempotencyKey) rememberResult(this.ctx.store.db, client.id, name, args.idempotencyKey, done);
-        return done;
-      });
+        try {
+          limit(tool.kind);
+          const done = await tool.run(args, call);
+          if (held) this.approvals.release(held.id, { spent: true });
+          return done;
+        } catch (err) {
+          if (held) this.approvals.release(held.id, { spent: false });
+          throw err;
+        }
+      };
+      const outcome = await runAs(call.source, () => (tool.idempotent && args.idempotencyKey ? this.once(client.id, name, args, work) : work()));
       targets = outcome.targets ?? targets;
       if (tool.kind !== "read" && !outcome.replayed) {
         this.ctx.sendChanges();
@@ -288,33 +326,64 @@ export class AgentServer {
     }
   }
 
-  readResource(uri, authInfo) {
-    const { client, scopes } = this.grantOf(authInfo);
-    const call = makeCall(this.ctx, { client, scopes });
-    const json = (value) => ({ contents: [{ uri, mimeType: "application/json", text: JSON.stringify(value) }] });
-    let m;
-    if (uri === "blackhole://changes") {
-      if (!call.hasScope("mail:read") && !call.hasScope("calendar:read")) call.requireScope("mail:read");
-      const since = Math.max(0, latestChangeSeq(call.sql) - 100);
-      return json(readChanges(call.sql, { since, limit: 100, accountIds: call.accountIds, entities: entitiesFor(call) }));
+  /**
+   * Runs a call with an idempotency key once. A repeat within 24 hours with the same arguments
+   * gets the first result back; with other arguments it is refused. A repeat that arrives while
+   * the first still runs waits for it.
+   */
+  async once(clientId, name, args, work) {
+    const db = this.ctx.store.db;
+    const argsHash = approvalArgsHash(name, args);
+    const flight = JSON.stringify([clientId, name, args.idempotencyKey]);
+    // From the last wait to claiming the key below runs without a pause, so two calls that start
+    // together can't both find the key free.
+    for (let running; (running = this.inFlight.get(flight)); ) await running.catch(() => void 0);
+    const earlier = rememberedResult(db, clientId, name, args.idempotencyKey);
+    if (earlier) {
+      if (earlier.argsHash !== null && earlier.argsHash !== argsHash) {
+        throw new AgentError("invalid_input", "That idempotencyKey was used with different arguments. Use a new key for a new action.");
+      }
+      return { ...earlier.outcome, replayed: true };
     }
-    if ((m = /^blackhole:\/\/thread\/(.+)$/.exec(uri))) {
-      call.requireScope("mail:read");
-      const thread = call.thread(decodeURIComponent(m[1]));
-      const zone = calendarZone(call.settings);
-      const texts = call.hasScope("mail:read:body") ? call.store.getThreadText(thread.id) : {};
-      return json({
-        ...threadSummary(thread, call.version("thread", thread.id), zone),
-        messages: thread.messages.map((msg) => messageOf(msg, thread, zone, call.hasScope("mail:read:body") ? { text: texts[msg.id] ?? [] } : {}))
-      });
+    const running = work();
+    this.inFlight.set(flight, running);
+    try {
+      const done = await running;
+      rememberResult(db, clientId, name, args.idempotencyKey, argsHash, done);
+      return done;
+    } finally {
+      if (this.inFlight.get(flight) === running) this.inFlight.delete(flight);
     }
-    if ((m = /^blackhole:\/\/event\/(.+)$/.exec(uri))) {
-      call.requireScope("calendar:read");
-      const event = call.event(decodeURIComponent(m[1]));
-      const series = event.series?.id ? call.store.getCalendarSeries(event.series.id) : null;
-      return json(eventOf(event, { version: call.version("event", event.id), zone: call.zone, series, accountEmail: call.accountEmail(event.accountId) }));
+  }
+
+  /**
+   * One resource read (or subscribe), with the same grant, touch, read rate limit and audit row as a
+   * read tool. A failure is a JSON-RPC error whose message starts with the agent error code and
+   * whose data holds `{ error }`, as a tool's would.
+   */
+  async readResource(uri, authInfo, action = "resources/read") {
+    let clientId = authInfo?.clientId ?? "unknown";
+    let scope = null;
+    let targets = [];
+    try {
+      const { client, scopes } = this.grantOf(authInfo);
+      clientId = client.id;
+      this.auth.touch(client);
+      const wait = this.limits.take(client.id, "read");
+      if (wait) throw new AgentError("rate_limited", `Too many read calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
+      const call = makeCall(this.ctx, { client, scopes });
+      const target = resourceTarget(uri);
+      scope = target.scope ?? (call.hasScope("calendar:read") && !call.hasScope("mail:read") ? "calendar:read" : "mail:read");
+      targets = target.id ? [target.id] : [];
+      const read = resourceOf(target, call);
+      this.audit.record({ clientId, tool: action, scope, targets, result: "ok" });
+      return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(read) }] };
+    } catch (err) {
+      const error = agentErrorFrom(err);
+      if (!(err instanceof AgentError)) console.warn(`[agents] ${action} ${uri} failed:`, err instanceof Error ? err.message : err);
+      this.audit.record({ clientId, tool: action, scope, targets, result: error.code });
+      throw Object.assign(new Error(`${error.code}: ${error.message}`), { code: error.code === "not_found" ? RESOURCE_NOT_FOUND : ErrorCode.InvalidRequest, data: { error: error.toJSON() } });
     }
-    throw new Error(`Unknown resource ${uri}.`);
   }
 
   /** Tells subscribed sessions about journal rows written since the last look. */
@@ -331,16 +400,63 @@ export class AgentServer {
       const client = this.auth.readClient(session.clientId);
       if (!client || client.status !== "active") continue;
       const allowed = new Set(client.accountIds ?? []);
+      const seen = new Set(entitiesFor(makeCall(this.ctx, { client, scopes: client.scopes })));
       const uris = new Set();
       for (const row of rows) {
-        if (!allowed.has(row.account_id)) continue;
+        if (!allowed.has(row.account_id) || !seen.has(row.entity)) continue;
         if (session.subscriptions.has("blackhole://changes")) uris.add("blackhole://changes");
-        const uri = `blackhole://${row.entity === "thread" ? "thread" : "event"}/${encodeURIComponent(row.entity_id)}`;
+        const uri = row.entity === "series" ? null : `blackhole://${row.entity}/${encodeURIComponent(row.entity_id)}`;
         if (session.subscriptions.has(uri)) uris.add(uri);
       }
       for (const uri of uris) void session.server.sendResourceUpdated({ uri }).catch(() => void 0);
     }
   }
+}
+
+const RESOURCE_NOT_FOUND = -32002;
+
+/** What a resource URI names: the changes feed, or one thread or event with the scope it needs. */
+function resourceTarget(uri) {
+  if (uri === "blackhole://changes") return { kind: "changes" };
+  const m = /^blackhole:\/\/(thread|event)\/(.+)$/.exec(uri);
+  if (!m) throw notFound(`The resource ${uri}`);
+  return { kind: m[1], id: decodeURIComponent(m[2]), scope: m[1] === "thread" ? "mail:read" : "calendar:read" };
+}
+
+/** A resource's content, as this call may see it. */
+function resourceOf({ kind, id, scope }, call) {
+  if (kind === "changes") {
+    if (!call.hasScope("mail:read") && !call.hasScope("calendar:read")) call.requireScope("mail:read");
+    return readChanges(call.sql, { newest: true, limit: 100, accountIds: call.accountIds, entities: entitiesFor(call) });
+  }
+  call.requireScope(scope);
+  if (kind === "thread") {
+    const thread = call.thread(id);
+    const zone = calendarZone(call.settings);
+    const body = call.hasScope("mail:read:body");
+    const texts = body ? call.store.getThreadText(thread.id) : {};
+    return {
+      ...threadSummary(thread, call.version("thread", thread.id), zone, { body }),
+      messages: thread.messages.map((msg) => messageOf(msg, thread, zone, body ? { text: texts[msg.id] ?? [] } : {}))
+    };
+  }
+  const event = call.event(id);
+  const series = event.series?.id ? call.store.getCalendarSeries(event.series.id) : null;
+  return eventOf(event, { version: call.version("event", event.id), zone: call.zone, series, accountEmail: call.accountEmail(event.accountId) });
+}
+
+/**
+ * Express's last stop for /mcp and the OAuth routes. A body that isn't JSON gets JSON-RPC's parse
+ * error, a client mistake its own 4xx, and anything else is logged and is a 500 with no details.
+ */
+export function transportError(err, _req, res, next) {
+  if (res.headersSent) return next(err);
+  if (err?.type === "entity.parse.failed") return res.status(400).json({ jsonrpc: "2.0", error: { code: ErrorCode.ParseError, message: "Parse error: the body isn’t valid JSON." }, id: null });
+  if (err?.type === "entity.too.large") return res.status(413).json({ error: "request_too_large" });
+  const status = err?.status ?? err?.statusCode;
+  if (Number.isInteger(status) && status >= 400 && status < 500) return res.status(status).json({ error: "bad_request" });
+  console.error("[agents] a request failed:", err);
+  return res.status(500).json({ error: "internal_error" });
 }
 
 function entitiesFor(call) {

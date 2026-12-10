@@ -12,7 +12,10 @@ import {
   centralControlApi,
   getIpcErrorMessage,
   formatTime,
+  formatFileSize,
+  agentRequestsDialog,
 } from "../main.jsx";
+import { approvalFacts, consentStart, dismissRequests, requestsDialogOpen } from "./agent-ui.js";
 
 const ROW_CLASS =
   "flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-foreground/[0.04] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -54,8 +57,8 @@ export function GrantPicker({ scopes, accounts, chosenScopes, chosenAccounts, on
 }
 
 function ConsentCard({ consent, catalog }) {
-  const [scopes, setScopes] = React.useState(consent.scopes),
-    [accounts, setAccounts] = React.useState(() => catalog?.accounts.map((a) => a.id) ?? []),
+  const [scopes, setScopes] = React.useState(() => (catalog ? consentStart(consent, catalog).scopes : [])),
+    [accounts, setAccounts] = React.useState(() => (catalog ? consentStart(consent, catalog).accounts : [])),
     [busy, setBusy] = React.useState(false),
     [error, setError] = React.useState(null),
     decide = async (approve) => {
@@ -73,8 +76,10 @@ function ConsentCard({ consent, catalog }) {
   React.useEffect(() => {
     if (!catalog || filled.current) return;
     filled.current = true;
-    setAccounts(catalog.accounts.map((a) => a.id));
-  }, [catalog]);
+    const start = consentStart(consent, catalog);
+    setScopes(start.scopes);
+    setAccounts(start.accounts);
+  }, [catalog, consent]);
   return (
     <div className={CARD_CLASS}>
       <div className="flex items-start gap-2">
@@ -82,8 +87,8 @@ function ConsentCard({ consent, catalog }) {
         <div className="min-w-0">
           <h4 className="text-xs font-semibold text-foreground">“{consent.clientName}” wants to connect</h4>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Pick the accounts and permissions it gets. Sending email, inviting people and other changes that reach someone
-            else still ask you first, here.
+            Pick the accounts and permissions it gets. Only reading starts ticked: tick anything more it needs. Sending email,
+            inviting people and other changes that reach someone else still ask you first, here.
           </p>
           {consent.returnsTo ? <p className="mt-0.5 text-[11px] text-muted-foreground">Signs in through {consent.returnsTo}</p> : null}
         </div>
@@ -132,7 +137,8 @@ function ApprovalCard({ approval }) {
         setBusy(false);
       }
     },
-    details = approval.details ?? {};
+    details = approval.details ?? {},
+    facts = approvalFacts(details, formatFileSize);
   return (
     <div className={CARD_CLASS}>
       <div className="flex items-start gap-2">
@@ -145,15 +151,22 @@ function ApprovalCard({ approval }) {
           </p>
         </div>
       </div>
+      {facts.length ? (
+        <div className="flex max-h-40 flex-col gap-1 overflow-y-auto rounded-lg bg-secondary px-3 py-2 text-[11px] text-foreground">
+          {facts.map((f) => (
+            <p key={f.label} className="break-words">
+              <span className="font-medium text-muted-foreground">{f.label}: </span>
+              {f.items.join(", ")}
+            </p>
+          ))}
+        </div>
+      ) : null}
       {details.body ? (
         <details className="group text-[11px] text-muted-foreground">
           <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             Show the email
           </summary>
-          <div className="mt-1.5 flex flex-col gap-1 rounded-lg bg-secondary px-3 py-2 text-foreground">
-            {details.cc?.length ? <span>Cc: {details.cc.join(", ")}</span> : null}
-            {details.bcc?.length ? <span>Bcc: {details.bcc.join(", ")}</span> : null}
-            {details.attachments?.length ? <span>Attachments: {details.attachments.map((a) => a.name).join(", ")}</span> : null}
+          <div className="mt-1.5 rounded-lg bg-secondary px-3 py-2 text-foreground">
             <span className="whitespace-pre-wrap">{details.body}</span>
           </div>
         </details>
@@ -180,8 +193,7 @@ function ApprovalCard({ approval }) {
  * approval. Only answers given here count; an agent can't approve its own request.
  */
 export function AgentRequests({ requests }) {
-  const key = [...requests.consents.map((c) => c.id), ...requests.approvals.map((a) => a.id)].join(" "),
-    [hidden, setHidden] = React.useState(""),
+  const dismissed = agentRequestsDialog((s) => s.dismissed),
     [catalog, setCatalog] = React.useState(null);
   React.useEffect(() => {
     if (requests.consents.length === 0 || catalog) return;
@@ -194,15 +206,16 @@ export function AgentRequests({ requests }) {
       live = false;
     };
   }, [requests.consents.length, catalog]);
-  const open = key !== "" && key !== hidden,
+  const open = requestsDialogOpen(requests, dismissed),
     consent = requests.consents[0];
   return (
-    <DialogRoot open={open} onOpenChange={(o) => !o && setHidden(key)}>
+    <DialogRoot open={open} onOpenChange={(o) => !o && agentRequestsDialog.setState({ dismissed: dismissRequests(requests) })}>
       <AppDialogContent className="max-h-[calc(100vh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>AI agent requests</DialogTitle>
           <DialogDescription>
-            Answer here. Requests you leave run out after 15 minutes, and the agent is told it wasn’t approved.
+            Answer here. Actions you leave run out after 15 minutes and connection requests after 10, and the agent is told
+            it wasn’t approved. Reopen this from the notification or Settings.
           </DialogDescription>
         </DialogHeader>
         <div className="mt-3 flex flex-col gap-3">

@@ -68,7 +68,7 @@ Checked against `src/main/index.js` on the `feat/agent-mcp` branch.
 - **One operations layer, two front doors.** `createServices(db)` builds `mailServices`, `calendarServices`, `accountServices`, `profileServices`, `rulesServices` and `aiServices` from the bodies of the old IPC handlers. `registerIpcHandlers` registers each IPC channel as a one-line call to a service and returns the services. The agent tools call the same functions, so validation (`threadPatchFrom`, `threadIdsFrom`, `rsvpFrom`, `accessRefusal`, read-only calendar checks), serialization (`changeThreadsInTurn`), outbox entries and undo data are identical. After a write, the agent layer calls `sendChangesToRenderer` so the open window shows the change, and it sends `cockpit:agent-activity` so the window shows an undo banner.
 - **Low-level SDK `Server`, own registry.** Tools are rows in a registry (`agent/tools/*.js`): name, scope, annotations, zod input and output, an optional approval rule, an edition, and a `run` function. `server.js` turns the registry into `tools/list` (zod 4 `z.toJSONSchema`) and dispatches `tools/call` itself. That lets every failure come back as the documented error object (`invalid_input`, `forbidden_scope`, …) instead of a protocol error, and lets a lite build answer full-only tools with `edition_unavailable`. `tools.md` and the Settings tool list are generated from the same registry.
 - **Transport.** Streamable HTTP, stateful sessions (needed for resource subscriptions), bound to `127.0.0.1` on port 47821 by default, user-changeable, falling back to a free port when taken. The live endpoint is written to `agent-endpoint.json` in the user-data folder for the stdio bridge. Requests from a non-loopback address are refused, and the `Host` and `Origin` headers must name the loopback endpoint (DNS-rebinding guard).
-- **Lifecycle.** The server starts at launch only when "Allow AI agents" is on, starts and stops with the switch, and stops on quit. Nothing keeps running after the app quits.
+- **Lifecycle.** "Allow AI agents" is on by default, so the server starts at launch unless the user turned the switch off. It starts and stops with the switch. On quit the app stops it, waiting at most 10 seconds, which removes the endpoint file before the app closes. Nothing keeps running after the app quits.
 - **Attribution.** An `AsyncLocalStorage` holds the source of the current work: `user` inside IPC handlers, `agent:<clientId>` inside tool calls, `rule` inside AI sorting, `sync` otherwise. A SQL function `agent_change_source()` reads it from the triggers that write the change journal.
 
 ### Modules
@@ -113,13 +113,13 @@ Annotations: R = `readOnlyHint`, D = `destructiveHint`, I = `idempotentHint`, O 
 | Tool | Scope | Ann. | Calls | Approval |
 |---|---|---|---|---|
 | `mail_list_mailboxes` | `mail:read` | R I | `listMailFolders`, thread counts | |
-| `mail_list_threads` | `mail:read` | R I | `thread_summary` + `threads` | |
-| `mail_search` | `mail:read` | R I | `mail.search` | |
-| `mail_get_thread` | `mail:read` (+ `mail:read:body` for text) | R I | `getThreadById`, `getThreadText` | |
+| `mail_list_threads` | `mail:read` (+ `mail:read:body` for snippets) | R I | `thread_summary` + `threads` | |
+| `mail_search` | `mail:read` (+ `mail:read:body` to match body text) | R I | `mail.search` | |
+| `mail_get_thread` | `mail:read` (+ `mail:read:body` for text, snippet and brief) | R I | `getThreadById`, `getThreadText` | |
 | `mail_get_message` | `mail:read:body` | R I | `getThreadText`, `getThreadHtml` | |
 | `mail_get_attachment` | `mail:read:body` | R I | `message_files` | |
 | `mail_get_reply_context` | `mail:read:body` | R I | `mail.replyTo` | |
-| `mail_get_brief` | `mail:read` | R I | `thread.aiBrief` | |
+| `mail_get_brief` | `mail:read:body` | R I | `thread.aiBrief` | |
 | `mail_generate_brief` | `mail:read:body` | O | `ai.threadBrief` | |
 | `mail_list_outbox` | `mail:read` | R I | messages with `deliveryStatus`, scheduled threads | |
 | `mail_mark_read`, `mail_mark_unread`, `mail_pin`, `mail_unpin`, `mail_set_priority`, `mail_mute`, `mail_set_aside`, `mail_archive`, `mail_move_to_inbox`, `mail_move_to_trash`, `mail_mark_spam`, `mail_move_to_folder`, `mail_set_labels`, `mail_set_category`, `mail_snooze`, `mail_unsnooze`, `mail_set_reminder`, `mail_clear_reminder` | `mail:organize` | I O | `mail.updateThreads` | |
@@ -129,15 +129,15 @@ Annotations: R = `readOnlyHint`, D = `destructiveHint`, I = `idempotentHint`, O 
 | `mail_create_folder`, `mail_rename_folder` | `mail:organize` | O | `mail.createFolder`, `mail.renameFolder` | |
 | `mail_delete_folder` | `mail:organize` | D O | `mail.deleteFolder` | always |
 | `mail_delete_forever` | `mail:delete` | D O | `mail.deleteForever` | always |
-| `mail_create_draft` | `mail:draft` | I | `mail.saveDraft` | |
+| `mail_create_draft` | `mail:draft` (+ `mail:read:body` to forward, or to attach a message's file) | I | `mail.saveDraft` | |
 | `mail_update_draft` | `mail:draft` | I | `mail.saveDraft` | |
 | `mail_delete_draft` | `mail:draft` | D I | `mail.deleteDraft` | |
 | `mail_send_draft`, `mail_send_email` | `mail:send` | O | `mail.sendMail` | unless policy allows |
 | `mail_schedule_send` | `mail:send` | O | `mail.sendMail` with `scheduledSendAt` | unless policy allows |
-| `mail_cancel_scheduled` | `mail:send` | | `mail.undoSend` | |
+| `mail_cancel_scheduled` | `mail:send` | | `mail.undoSend`, on the scheduled message only | |
 | `mail_undo_send` | `mail:send` | | `mail.undoSend` | |
 | `mail_retry_send` | `mail:send` | O | `mail.retrySend` | |
-| `mail_ai_assist` | `mail:draft` | R O | `ai.composeAssist` | |
+| `mail_ai_assist` | `mail:draft` (+ `mail:read:body` with `threadId`) | O | `ai.composeAssist` | |
 
 ### Calendar
 
@@ -150,7 +150,7 @@ Annotations: R = `readOnlyHint`, D = `destructiveHint`, I = `idempotentHint`, O 
 | `calendar_list_availability_offers` | `calendar:read` | R I | `listAvailabilityOffers` | |
 | `calendar_list_holidays` | `calendar:read` | R I | `calendar.listHolidays` | |
 | `calendar_get_interviews` | `calendar:read` | R I | events + notes + journal + linked threads | |
-| `calendar_create_event_from_email` | `calendar:read` | R O | `calendar.suggestEvent` | |
+| `calendar_create_event_from_email` | `calendar:read` + `mail:read:body` | R O | `calendar.suggestEvent` | |
 | `calendar_check_availability`, `calendar_find_free_slots`, `calendar_detect_conflicts` | `calendar:availability` | R I | events + `agent/time.js` | |
 | `calendar_save_availability_offer`, `calendar_delete_availability_offer` | `calendar:availability` | I | `calendar.saveAvailability`, `calendar.deleteAvailability` | |
 | `calendar_create_event` | `calendar:write` (+ `calendar:invite` with attendees) | O | `calendar.createEvent` | if attendees |
@@ -191,28 +191,28 @@ Every shape carries the app's id and, where it exists, provider references. Time
 Account      { id, email, displayName, provider: "gmail"|"outlook"|"imap"|"demo", profileIds[], accessLevel, syncStatus, lastSyncedAt, needsSignIn }
 Mailbox      { accountId, id, kind: "builtin"|"folder", name, parentId?, unread, total, provider? }
 Untrusted    { untrusted: true, ...text fields }
-ThreadSummary{ id, accountId, version, mailbox, folderId, flags{isUnread,isPinned,isPriority,isMuted,isSetAside}, smartCategory, labels[], lastMessageAt, messageCount, hasAttachments, snoozedUntil, reminderAt, scheduledSendAt, waitingOnMe, hasInvitation, content: Untrusted{subject, senderName, senderEmail, snippet}, provider{gmailThreadId?|graphConversationId?|imapUid?} }
-Thread       ThreadSummary + { messages: Message[], comments[], assignment, brief?, invitation?: Invitation, draft?: Draft }
-Message      { id, threadId, sentAt, isMe, from{email}, to[], cc[], bcc[], deliveryStatus?, deliveryError?, attachments: Attachment[], content: Untrusted{subject?, senderName, body?, bodyTruncated, bodyChars, html?}, provider{gmailMessageId?|graphMessageId?|imapUid?,imapFolder?,imapUidValidity?, rfcMessageId?} }
-Attachment   { id, messageId, threadId, name, mimeType, sizeBytes, inline, contentId? }
+ThreadSummary{ id, accountId, version, mailbox, folderId, flags{isUnread,isPinned,isPriority,isMuted,isSetAside}, smartCategory, labels[], lastMessageAt, messageCount, hasAttachments, snoozedUntil, reminderAt, scheduledSendAt, waitingOnMe, lastFromMe, hasInvitation, hasDraft, urgency, content: Untrusted{subject, senderName, senderEmail, snippet? (with mail:read:body)}, provider{gmailThreadId?|graphConversationId?|imapUid?} }
+Thread       ThreadSummary + { messages: Message[], comments[], assignment, brief? (with mail:read:body), invitation?: Invitation, draft?: Draft }
+Message      { id, threadId, sentAt, isMe, from{email}, to[], cc[], bcc[], replyTo[] (bare addresses), deliveryStatus?, deliveryError?, attachments: Attachment[], content: Untrusted{senderName, senderEmail, to, cc, bcc, replyTo (raw header text), subject?, body?, html?}, body{included, offset, chars, truncated, nextOffset}, provider{gmailMessageId?|graphMessageId?|imapUid?,imapFolder?,imapUidValidity?, rfcMessageId?} }
+Attachment   { id, messageId, threadId, mimeType, sizeBytes, inline, contentId?, content: Untrusted{name} }
 Draft        { threadId, draftId, accountId, version (= revision), replyToMessageId?, to[], cc[], bcc[], subject, body, attachments[], includeSignature, updatedAt }
 OutgoingMail { threadId, messageId, accountId, deliveryStatus: "sending"|"scheduled"|"queued"|"failed"|"sent", scheduledSendAt?, failureReason?, to[], subject, sentAt, undoableUntil? }
-Event        { id, accountId, calendarId, version, isAllDay, start, end, startDate?, endDate?, timeZone, status: "confirmed"|"tentative"|"cancelled", myResponse: "accepted"|"tentative"|"declined"|"needs_action", seriesId?, originalStartAt?, isException, attendees[{email, isOrganizer}], organizer?, meetingUrl?, videoProvider?, readOnly, linkedThreadId?, content: Untrusted{title, location?, description?}, provider{iCalUid?, recurrenceId?, externalEventId?} }
+Event        { id, accountId, calendarId, version, isAllDay, start, end, startDate?, endDate?, timeZone, status: "confirmed"|"tentative", myResponse: "accepted"|"tentative"|"declined"|"needs_action", seriesId?, originalStartAt?, isException, attendees[{email, isOrganizer}], organizer?, meetingUrl?, videoProvider?, readOnly, linkedThreadId?, content: Untrusted{title, location?, description?}, provider{iCalUid?, recurrenceId?, externalEventId?} }
 Series       { id, accountId, calendarId?, version, timeZone, rule{freq, interval, weekdays?, monthWeek?, until?, count?}, exceptions: [{originalStartAt, kind: "cancelled"}], template: Event, provider{externalEventId?} }
 Invitation   { threadId, messageId?, eventId, method: "request"|"publish"|"cancel", myResponse, start, end, isAllDay, recurring, organizer, content: Untrusted{title, location?, description?}, provider{iCalUid, recurrenceId?} }
-AvailabilityOffer { id, accountId, company, timeZone, minimumMinutes, dailyMinutes, totalMinutes, dates[], slots[{start,end}], sentIn?{threadId,messageId,to,at}, createdAt, updatedAt }
-Contact      { email, name, domain, isPriority, status: "unknown"|"accepted"|"blocked", domainStatus?, category?, autoSummary, receivedCount, sentCount, lastInteractionAt }
+AvailabilityOffer { id, accountId, company, timeZone, minimumMinutes, dailyMinutes, totalMinutes, dates[], slots[{start,end}], sentIn?{threadId,messageId,to,at}, replyThreadId?, createdAt, updatedAt }
+Contact      { email, content: Untrusted{name}, domain, isPriority, status: "unknown"|"accepted"|"blocked", domainStatus?, category?, autoSummary: boolean, receivedCount, sentCount, lastInteractionAt }
 Rule         { id, version, name, description, trigger, actions[], actionSummary, accountScope, enabled, hitsThisWeek }
 Profile      { id, version, name, accountIds[], timeZone?, city?, createdAt, updatedAt }
 Template     { id, version, name, subject, body, placeholders[], updatedAt }
 Change       { seq, at, entity: "thread"|"event"|"series", id, accountId, kind, fields[], before{}, after{}, source: "user"|"sync"|"rule"|"agent:<clientId>" }
-Approval     { id, status: "pending"|"approved"|"denied"|"used"|"expired", tool, clientId, summary, details{}, createdAt, expiresAt, decidedAt? }
+Approval     { id, status: "pending"|"approved"|"denied"|"used"|"expired", withdrawn? (why an approval whose content changed now shows as expired), tool, clientId, summary, details{}, createdAt, expiresAt, decidedAt? }
 AgentClient  { id, name, kind: "oauth"|"token", scopes[], accountIds[], policy{autoSend: "off"|"own_accounts"|"domains", domains[]}, createdAt, lastUsedAt, revokedAt? }
 ```
 
-`deliveryStatus` values from the code: `sending` (set by `dispatchOutboundMailAndRecord`, held for `UNDO_SEND_MS` and then handed to the outbox), `queued` (waiting to retry, with `deliveryError`), `failed` (`deliveryError` holds the reason), absent (sent). The agent enum adds `scheduled` (thread in `scheduled` with a future `scheduledSendAt`) and maps absent to `sent`. `rsvp` values `accepted`, `tentative`, `declined`, `pending` map to `myResponse` with `pending` → `needs_action`. Stored events are never cancelled (cancelled provider occurrences are deleted), so `status` is `tentative` when `myResponse` is tentative, `cancelled` for a `cancel` invitation, and `confirmed` otherwise.
+`deliveryStatus` values from the code: `sending` (set by `dispatchOutboundMailAndRecord`, held for `UNDO_SEND_MS` and then handed to the outbox), `queued` (waiting to retry, with `deliveryError`), `failed` (`deliveryError` holds the reason), absent (sent). The agent enum adds `scheduled` (thread in `scheduled` with a future `scheduledSendAt`) and maps absent to `sent`. `rsvp` values `accepted`, `tentative`, `declined`, `pending` map to `myResponse` with `pending` → `needs_action`. Stored events are never cancelled: the app deletes a cancelled meeting, and cancelled provider occurrences. So `status` is `tentative` when `myResponse` is tentative and `confirmed` otherwise, and `cancelled` never appears.
 
-All-day events are stored from local midnight to 23:59 local. The agent shape returns `startDate` and `endDate` (end exclusive, `YYYY-MM-DD`) in the calendar time zone and never a UTC midnight. An event's `timeZone` is its series' zone, else the calendar time zone setting.
+All-day events are stored from local midnight to 23:59 local. The agent shape returns `startDate` and `endDate` (end exclusive, `YYYY-MM-DD`), read in the zone the app stored them in, and never a UTC midnight. A date in a range's `to` is exclusive too: it means the start of that day in the zone. An event's `timeZone` is its series' zone, else the calendar time zone setting.
 
 ## 5. Schema changes
 
@@ -222,7 +222,7 @@ Appended to `buildMigrations` as one step, "adding the tables for AI agents" (`a
 |---|---|
 | `agent_versions(entity, id, version)` | Version per thread, event, series, rule, profile, template. Drafts use the existing `draft.revision`. |
 | `agent_changes(seq, at, entity, entity_id, account_id, kind, before, after, source)` | Change journal, 90 days |
-| `agent_idempotency(client_id, tool, key, result, created_at)` | Repeated keys return the first result, kept 48 hours |
+| `agent_idempotency(client_id, tool, key, result, created_at)` | Repeated keys return the first result, kept 24 hours |
 | `agent_clients(id, payload, secret_cipher)` | OAuth and token clients |
 | `agent_tokens(hash, client_id, kind, scopes, resource, expires_at, created_at)` | SHA-256 hashes of access, refresh and personal tokens |
 | `agent_approvals(id, client_id, tool, args_hash, payload, status, created_at, expires_at)` | Approval requests |
@@ -249,7 +249,16 @@ Each milestone ends in `npm test` passing and, for UI-visible steps, a check in 
 
 ## 8. Status
 
-All eight milestones are done. `npm test` runs 68 tests against a temporary database built with the real migrations, and `npm run acceptance` plays the five scenarios in [acceptance.md](acceptance.md). The Settings tab, consent card, approval card and undo banner were checked in the sandbox with a live MCP client and the stdio bridge.
+All eight milestones are done. `npm test` runs 194 tests against a temporary database built with the real migrations. They include `test/skills-args.test.mjs`, which checks every tool, argument, output field and scope the skills name against the tools the server lists. `npm run test:dates` reruns the suite with the clock moved to dates that broke it before. `npm run acceptance` plays the five scenarios in [acceptance.md](acceptance.md), prints a check line for each pass criterion, and exits 1 on any miss. The Settings tab, consent card, approval card and undo banner were checked in the sandbox with a live MCP client and the stdio bridge.
+
+### Deliberate deviations from the spec
+
+These differ from `mcp-agent-integration-prompt.md` on purpose:
+
+- **Agents are on by default.** The spec starts the server only once the user turns on "Allow AI agents". The switch is on by default instead, for new and existing users, so the server starts with the app. It still answers only a token or an OAuth client the user approved, on loopback only. The user can turn it off.
+- **The consent card ticks every account.** The spec has the user pick the accounts. The card starts with all of them ticked, and the user unticks any. Scopes are still opt-in: only the default scopes the client asked for start ticked.
+- **A duplicate create without a key is still `invalid_input`.** The spec says `calendar_create_event` returns the existing event when one with the same title and start exists. The tool refuses it with `invalid_input` unless `allowDuplicate` is true. Only a repeat with the same `idempotencyKey` returns the event the first call made.
+- **No `status: cancelled`.** The spec lists `cancelled` among event statuses. The app deletes a cancelled meeting instead of keeping it, so an event's `status` is only `confirmed` or `tentative`.
 
 Left open:
 

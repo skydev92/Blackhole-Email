@@ -46,7 +46,7 @@ export function contactTools() {
       run(args, call) {
         const contact = call.store.getContact(args.email.toLowerCase()) ?? call.store.getContact(args.email);
         if (!contact || !knownTo(call, contact.email)) throw notFound("That contact");
-        return { result: { contact: shown(call, contact) }, summary: contact.name ?? contact.email };
+        return { result: { contact: shown(call, contact) }, summary: "One contact." };
       }
     }),
     tool({

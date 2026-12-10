@@ -27,6 +27,7 @@ import { formatWithOptions, promisify } from "node:util";
 import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
+import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 const MOST_SKILLS = 25;
 const MOST_PASSWORD = 128;
 const MOST_LANGUAGES = 10;
@@ -8573,12 +8574,6 @@ function settingsFromWindow(input) {
   }
   return changes;
 }
-function findScheduledMessage(thread2) {
-  if (!thread2.scheduledSendAt) return void 0;
-  return thread2.messages.find(
-    (m) => m.isMe && !m.externalId && m.sentAt === thread2.scheduledSendAt
-  );
-}
 function extractPlaceholders(text2) {
   const matches = text2.matchAll(/\{\{\s*([a-zA-Z0-9_ -]+)\s*\}\}/g);
   const set = /* @__PURE__ */ new Set();
@@ -9050,14 +9045,14 @@ class ContactsStore {
   unqueueEmail(email) {
     this.db.prepare("DELETE FROM mail_queue WHERE email = ? AND sent_at IS NULL").run(email.trim().toLowerCase());
   }
-  /**
-   * Takes an address out of the queue for its email to be sent. False when it isn't waiting there,
-   * so that two sends at once can't both go to it.
-   */
   /** Whether the address is waiting in the queue, its email still to go. */
   isWaitingInMailQueue(email) {
     return Boolean(this.db.prepare("SELECT 1 FROM mail_queue WHERE email = ? AND sent_at IS NULL").get(email));
   }
+  /**
+   * Takes an address out of the queue for its email to be sent. False when it isn't waiting there,
+   * so that two sends at once can't both go to it.
+   */
   takeFromMailQueue(email) {
     const { changes } = this.db.prepare("UPDATE mail_queue SET sent_at = ?, listed = 1 WHERE email = ? AND sent_at IS NULL").run((/* @__PURE__ */ new Date()).toISOString(), email);
     return Number(changes) > 0;
@@ -11820,6 +11815,28 @@ function seriesTimes(series, after, untilMs, limit = MOST_SERIES_TIMES) {
   }
   return times;
 }
+/** A repeating event as made from the create input, before its times are. */
+function seriesDraftOf(input, repeat, event) {
+  return {
+    id: event.id,
+    accountId: input.accountId,
+    ...input.calendarId ? { calendarId: input.calendarId } : {},
+    event,
+    repeat,
+    timeZone: input.timeZone && isTimeZone(input.timeZone) ? input.timeZone : systemTimeZone(),
+    except: [],
+    through: ""
+  };
+}
+function firstSeriesTime(draft) {
+  return seriesTimes(draft, null, Number.POSITIVE_INFINITY, 1)[0] ?? null;
+}
+/** Whether a create input's repeat falls on a day; one that never does makes a single event instead. */
+function repeatFallsOnADay(input) {
+  const repeat = repeatOf(input.repeat);
+  const event = { id: `${SERIES_ID_PREFIX}draft`, startAt: input.startAt, endAt: input.endAt, isAllDay: input.isAllDay };
+  return Boolean(repeat && firstSeriesTime(seriesDraftOf(input, repeat, event)));
+}
 const sameAddress = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function mailboxAccountId(db, connector, email) {
   const prefix = `acc-${connector}-`;
@@ -13734,6 +13751,10 @@ ${a.id}`);
       } : thread2
     );
   }
+  /** A draft's files, each with its content when it is kept on this PC. */
+  draftFiles(thread) {
+    return this.withKeptFiles([{ ...thread, messages: [{ id: DRAFT_FILES, attachments: thread.draft?.attachments ?? [] }] }])[0].messages[0].attachments;
+  }
   /** The stored text of these threads' messages, by thread id and then message id. */
   storedMessageText(threadIds) {
     const rows = threadIds.length === 1 ? this.db.prepare("SELECT thread_id, message_id, paragraphs FROM message_text WHERE thread_id = ?").all(threadIds[0]) : this.db.prepare(
@@ -14364,11 +14385,17 @@ ${a.id}`);
       this.deleteThreads([threadId]);
       return;
     }
+    // A scheduled reply taken back: the conversation leaves Scheduled for where it is on the server.
+    const wasScheduled = findScheduledMessage(thread2)?.id === messageId;
     this.insertThreadWithFts({
       ...thread2,
       messages: remaining,
       snippet: mailPreview(last.bodyParagraphs.join("\n\n")) || thread2.snippet,
-      lastMessageAt: last.sentAt
+      lastMessageAt: last.sentAt,
+      ...wasScheduled ? {
+        scheduledSendAt: null,
+        mailbox: thread2.mailbox === "scheduled" ? thread2.serverState?.mailbox ?? (remaining.some((m) => !m.isMe) ? "inbox" : "sent") : thread2.mailbox
+      } : {}
     });
   }
   getAccountById(accountId) {
@@ -14627,13 +14654,9 @@ class OutboxStore extends CoreStore {
     };
   }
   /**
-   * Takes back an email still in its undo window: its outbox row and the message both go. False
-   * once the window is over, when the outbox may already be sending it.
-   */
-  /**
    * Takes back an email still waiting out its undo time: its outbox row and its copy go. The files
    * it was to go with come back, with their contents, for the composer it returns to: a draft's
-   * are kept apart from the window, and its copy's go with it.
+   * are kept apart from the window, and its copy's go with it. Null once the undo time is over.
    */
   cancelHeldSend(threadId, messageId) {
     const held = this.db.prepare(HELD_SENDS_SQL).all((/* @__PURE__ */ new Date()).toISOString()).find(
@@ -15024,17 +15047,8 @@ class CalendarStore extends OutboxStore {
    */
   createCalendarSeries(input, repeat, now2 = Date.now()) {
     const id = `${SERIES_ID_PREFIX}${randomUUID()}`;
-    const draft = {
-      id,
-      accountId: input.accountId,
-      ...input.calendarId ? { calendarId: input.calendarId } : {},
-      event: this.eventFromInput(input, id),
-      repeat,
-      timeZone: input.timeZone && isTimeZone(input.timeZone) ? input.timeZone : systemTimeZone(),
-      except: [],
-      through: ""
-    };
-    const [first] = seriesTimes(draft, null, Number.POSITIVE_INFINITY, 1);
+    const draft = seriesDraftOf(input, repeat, this.eventFromInput(input, id));
+    const first = firstSeriesTime(draft);
     if (!first) return null;
     const series = { ...draft, event: { ...draft.event, startAt: first.startAt, endAt: first.endAt } };
     const times = seriesTimes(series, null, Math.max(now2, Date.parse(first.startAt)) + SERIES_REACH_MS);
@@ -16072,10 +16086,6 @@ class AccountsStore extends CalendarStore {
     if (Object.keys(patch).length > 0) this.updateSettings(patch);
   }
   /**
-   * Called whenever an account finishes connecting. The first real account replaces the sample
-   * data and becomes the main account; later ones leave the main account alone.
-   */
-  /**
    * Adds a mailbox, or connects one again: the account and its sign-in are written together, once
    * the sign-in is encrypted, which is what can fail (no protected storage). A refused one leaves
    * nothing behind: no account without a sign-in, and an account connected before as it was.
@@ -16089,6 +16099,10 @@ class AccountsStore extends CalendarStore {
       return saved;
     });
   }
+  /**
+   * Called whenever an account finishes connecting. The first real account replaces the sample
+   * data and becomes the main account; later ones leave the main account alone.
+   */
   registerConnectedAccount(accountId) {
     const isFirstRealAccount = !this.getAllAccounts().some(
       (a) => isRealAccount(a) && a.id !== accountId
@@ -16754,7 +16768,6 @@ class MailStore extends AccountsStore {
     const { deleted, needsReconnect, heldByAccess } = this.deleteThreadsForeverUntil(threadIds, Infinity);
     return { deleted, needsReconnect, heldByAccess };
   }
-  /** How each conversation stands, its newest mail and its folder, to tell which have changed since. */
   /** The account a stored conversation is of; null when none is stored under that id. */
   threadAccountId(threadId) {
     const row = this.db.prepare("SELECT account_id FROM threads WHERE id = ?").get(threadId);
@@ -16786,6 +16799,7 @@ ${m.id}`);
       })
     }));
   }
+  /** How each conversation stands, its newest mail and its folder, to tell which have changed since. */
   threadStates(threadIds) {
     const rows = this.db.prepare(
       "SELECT id, last_message_at || '|' || coalesce(mailbox, '') AS state FROM threads WHERE id IN (SELECT value FROM json_each(?))"
@@ -17383,11 +17397,14 @@ function addSearchFunctions(db) {
   db.function("fold", { deterministic: true }, (text2) => String(text2 ?? "").toLowerCase());
 }
 const SUMMARY_TEXT = "fold(coalesce(s.subject, '') || ' ' || coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, '') || ' ' || coalesce(s.snippet, ''))";
+// The same without the snippet, the start of the body, for a search that mustn't match bodies.
+const HEADER_TEXT = "fold(coalesce(s.subject, '') || ' ' || coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, ''))";
 const SENDER_TEXT = "fold(coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, ''))";
 const EACH_MESSAGE = "FROM threads t, json_each(t.payload, '$.messages') m WHERE t.id = s.id";
 const EACH_ATTACHMENT = "FROM threads t, json_each(t.payload, '$.messages') m, json_each(m.value, '$.attachments') a WHERE t.id = s.id";
 const RECIPIENTS_TEXT = "fold(coalesce(json_extract(m.value, '$.recipientEmail'), '') || ' ' || coalesce((SELECT group_concat(c.value, ' ') FROM json_each(m.value, '$.ccEmails') c), ''))";
-function searchStatements(search, allowedAccountIds, now2 = Date.now()) {
+/** With `bodies: false`, words match subjects and senders only, never what the emails say. */
+function searchStatements(search, allowedAccountIds, now2 = Date.now(), { bodies = true } = {}) {
   const conditions = [];
   const params = [];
   const keep = (condition, ...values) => {
@@ -17431,20 +17448,20 @@ function searchStatements(search, allowedAccountIds, now2 = Date.now()) {
   };
   if (search.words.length === 0) return [statement()];
   const lowered = search.words.map((word) => word.toLowerCase());
-  const inSummary = lowered.map(() => `instr(${SUMMARY_TEXT}, ?) > 0`).join(" AND ");
+  const inSummary = lowered.map(() => `instr(${bodies ? SUMMARY_TEXT : HEADER_TEXT}, ?) > 0`).join(" AND ");
   const summaryOnly = statement({ condition: `(${inSummary})`, values: lowered });
   const indexed = search.words.join(" ").replace(/[^\p{L}\p{N}\s@.-]/gu, " ").split(/\s+/).filter(Boolean).map((term) => `"${term}"*`).join(" AND ");
   if (!indexed) return [summaryOnly];
   return [
     statement({
       condition: `(s.id IN (SELECT thread_id FROM threads_fts WHERE threads_fts MATCH ? LIMIT 5000) OR (${inSummary}))`,
-      values: [indexed, ...lowered]
+      values: [bodies ? indexed : `{subject sender} : (${indexed})`, ...lowered]
     }),
     summaryOnly
   ];
 }
-async function searchMail(db, thread2, query) {
-  const statements = db.searchStatements(query);
+async function searchMail(db, thread2, query, options) {
+  const statements = db.searchStatements(query, options);
   if (thread2 && !thread2.copying()) {
     try {
       for (const [i, { sql, params }] of statements.entries()) {
@@ -17459,7 +17476,7 @@ async function searchMail(db, thread2, query) {
       if (!(err instanceof DatabaseThreadStopped)) throw err;
     }
   }
-  return db.searchThreads(query);
+  return db.searchThreads(query, options);
 }
 async function rankThreads(db, thread2, words, limit) {
   const statement = db.rankStatement(words, limit);
@@ -18367,13 +18384,13 @@ class LocalCockpitDatabase extends MailStore {
     }
   }
   /** The statements a search runs, best first, for the accounts its `profile:` and `account:` leave. */
-  searchStatements(rawQuery) {
+  searchStatements(rawQuery, options) {
     const search = parseMailSearch(rawQuery);
-    return search ? searchStatements(search, this.searchAccountIds(search)) : [];
+    return search ? searchStatements(search, this.searchAccountIds(search), Date.now(), options) : [];
   }
   /** Searches on this connection, holding the main process; `searchMail` searches on the database thread. */
-  searchThreads(rawQuery) {
-    const statements = this.searchStatements(rawQuery);
+  searchThreads(rawQuery, options) {
+    const statements = this.searchStatements(rawQuery, options);
     for (const [i, { sql, params }] of statements.entries()) {
       try {
         return this.db.prepare(sql).all(...params).map((row) => row.id);
@@ -19251,75 +19268,6 @@ async function gmailFetch(accountId, url, init, units, timeoutMs) {
     if (retry === RATE_LIMIT_RETRIES) return res;
     await res.body?.cancel().catch(() => void 0);
   }
-}
-const QUOTED_NAME = /"(?:[^"\\]|\\.)*"/g;
-const ADDRESS = /<([^<>\s]+@[^<>\s]+)>|[^\s<>",;()[\]]+@[^\s<>",;()[\]]+/g;
-function addressesIn(text2) {
-  const seen = /* @__PURE__ */ new Set();
-  const found = [];
-  for (const match of (text2 ?? "").replace(QUOTED_NAME, " ").matchAll(ADDRESS)) {
-    const address = (match[1] ?? match[0]).replace(/\.+$/, "");
-    const key2 = address.toLowerCase();
-    if (seen.has(key2)) continue;
-    seen.add(key2);
-    found.push(address);
-  }
-  return found;
-}
-function isDeliveryReport(message) {
-  return /^(?:mailer-daemon|postmaster|microsoftexchange[0-9a-f]{32})@/i.test(message.senderEmail.trim());
-}
-function messageToAnswer(messages) {
-  const written2 = messages.filter((m) => !isDeliveryReport(m));
-  const answerable = written2.filter((m) => !m.deliveryStatus);
-  return answerable.findLast((m) => !m.isMe) ?? answerable.at(-1) ?? written2.at(-1);
-}
-function writtenByMailbox(message, mailbox) {
-  const address = mailbox.trim().toLowerCase();
-  return Boolean(message.isMe) || address !== "" && message.senderEmail.trim().toLowerCase() === address;
-}
-function replyAddresses(message, mailbox, all) {
-  const mine = new Set(mailbox.own.map((address) => address.toLowerCase()));
-  const notMine = (address) => !mine.has(address.toLowerCase());
-  const fromMe = writtenByMailbox(message, mailbox.address);
-  const sentTo = addressesIn(message.recipientEmail);
-  (message.ccEmails ?? []).flatMap((line2) => addressesIn(line2));
-  const answered = fromMe ? sentTo : message.replyTo?.length ? message.replyTo : addressesIn(message.senderEmail);
-  const to = answered.filter(notMine).length ? answered.filter(notMine) : answered;
-  const taken = new Set(to.map((address) => address.toLowerCase()));
-  const others = [];
-  const cc = addressesIn(others.join(", ")).filter((address) => notMine(address) && !taken.has(address.toLowerCase()));
-  return { to: to.join(", "), cc: cc.join(", ") };
-}
-function sentFromItsAddress(reply, messages, mailbox) {
-  const to = addressesIn(reply.to);
-  if (to.length !== 1) return [];
-  const address = to[0].toLowerCase();
-  return messages.filter((m) => !writtenByMailbox(m, mailbox.address) && m.senderEmail.trim().toLowerCase() === address);
-}
-function whereEachAsks(messages, mailbox) {
-  if (messages.some((m) => !m.replyTo)) return null;
-  return [...new Set(messages.map((m) => replyAddresses(m, mailbox).to.toLowerCase()))];
-}
-function checkReplyAddress(reply, answered, mailbox) {
-  if (reply.toTyped || !answered || writtenByMailbox(answered, mailbox.address)) return { found: "fine" };
-  const to = addressesIn(reply.to);
-  if (to.length !== 1 || to[0].toLowerCase() !== answered.senderEmail.trim().toLowerCase()) return { found: "fine" };
-  if (isDeliveryReport(answered)) return { found: "mail-server", message: answered };
-  if (!answered.replyTo) return { found: "unknown", messages: [answered] };
-  const asked = replyAddresses(answered, mailbox).to;
-  return asked.toLowerCase() === to[0].toLowerCase() ? { found: "fine" } : { found: "elsewhere", message: answered, to: asked };
-}
-function checkReply(reply, messages, mailbox) {
-  const named = reply.replyToMessageId ? messages.find((m) => m.id === reply.replyToMessageId) : void 0;
-  if (named || reply.toTyped) return checkReplyAddress(reply, named, mailbox);
-  const candidates = sentFromItsAddress(reply, messages, mailbox);
-  const newest = candidates.at(-1);
-  if (candidates.length < 2 || !newest || isDeliveryReport(newest)) return checkReplyAddress(reply, newest, mailbox);
-  const unknown = candidates.filter((m) => !m.replyTo);
-  if (unknown.length) return { found: "unknown", messages: unknown };
-  const asks = whereEachAsks(candidates, mailbox) ?? [];
-  return asks.length === 1 ? checkReplyAddress(reply, newest, mailbox) : { found: "which", messages: candidates, asks };
 }
 const pickedFiles = /* @__PURE__ */ new Set();
 function key(path) {
@@ -22890,7 +22838,14 @@ ${me.displayName || email.split("@")[0]}`,
   await db.connectAccount(account, secret2);
   return runFirstSync(db, account, () => syncMicrosoftAccount(db, account, secret2));
 }
-async function syncAccountsOrchestrator(db, target) {
+/**
+ * Syncs one account or all. Whoever starts it (the window, connecting an account, an agent or the
+ * timer), what a sync brings in is the sync's doing in the change journal.
+ */
+function syncAccountsOrchestrator(db, target) {
+  return runAs("sync", () => syncAccounts(db, target));
+}
+async function syncAccounts(db, target) {
   const accounts = target === "all" ? db.getAllAccounts() : [db.getAccountById(target)].filter((a) => Boolean(a));
   const allNewArrivals = [];
   let reached = 0;
@@ -23726,13 +23681,14 @@ function handleIpc(channel, listener) {
 /** Account work agents may ask for: a sync now. Adding, removing and signing in stay with the window. */
 function accountServices(db, host) {
   return {
-    syncAccount: (accountId) => host.inSyncTurn(async () => {
+    // Whoever asked, what a sync brings in is the sync's doing in the change journal.
+    syncAccount: (accountId) => host.inSyncTurn(() => runAs("sync", async () => {
       await host.flushBeforeSync();
       await syncAccountsOrchestrator(db, accountId);
       host.kickAiSorting();
       host.eventBriefs()?.soon();
       host.sendChanges();
-    })
+    }))
   };
 }
 function registerAccountHandlers(db, host, accounts = accountServices(db, host)) {
@@ -26226,7 +26182,7 @@ function mailServices(db, host) {
   return {
     threadHtml: (threadId) => db.getThreadHtml(threadId),
     threadText: (threadId) => db.getThreadText(threadId),
-    search: (query) => searchMail(db, host.databaseThread(), String(query)),
+    search: (query, options) => searchMail(db, host.databaseThread(), String(query), options),
     updateThread(threadId, patch) {
       const [id] = threadIdsFrom([threadId]);
       const allowed = threadPatchFrom(patch);
@@ -26312,18 +26268,21 @@ function mailServices(db, host) {
       return updated;
     },
     /**
-     * Takes back an email scheduled for later, before it goes; returns the message it removed, so
-     * its words can be kept as a draft, or null when it isn't waiting any more.
+     * Takes back the email scheduled for later in a conversation, before it goes; returns the
+     * message it removed, so its words can be kept as a draft, or null when none is waiting. A
+     * `messageId` that isn't the scheduled email's takes back nothing.
      */
     cancelScheduled(threadId, messageId) {
       return changeThreadsInTurn(() => {
         const thread2 = db.getThreadById(threadId);
-        const message = thread2?.messages.find((m) => m.id === messageId);
-        if (!thread2 || thread2.mailbox !== "scheduled" || !message || !(thread2.scheduledSendAt > (/* @__PURE__ */ new Date()).toISOString())) return null;
-        db.inTransaction(() => db.removeOutboundMessage(threadId, messageId));
+        const message = thread2 ? findScheduledMessage(thread2) : void 0;
+        if (!thread2 || thread2.mailbox !== "scheduled" || !message || messageId && message.id !== messageId || !(thread2.scheduledSendAt > (/* @__PURE__ */ new Date()).toISOString())) return null;
+        db.inTransaction(() => db.removeOutboundMessage(threadId, message.id));
         return message;
       });
     },
+    /** The files with the bytes a send would attach, read now: what an approval shows is what goes. */
+    filesToSend: (attachments, draftThreadId, accountId) => attachmentsToSend(db, attachments, draftThreadId, accountId),
     /** A file's bytes, base64: kept on this PC, or downloaded from the provider as Save does. */
     async attachmentContent(threadId, messageId, attachment) {
       const kept = db.keptFileContent(attachment.id, { threadId, messageId });
@@ -28234,6 +28193,20 @@ let whenResumeStyleChanged = null;
 let chromeUserAgent = "";
 let cockpitDb = null;
 let agents = null;
+let agentsStopping = null;
+let agentsStopped = false;
+/**
+ * Stops the agent server once, before the database closes: it waits for calls in flight, at most
+ * 10 seconds, and removes the endpoint file the bridge reads.
+ */
+function stopAgents() {
+  agentsStopping ??= Promise.race([agents?.stop(), new Promise((resolve) => setTimeout(resolve, 1e4))])
+    .catch(() => void 0)
+    .then(() => {
+      agentsStopped = true;
+    });
+  return agentsStopping;
+}
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
@@ -28787,12 +28760,13 @@ Your mail and settings are safe in ${app.getPath("userData")}. Please open ${EDI
   logSlowGarbageCollection();
   logLine("info", `[main] ${EDITION.name} ${app.getVersion()} started (Electron ${process.versions.electron})`);
   app.on("second-instance", showMainWindow);
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
     quitting = true;
-    void agents?.stop().catch(() => void 0);
+    if (!agents || agentsStopped) return;
+    event.preventDefault();
+    void stopAgents().then(() => app.quit());
   });
 }
-/** Where the files that ship beside the app are: the repository in development, Resources when packaged. */
 /** A file shipped beside the app: in Resources when packaged, else in the project, two folders above the built main. */
 function shippedPath(...parts) {
   return app.isPackaged ? join(process.resourcesPath, ...parts) : join(__dirname, "..", "..", ...parts);
@@ -29073,6 +29047,7 @@ app.on("window-all-closed", () => {
   const waitAtMost = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const backup = maintenance.currentBackup();
   void Promise.all([
+    stopAgents(),
     Promise.race([sending, waitAtMost(15e3)]),
     backup ? Promise.race([backup, waitAtMost(6e4)]) : void 0
   ]).catch(() => void 0).then(() => databaseThread?.stop()).finally(() => {
@@ -29087,3 +29062,5 @@ app.on("window-all-closed", () => {
 
 /** For the tests, which open a database and its services without a window. */
 export { LocalCockpitDatabase, createServices };
+/** The calendar's own rules, for the agent tools. */
+export { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay, syncAccountsOrchestrator };
