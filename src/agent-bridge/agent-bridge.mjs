@@ -7,7 +7,8 @@
 // Environment:
 //   BLACKHOLE_MCP_TOKEN      an access token made in Settings → AI Agent Integrations (required)
 //   BLACKHOLE_ENDPOINT_FILE  the app's agent-endpoint.json (default: the app's data folder)
-//   BLACKHOLE_MCP_URL        the endpoint, instead of reading the file
+//   BLACKHOLE_MCP_URL        the endpoint, instead of reading the file; used as given, unchecked
+import { createHmac, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,20 +24,46 @@ function dataFolders() {
   return APP_FOLDERS.map((n) => join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), n));
 }
 
-/**
- * The endpoint now: read each time, since the app may have moved to another port. A file whose
- * app process has exited is left over from a crash, and whatever listens on its port now is not
- * the app, so it never gets the token.
- */
-export function endpointUrl(env = process.env) {
-  if (env.BLACKHOLE_MCP_URL) return env.BLACKHOLE_MCP_URL;
+/** Each endpoint file whose app process still runs, as `{ url, instance }`. */
+function liveEndpoints(env) {
   const files = env.BLACKHOLE_ENDPOINT_FILE ? [env.BLACKHOLE_ENDPOINT_FILE] : dataFolders().map((d) => join(d, "agent-endpoint.json"));
+  const found = [];
   for (const file of files) {
     try {
-      const { url, pid } = JSON.parse(readFileSync(file, "utf8"));
-      if (typeof url === "string" && isRunning(pid)) return url;
+      const { url, pid, instance } = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof url === "string" && isRunning(pid)) found.push({ url, instance });
     } catch {
       // Not there: the app isn't running, or is another edition.
+    }
+  }
+  return found;
+}
+
+/**
+ * The url the endpoint file names, if its app process still runs. A file whose process has exited
+ * is left over from a crash, and whatever listens on its port now is not the app.
+ */
+export function endpointUrl(env = process.env) {
+  return env.BLACKHOLE_MCP_URL || (liveEndpoints(env)[0]?.url ?? null);
+}
+
+/**
+ * The endpoint now, read each time, since the app may have moved to another port, and used only
+ * once the server there proves it is the app that wrote the file: it answers a fresh nonce with an
+ * HMAC keyed by the file's instance, which the app never sends. A pid the system gave to another
+ * process, with another server on the old port, fails that, so the token never goes there.
+ */
+export async function verifiedEndpointUrl(env = process.env, fetchImpl = fetch) {
+  if (env.BLACKHOLE_MCP_URL) return env.BLACKHOLE_MCP_URL;
+  for (const { url, instance } of liveEndpoints(env)) {
+    if (typeof instance !== "string" || !instance) continue;
+    const nonce = randomBytes(24).toString("base64url");
+    try {
+      const res = await fetchImpl(new URL(`/.well-known/blackhole-instance?nonce=${nonce}`, url), { signal: AbortSignal.timeout(2000) });
+      const { proof } = res.ok ? await res.json() : {};
+      if (proof === createHmac("sha256", instance).update(nonce).digest("base64url")) return url;
+    } catch {
+      // No answer: not the app.
     }
   }
   return null;
@@ -87,7 +114,7 @@ async function readEvents(body, onData) {
 }
 
 export class Bridge {
-  constructor({ token, url = () => endpointUrl(), fetchImpl = fetch, out = write } = {}) {
+  constructor({ token, fetchImpl = fetch, url = () => verifiedEndpointUrl(process.env, fetchImpl), out = write } = {}) {
     this.token = token;
     this.url = url;
     this.fetch = fetchImpl;
@@ -119,7 +146,7 @@ export class Bridge {
   }
 
   async post(message) {
-    const url = this.url();
+    const url = await this.url();
     if (!url) throw Object.assign(new Error(NOT_RUNNING), { notRunning: true });
     try {
       return await this.fetch(url, { method: "POST", headers: this.headers(), body: JSON.stringify(message) });
@@ -231,7 +258,7 @@ export class Bridge {
     this.listening = (async () => {
       let opened = false;
       try {
-        const url = this.url();
+        const url = await this.url();
         if (!url) return;
         const res = await this.fetch(url, { method: "GET", headers: { ...this.headers(), accept: "text/event-stream" } });
         opened = res.ok && Boolean(res.body);
@@ -269,8 +296,9 @@ export class Bridge {
     this.closed = true;
     clearTimeout(this.reviveTimer);
     this.reviveTimer = null;
-    const url = this.url();
-    if (!url || !this.session) return;
+    if (!this.session) return;
+    const url = await this.url();
+    if (!url) return;
     await this.fetch(url, { method: "DELETE", headers: this.headers() }).catch(() => void 0);
   }
 }
