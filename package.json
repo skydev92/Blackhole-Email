@@ -15,7 +15,8 @@
     "dist:x64": "npm run build && electron-builder --mac --x64",
     "dist:arm64": "npm run build && electron-builder --mac --arm64",
     "release": "npm run build && electron-builder --mac --universal --publish always",
-    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/register.mjs --test test/*.test.mjs",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/register.mjs --test \"test/*.test.mjs\"",
+    "test:dates": "node test/support/dates-matrix.mjs",
     "acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/register.mjs test/acceptance/run.mjs"
   },
   "dependencies": {

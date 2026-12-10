@@ -1,15 +1,21 @@
-import { test, before, after } from "node:test";
+import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { openApp, ALL_SCOPES } from "./support/app.mjs";
+import { openApp, ALL_SCOPES, waitFor } from "./support/app.mjs";
+import { freeWeek, zoned } from "./support/dates.mjs";
 
 let app, agent, real;
 before(async () => {
   app = await openApp();
   real = await app.addRealAccount();
+});
+// Sends are rate-limited per client and hour, so each test sends as its own client.
+beforeEach(async () => {
   agent = await app.connect({ scopes: ALL_SCOPES });
 });
-after(() => app.close());
+after(() => app?.close());
 
+/** The codes a call gets for an approval it can't use. */
+const REFUSED = new Set(["not_found", "invalid_input", "approval_denied"]);
 const sentCount = () => app.db.db.prepare("SELECT count(*) n FROM threads WHERE mailbox = 'sent' OR json_extract(payload, '$.messages[#-1].deliveryStatus') IS NOT NULL").get().n;
 const mail = (extra = {}) => ({ accountId: real, to: ["recruiter@vuesol.test"], subject: "Interested", body: "Hi, I’m interested.", ...extra });
 
@@ -130,4 +136,62 @@ test("a per-client policy can allow sending to the user's own addresses without 
   const sent = await trusted.call("mail_send_email", { accountId: real, to: [own], subject: "Note to self", body: "Remember" });
   assert.ok(sent.messageId);
   assert.equal((await trusted.fails("mail_send_email", { accountId: real, to: ["stranger@outside.test"], subject: "x", body: "y" })).code, "approval_required");
+});
+
+test("an approval is refused to another client and for another tool", async () => {
+  const other = await app.connect({ scopes: ALL_SCOPES, name: "Other agent" });
+  const args = mail({ subject: "Only for the asker" });
+  const asked = await agent.fails("mail_send_email", args);
+  app.integration.decideApproval(asked.details.approvalId, true);
+  const before = sentCount();
+  const borrowed = await other.fails("mail_send_email", { ...args, approvalId: asked.details.approvalId });
+  assert.ok(REFUSED.has(borrowed?.code), JSON.stringify(borrowed));
+  const scheduledSendAt = zoned(freeWeek(), "09:00");
+  const elsewhere = await agent.fails("mail_schedule_send", { ...args, scheduledSendAt, approvalId: asked.details.approvalId });
+  assert.ok(REFUSED.has(elsewhere?.code), JSON.stringify(elsewhere));
+  assert.equal(sentCount(), before, "nothing was sent or scheduled");
+  assert.ok((await agent.call("mail_send_email", { ...args, approvalId: asked.details.approvalId })).messageId, "the approval still works for what it was given for");
+});
+
+test("after the undo window a held send can't be taken back, waits in the queue while the provider fails, then reaches it", async () => {
+  const gmail = await app.addRealAccount("acc-gmail-delivery", "me@gmail-delivery.test", { kind: "oauth", provider: "gmail" });
+  agent = await app.connect({ scopes: ALL_SCOPES });
+  const received = [];
+  let providerUp = false;
+  const guardedFetch = globalThis.fetch;
+  // Gmail's API as the outbox reaches it: failing at first, then up. Every other host stays blocked.
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.hostname !== "gmail.googleapis.com") return guardedFetch(input, init);
+    received.push({ path: url.pathname, body: init?.body });
+    return providerUp ? Response.json({ id: "gm-1", threadId: "gt-1", labelIds: ["SENT"] }) : new Response("Backend Error", { status: 500 });
+  };
+  try {
+    const sent = await approvedSend(mail({ accountId: gmail, subject: "Goes out later" }));
+    const outgoing = async () => (await agent.call("mail_list_outbox")).outgoing.find((o) => o.messageId === sent.messageId);
+    const status = async () => (await outgoing())?.deliveryStatus ?? "sent";
+    /** The window's next action on the thread, which hands the outbox its due items. */
+    const nudgeOutbox = () => app.services.mail.updateThread(sent.threadId, { isUnread: false });
+    assert.equal(await status(), "sending", "held for undo");
+    await nudgeOutbox();
+    assert.equal(received.length, 0, "nothing reaches the provider during the undo window");
+
+    assert.ok(app.db.releaseHeldSends() >= 1, "the undo window ends");
+    assert.equal((await agent.call("mail_undo_send", { threadId: sent.threadId, messageId: sent.messageId })).undone, false);
+    await nudgeOutbox();
+    await waitFor(async () => (await status()) === "queued", { what: "the send to wait in the queue" });
+    assert.equal(received.length, 1, "the provider was tried once");
+    assert.match((await outgoing()).failureReason ?? "", /\S/, "the queue says why it waits");
+
+    providerUp = true;
+    app.db.db.prepare("UPDATE outbox_queue SET next_attempt_at = ? WHERE kind = 'send_mail' AND target_id = ?").run(new Date().toISOString(), sent.threadId);
+    await nudgeOutbox();
+    await waitFor(async () => (await status()) === "sent", { what: "the provider to take the send" });
+    assert.equal(received.at(-1).path, "/gmail/v1/users/me/messages/send");
+    const raw = Buffer.from(JSON.parse(received.at(-1).body).raw, "base64url").toString();
+    assert.match(raw, /^To: recruiter@vuesol\.test/m);
+    assert.match(raw, /^Subject: Goes out later/m);
+  } finally {
+    globalThis.fetch = guardedFetch;
+  }
 });

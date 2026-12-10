@@ -1,6 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { openApp, ALL_SCOPES } from "./support/app.mjs";
+import { addDays, freeWeek } from "./support/dates.mjs";
 import { runAs } from "../src/main/agent/changes.js";
 
 let app, one, two, accountId;
@@ -10,13 +11,15 @@ before(async () => {
   one = await app.connect({ scopes: ALL_SCOPES, name: "Agent One" });
   two = await app.connect({ scopes: ALL_SCOPES, name: "Agent Two" });
 });
-after(() => app.close());
+after(() => app?.close());
+
+const day = freeWeek();
 
 test("two writes from the same version: one wins, the other gets version_conflict", async () => {
-  const event = (await one.call("calendar_create_event", { accountId, title: "Contested", start: "2027-02-01T10:00:00" })).event;
+  const event = (await one.call("calendar_create_event", { accountId, title: "Contested", start: `${day}T10:00:00` })).event;
   const results = await Promise.all([
-    one.raw("calendar_reschedule_event", { eventId: event.id, expectedVersion: event.version, start: "2027-02-01T11:00:00" }),
-    two.raw("calendar_reschedule_event", { eventId: event.id, expectedVersion: event.version, start: "2027-02-01T15:00:00" })
+    one.raw("calendar_reschedule_event", { eventId: event.id, expectedVersion: event.version, start: `${day}T11:00:00` }),
+    two.raw("calendar_reschedule_event", { eventId: event.id, expectedVersion: event.version, start: `${day}T15:00:00` })
   ]);
   assert.deepEqual(results.map((r) => Boolean(r.isError)).sort(), [false, true]);
   const lost = results.find((r) => r.isError);
@@ -38,7 +41,7 @@ test("a thread changed by sync between read and write is a conflict, not an over
 });
 
 test("an event changed in the window between read and write is a conflict", async () => {
-  const event = (await one.call("calendar_create_event", { accountId, title: "Edited in the window", start: "2027-02-02T10:00:00" })).event;
+  const event = (await one.call("calendar_create_event", { accountId, title: "Edited in the window", start: `${addDays(day, 1)}T10:00:00` })).event;
   await runAs("user", () => app.services.calendar.updateEvent({ id: event.id, patch: { title: "Renamed by the user" } }));
   const err = await one.fails("calendar_update_event", { eventId: event.id, expectedVersion: event.version, title: "Agent title" });
   assert.equal(err.code, "version_conflict");

@@ -8,7 +8,7 @@ import { claudeDesktopConfigPath } from "../src/main/agent/index.js";
 
 let app;
 before(async () => (app = await openApp()));
-after(() => app.close());
+after(() => app?.close());
 
 // The app under test is the lite edition, which leaves out the full-edition job-tracker-sync.
 const skillNames = readdirSync(new URL("../agent-skills", import.meta.url), { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "job-tracker-sync").map((d) => d.name).sort();
