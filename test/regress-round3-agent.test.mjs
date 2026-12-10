@@ -28,7 +28,8 @@ function startBridge(env) {
   const exited = new Promise((resolve) => child.once("exit", resolve));
   return {
     send: (message) => child.stdin.write(`${JSON.stringify(message)}\n`),
-    reply: (id) => waitFor(() => replies.find((r) => r.id === id), { timeoutMs: 8000, what: `the bridge's answer to ${id}` }),
+    // Past the bridge's 10-second wait for a server that never answers the challenge.
+    reply: (id) => waitFor(() => replies.find((r) => r.id === id), { timeoutMs: 15000, what: `the bridge's answer to ${id}` }),
     async stop() {
       child.stdin.end();
       const timer = setTimeout(() => child.kill(), 5000);

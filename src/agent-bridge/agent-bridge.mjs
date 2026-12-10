@@ -16,6 +16,8 @@ import { createInterface } from "node:readline";
 
 const NOT_RUNNING =
   "Blackhole Email isn’t running, or Allow AI agents is off. Open the app and turn it on in Settings → AI Agent Integrations, then try again.";
+/** How long the app may take to answer the challenge: its main process can be busy with a sync. */
+const CHALLENGE_MS = 10_000;
 const APP_FOLDERS = ["Blackhole Email", "central-control"];
 
 function dataFolders() {
@@ -59,7 +61,7 @@ export async function verifiedEndpointUrl(env = process.env, fetchImpl = fetch) 
     if (typeof instance !== "string" || !instance) continue;
     const nonce = randomBytes(24).toString("base64url");
     try {
-      const res = await fetchImpl(new URL(`/.well-known/blackhole-instance?nonce=${nonce}`, url), { signal: AbortSignal.timeout(2000) });
+      const res = await fetchImpl(new URL(`/.well-known/blackhole-instance?nonce=${nonce}`, url), { signal: AbortSignal.timeout(CHALLENGE_MS) });
       const { proof } = res.ok ? await res.json() : {};
       if (proof === createHmac("sha256", instance).update(nonce).digest("base64url")) return url;
     } catch {
