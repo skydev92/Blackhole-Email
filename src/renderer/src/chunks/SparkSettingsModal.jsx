@@ -136,6 +136,7 @@ import {
 } from "../main.jsx";
 import { AiProviderSettings } from "./AiProviderSettings.jsx";
 import { AiUsagePanel } from "./AiUsagePanel.jsx";
+import { SignInAppsPanel } from "./SignInAppsPanel.jsx";
 import {
   DEFAULT_CALENDAR_COLOR,
   HUE_WHEEL_GRADIENT,
@@ -3393,6 +3394,11 @@ const mailRetentionLabels = {
       icon: Mail,
     },
     {
+      id: "signin-apps",
+      label: "Sign-in apps",
+      icon: KeyRound,
+    },
+    {
       id: "signatures",
       label: "Signatures",
       icon: FilePenLine,
@@ -4173,6 +4179,7 @@ Thanks for reaching out about {{Role}}…`}
                 )}
                 {settingsTab === "ai" && <div className="flex flex-col gap-4">{<AiProviderSettings />}</div>}
                 {settingsTab === "usage" && <AiUsagePanel />}
+                {settingsTab === "signin-apps" && <SignInAppsPanel />}
                 {settingsTab === "appearance" && (
                   <div className="flex flex-col gap-3">
                     <p className="text-xs text-muted-foreground">

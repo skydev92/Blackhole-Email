@@ -148,6 +148,7 @@ const shared = {
   connectOAuthAccount: (input) => ipcRenderer.invoke("cockpit:connect-oauth", input),
   cancelSignIn: () => ipcRenderer.invoke("cockpit:cancel-sign-in"),
   saveGoogleSignInKey: (key) => ipcRenderer.invoke("cockpit:save-google-sign-in-key", key),
+  saveMicrosoftSignInApp: (app) => ipcRenderer.invoke("cockpit:save-microsoft-sign-in-app", app),
   onSignInAuthorized: (listener) => {
     const handler = () => listener();
     ipcRenderer.on("cockpit:sign-in-authorized", handler);

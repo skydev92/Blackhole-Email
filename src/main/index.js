@@ -8336,6 +8336,8 @@ const SINGLE_SLOT_PROVIDERS = ["openai", "anthropic", "gemini"];
 const GOOGLE_MAPS_KEY_META = "google_maps_api_key_cipher";
 const GOOGLE_SIGN_IN_KEY_META = "google_sign_in_key_cipher";
 const GOOGLE_SIGN_IN_CLIENT_META = "google_sign_in_client_id";
+const MICROSOFT_SIGN_IN_APP_META = "microsoft_sign_in_app_cipher";
+const MICROSOFT_SIGN_IN_CLIENT_META = "microsoft_sign_in_client_id";
 const CHATGPT_SIGN_IN_META = "chatgpt_sign_in_cipher";
 const CHATGPT_ACCOUNT_META = "chatgpt_account";
 const OLD_PROXY_PASSWORD_META = "proxy_password_cipher";
@@ -8348,7 +8350,8 @@ const NOT_FROM_WINDOW = /* @__PURE__ */ new Set([
   "hasGoogleMapsApiKey",
   "googleMapsKeySource",
   // Saved with its secret through cockpit:save-google-sign-in-key, never one without the other.
-  "googleSignInClientId"
+  "googleSignInClientId",
+  "microsoftSignInClientId"
 ]);
 const KEYS_FROM_WINDOW = /* @__PURE__ */ new Set(["aiApiKey", "aiApiKeyFor", "googleMapsApiKey"]);
 const MAX_AI_SORT_ATTEMPTS = 3;
@@ -13777,6 +13780,7 @@ ${a.id}`);
       hasGoogleMapsApiKey: googleMapsKeySource !== "none",
       googleMapsKeySource,
       googleSignInClientId: this.googleSignInClientId(),
+      microsoftSignInClientId: this.microsoftSignInClientId(),
       // One saved with a color or a platform there isn't starts over for that one.
       jobCardColors: jobCardColorsFrom(parsed.jobCardColors),
       // A card of your own saved without a name or a site that can be read is left out.
@@ -14000,6 +14004,40 @@ ${a.id}`);
       const save = this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
       save.run(GOOGLE_SIGN_IN_KEY_META, cipher);
       save.run(GOOGLE_SIGN_IN_CLIENT_META, key2.clientId);
+    });
+  }
+  /** The Application ID of the Microsoft app saved here, for showing which one; '' with none. */
+  microsoftSignInClientId() {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(MICROSOFT_SIGN_IN_CLIENT_META);
+    const hasApp = Boolean(this.db.prepare("SELECT 1 FROM meta WHERE key = ?").get(MICROSOFT_SIGN_IN_APP_META));
+    return hasApp ? row?.value ?? "" : "";
+  }
+  /** Your own Microsoft app { clientId, tenant }, which new Outlook sign-ins use; null with none. */
+  async getMicrosoftSignInApp() {
+    const row = this.db.prepare("SELECT value FROM meta WHERE key = ?").get(MICROSOFT_SIGN_IN_APP_META);
+    if (!row?.value) return null;
+    try {
+      const { value, reEncrypted } = await decryptSecret(row.value);
+      if (reEncrypted) {
+        this.db.prepare("UPDATE meta SET value = ? WHERE key = ? AND value = ?").run(reEncrypted, MICROSOFT_SIGN_IN_APP_META, row.value);
+      }
+      return microsoftSignInAppFrom(JSON.parse(value));
+    } catch (err) {
+      if (err instanceof ProtectedStorageUnavailableError) throw err;
+      return null;
+    }
+  }
+  /** Saves your own Microsoft app, encrypted, in place of the one before; null removes it. */
+  async saveMicrosoftSignInApp(app) {
+    if (!app) {
+      this.db.prepare("DELETE FROM meta WHERE key IN (?, ?)").run(MICROSOFT_SIGN_IN_APP_META, MICROSOFT_SIGN_IN_CLIENT_META);
+      return;
+    }
+    const cipher = await encryptSecret(JSON.stringify(app));
+    this.inTransaction(() => {
+      const save = this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
+      save.run(MICROSOFT_SIGN_IN_APP_META, cipher);
+      save.run(MICROSOFT_SIGN_IN_CLIENT_META, app.clientId);
     });
   }
   updateSettings(input) {
@@ -20828,7 +20866,7 @@ async function ensureMicrosoftAccessToken(db, accountId, secret2) {
       scope: refreshScope
     });
     const res = await fetchWithTimeout(
-      "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+      `${microsoftAuthority(current.tenant)}/token`,
       {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -21958,9 +21996,27 @@ async function googleOAuthClient(db) {
   if (!key2) throw new Error(GOOGLE_KEY_NEEDED);
   return key2;
 }
-function microsoftOAuthClient(settings) {
-  const clientId = "8582178b-2cc0-4cc3-9f94-e1d7ee172d13"?.trim() || settings.microsoftClientId.trim();
-  return clientId ? { clientId } : null;
+const MICROSOFT_BUILT_IN_APP = { clientId: "8582178b-2cc0-4cc3-9f94-e1d7ee172d13", tenant: "common" };
+const MICROSOFT_APP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MICROSOFT_TENANT = /^(common|organizations|consumers|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9-]+(\.[a-z0-9-]+)+)$/i;
+function microsoftSignInAppFrom(value) {
+  const raw = value && typeof value === "object" ? value : {};
+  const clientId = typeof raw.clientId === "string" ? raw.clientId.trim() : "";
+  const tenant = (typeof raw.tenant === "string" ? raw.tenant.trim() : "") || "common";
+  if (!MICROSOFT_APP_ID.test(clientId)) {
+    throw new Error("That isn’t a Microsoft Application (client) ID: copy the whole ID, like 1a2b3c4d-1234-….");
+  }
+  if (!MICROSOFT_TENANT.test(tenant)) {
+    throw new Error("That isn’t a Directory (tenant) ID: use its ID or domain, or leave it empty for any account.");
+  }
+  return { clientId: clientId.toLowerCase(), tenant: tenant.toLowerCase() };
+}
+/** Your own Microsoft app when one is saved, else the one this copy was built with. */
+async function microsoftOAuthClient(db) {
+  return await db.getMicrosoftSignInApp() ?? MICROSOFT_BUILT_IN_APP;
+}
+function microsoftAuthority(tenant) {
+  return `https://login.microsoftonline.com/${encodeURIComponent(tenant ?? "common")}/oauth2/v2.0`;
 }
 const LARGEST_EMAIL_FILES_BYTES = 25e6;
 function attachmentBytes(att) {
@@ -22433,7 +22489,6 @@ async function updateImapPassword(db, accountId, password) {
   db.updateAccount(accountId, { needsSignIn: false, syncStatus: "syncing", syncError: void 0 });
 }
 async function connectOAuthAccountAndSync(db, input, hooks = {}) {
-  const settings = db.getSettings();
   if (input.provider === "gmail") {
     const { clientId, clientSecret } = await googleOAuthClient(db);
     const { code: code2, codeVerifier: codeVerifier2, redirectUri: redirectUri22 } = await runLoopbackOAuthPkce({
@@ -22526,13 +22581,7 @@ ${prof.name || email2.split("@")[0]}`,
     await db.connectAccount(account2, secret22);
     return runFirstSync(db, account2, () => syncGoogleAccount(db, account2, secret22));
   }
-  const microsoftClient = microsoftOAuthClient(settings);
-  if (!microsoftClient) {
-    throw new Error(
-      "Microsoft sign-in isn’t available yet: this copy of Blackhole Email has no Microsoft app ID. Add it to .env.local (see .env.example), then restart the app."
-    );
-  }
-  const msClientId = microsoftClient.clientId;
+  const { clientId: msClientId, tenant: msTenant } = await microsoftOAuthClient(db);
   const { code, codeVerifier, redirectUri: redirectUri2 } = await runLoopbackOAuthPkce({
     redirectHost: "localhost",
     callbackPath: "/",
@@ -22550,11 +22599,11 @@ ${prof.name || email2.split("@")[0]}`,
       });
       if (input.loginHint) params.set("login_hint", input.loginHint);
       else params.set("prompt", "select_account");
-      return `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?${params.toString()}`;
+      return `${microsoftAuthority(msTenant)}/authorize?${params.toString()}`;
     }
   });
   const tokenRes = await withConnectionRetry(
-    () => fetchWithTimeout("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
+    () => fetchWithTimeout(`${microsoftAuthority(msTenant)}/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
@@ -22603,7 +22652,8 @@ ${me.displayName || email.split("@")[0]}`,
     refreshToken: tokens2.refresh_token,
     expiresAt: Date.now() + tokens2.expires_in * 1e3,
     scope: microsoftRefreshScope(tokens2.scope?.trim() || MICROSOFT_OAUTH_SCOPE),
-    clientId: msClientId
+    clientId: msClientId,
+    tenant: msTenant
   };
   await db.connectAccount(account, secret2);
   return runFirstSync(db, account, () => syncMicrosoftAccount(db, account, secret2));
@@ -23475,6 +23525,10 @@ function registerAccountHandlers(db, host) {
     }
   });
   handleIpc("cockpit:cancel-sign-in", () => cancelOAuthSignIn());
+  handleIpc("cockpit:save-microsoft-sign-in-app", async (_e, app) => {
+    await db.saveMicrosoftSignInApp(app === null ? null : microsoftSignInAppFrom(app));
+    return db.getWindowSettings();
+  });
   handleIpc("cockpit:save-google-sign-in-key", async (_e, key2) => {
     await db.saveGoogleSignInKey(key2 === null ? null : googleSignInKeyFrom(key2));
     return db.getWindowSettings();
