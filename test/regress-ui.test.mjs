@@ -116,6 +116,7 @@ test("a dismissed request dialog stays shut when another request leaves, and ope
   assert.equal(ui.requestsDialogOpen(requests(["b"]), dismissed), false, "a expired: still shut");
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), dismissed), true, "a new request opens it");
   dismissed = ui.dismissRequests(dismissed, requests(["b", "c"]));
+  assert.deepEqual(dismissed, ["b", "c"], "ids that no longer wait are dropped");
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), dismissed), false);
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), []), true, "reopening clears what was dismissed");
 });
