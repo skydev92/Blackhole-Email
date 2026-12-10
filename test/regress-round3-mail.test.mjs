@@ -144,3 +144,16 @@ test("a private reply taken back with mail_undo_send can be sent again after app
   assert.equal(again?.code, "approval_required", `the user's choice of the sender is kept, so it asks again rather than refusing: ${JSON.stringify(again)}`);
   assert.match(app.integration.requests().approvals.find((a) => a.id === again.details.approvalId).summary, /privately to person@y\.test/);
 });
+
+test("a private-reply draft can't be aimed at a mail server's bounce report", async () => {
+  const real = await app.addRealAccount("acc-bounce", "me@bounce.test");
+  const agent = await autoSender("Bounce replier");
+  const made = app.addThread({ accountId: real, subject: "Bounced", from: "person@y.test" });
+  const thread = app.db.getThreadById(made.id);
+  thread.messages.push({ ...thread.messages[0], id: `${made.id}-bounce`, senderEmail: "MAILER-DAEMON@mx.y.test", senderName: "Mail Delivery", sentAt: new Date(Date.now() + 1000).toISOString() });
+  app.db.insertThreadWithFts(thread);
+
+  const refused = await agent.fails("mail_create_draft", { mode: "reply", threadId: made.id, messageId: `${made.id}-bounce`, body: "Hi", replyToSender: true });
+  assert.equal(refused?.code, "invalid_input", JSON.stringify(refused));
+  assert.ok(!app.db.getThreadById(made.id).draft, "no draft to the bounce report");
+});
