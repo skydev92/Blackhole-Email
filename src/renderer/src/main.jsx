@@ -6572,6 +6572,30 @@ async function updateAppSettings(e) {
 const createAccountsSlice = (e, t) => ({
   weatherRefreshing: false,
   aiSortAskAccountId: null,
+  syncProgress: {},
+  applySyncProgress: (o) =>
+    e((r) => ({
+      syncProgress: {
+        ...r.syncProgress,
+        [o.accountId]: o,
+      },
+    })),
+  loadSyncProgress: async () => {
+    const o = await centralControlApi.getSyncProgress();
+    e((r) => ({
+      syncProgress: {
+        ...Object.fromEntries(o.map((s) => [s.accountId, s])),
+        ...r.syncProgress,
+      },
+    }));
+  },
+  syncCalendars: async (o = null) => {
+    try {
+      await centralControlApi.syncCalendar(o);
+    } catch (r) {
+      t().showUndoBanner(getIpcErrorMessage(r, "Couldn’t sync the calendar"));
+    }
+  },
   connectImap: async (o) => {
     const r = t().accounts,
       s = await centralControlApi.connectImapAccount(o);
@@ -20757,12 +20781,77 @@ const aiSortRangeDayOptions = [0, 7, 30, 60, 90],
       color: "var(--ai)",
     },
   ];
+const SYNC_NOT_READ_MESSAGE = "Some calendars couldn’t be read.";
+function describeSyncPhase(e, t, o) {
+  switch (e.state) {
+    case "waiting":
+      return o ? "Not started" : "Waiting";
+    case "running":
+      return e.count > 0 ? `${formatCount(e.count, t)} so far` : "Syncing";
+    case "done":
+      return formatCount(e.count, t);
+    case "error":
+      return "Didn’t finish";
+    default:
+      return "";
+  }
+}
+function SyncPhaseIcon({ state }) {
+  return state === "running" ? (
+    <Spinner size={12} />
+  ) : state === "done" ? (
+    <Check aria-hidden="true" className="size-3 stroke-[3] text-success" />
+  ) : state === "error" ? (
+    <AlertTriangle aria-hidden="true" className="size-3 text-destructive" />
+  ) : (
+    <span aria-hidden="true" className="size-1.5 rounded-full bg-muted-foreground/40" />
+  );
+}
+function SyncProgressBlock({ progress }) {
+  if (!progress) return null;
+  const failed = progress.state === "error",
+    phases = [
+      ["Mail", progress.mail, "conversation"],
+      ["Calendar", progress.calendar, "event"],
+    ].filter(([, l]) => l.state !== "none"),
+    problem = progress.error ?? (progress.calendar.state === "error" ? SYNC_NOT_READ_MESSAGE : null);
+  return (
+    <div aria-live="polite" className="mt-3 rounded-2xl bg-secondary/50 px-3.5 py-2.5">
+      <ul className="flex flex-col gap-1.5">
+        {phases.map(([label, phase, unit]) => (
+          <li key={label} className="flex items-center justify-between gap-3 text-xs">
+            <span className="flex items-center gap-2 font-semibold text-foreground">
+              <span className="flex size-3 items-center justify-center">
+                <SyncPhaseIcon state={phase.state} />
+              </span>
+              {label}
+            </span>
+            <span
+              className={cn2(
+                "tabular-nums",
+                phase.state === "error" ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {describeSyncPhase(phase, unit, failed)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {problem && (
+        <p role="alert" className="mt-2 text-xs text-pretty text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
 function AiSortRangeDialog() {
   const aiSortAskAccountId = useAppStore((l) => l.aiSortAskAccountId),
     answerAiSortRange = useAppStore((l) => l.answerAiSortRange),
     [o, r] = React.useState(aiSortAskAccountId);
   aiSortAskAccountId && aiSortAskAccountId !== o && r(aiSortAskAccountId);
-  const s = useAppStore((l) => l.accounts.find((c) => c.id === o)?.email ?? "");
+  const s = useAppStore((l) => l.accounts.find((c) => c.id === o)?.email ?? ""),
+    progress = useAppStore((l) => l.syncProgress[o]);
   return (
     <DialogRoot
       open={aiSortAskAccountId !== null}
@@ -20775,6 +20864,7 @@ function AiSortRangeDialog() {
           <AiSortRangeForm
             key={o}
             email={s}
+            progress={progress}
             onAnswer={(l) => {
               answerAiSortRange(l);
             }}
@@ -20790,7 +20880,7 @@ function AiSortRangeDialog() {
     </DialogRoot>
   );
 }
-function AiSortRangeForm({ email, onAnswer }) {
+function AiSortRangeForm({ email, progress, onAnswer }) {
   const [o, r] = React.useState(0),
     s = React.useId(),
     l = aiSortRangeDayOptions.indexOf(o);
@@ -20882,6 +20972,7 @@ function AiSortRangeForm({ email, onAnswer }) {
             {o ? `New mail, plus the last ${o} days.` : "Only new mail, from now on."}
           </p>
         </fieldset>
+        <SyncProgressBlock progress={progress} />
         <button
           type="submit"
           className="home-cta mt-4 h-10 w-full rounded-full text-[13px] font-bold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover"
@@ -21863,6 +21954,8 @@ function AppRoot() {
     refreshProfileWeather = useAppStore((B) => B.refreshProfileWeather),
     applyThreadsChanged = useAppStore((B) => B.applyThreadsChanged),
     applyAiProgress = useAppStore((B) => B.applyAiProgress),
+    applySyncProgress = useAppStore((B) => B.applySyncProgress),
+    loadSyncProgress = useAppStore((B) => B.loadSyncProgress),
     surface = useAppStore((B) => B.surface),
     setSurface = useAppStore((B) => B.setSurface),
     [b, w] = React.useState(() => new Set([surface]));
@@ -21918,7 +22011,11 @@ function AppRoot() {
     }, [refreshProfileWeather]),
     React.useEffect(() => (hydrated ? preloadChunksWhenIdle() : undefined), [hydrated]),
     React.useEffect(() => centralControlApi.onThreadsChanged?.(applyThreadsChanged), [applyThreadsChanged]),
-    React.useEffect(() => centralControlApi.onAiProgress?.(applyAiProgress), [applyAiProgress]));
+    React.useEffect(() => centralControlApi.onAiProgress?.(applyAiProgress), [applyAiProgress]),
+    React.useEffect(() => centralControlApi.onSyncProgress?.(applySyncProgress), [applySyncProgress]),
+    React.useEffect(() => {
+      loadSyncProgress().catch(() => {});
+    }, [loadSyncProgress]));
   const setJobDetailsRun = useAppStore((B) => B.setJobDetailsRun),
     jobDetailsMoved = useAppStore((B) => B.jobDetailsMoved);
   React.useEffect(() => {}, [setJobDetailsRun, jobDetailsMoved]);
@@ -22217,6 +22314,9 @@ ReactDOMClient.createRoot(document.getElementById("root")).render(
 export {
   agentRequestsDialog,
   formatFileSize,
+  formatRelativeTime,
+  describeSyncPhase,
+  SyncPhaseIcon,
   useCurrentMinute,
   useAnimatedHeight,
   animateSlideIn,
