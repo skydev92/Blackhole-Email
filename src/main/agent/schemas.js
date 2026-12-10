@@ -119,7 +119,7 @@ export const shapes = {
     content: untrustedText({ subject: opt(z.string()) })
   }),
   message: z.looseObject({ id: z.string(), threadId: z.string(), sentAt: opt(z.string()), content: untrustedText({}) }),
-  attachment: z.looseObject({ id: z.string(), messageId: z.string(), name: z.string(), mimeType: opt(z.string()), sizeBytes: opt(z.number()) }),
+  attachment: z.looseObject({ id: z.string(), messageId: z.string(), mimeType: opt(z.string()), sizeBytes: opt(z.number()), content: untrustedText({ name: opt(z.string()) }) }),
   draft: z.looseObject({ threadId: z.string(), draftId: z.string(), accountId: z.string(), version: z.number() }),
   outgoing: z.looseObject({ threadId: z.string(), messageId: opt(z.string()), deliveryStatus: z.enum(["sending", "scheduled", "queued", "failed", "sent"]) }),
   event: z.looseObject({ id: z.string(), accountId: z.string(), version: z.number(), isAllDay: z.boolean(), timeZone: z.string(), content: untrustedText({}) }),

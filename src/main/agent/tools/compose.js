@@ -6,6 +6,7 @@ import { tool, UNTRUSTED_HINT } from "./define.js";
 import { AgentError, agentErrorFrom, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
 import { draftOf, outgoingOf } from "../present.js";
 import { parseAddresses, sendAllowedByPolicy } from "../approvals.js";
+import { addressesIn, checkReply, isDeliveryReport, messageToAnswer, replyAddresses, writtenByMailbox } from "../../../shared/mail.js";
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MIME = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", txt: "text/plain", csv: "text/csv", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", zip: "application/zip", ics: "text/calendar", md: "text/markdown", html: "text/html", json: "application/json" };
@@ -84,6 +85,50 @@ export function readTemplate(call, id) {
 
 const joined = (list) => (list.length ? list.join(", ") : void 0);
 
+/** The account a reply in this conversation goes from, and every address of the user's. */
+function mailboxOf(call, thread) {
+  return { address: call.store.getAccountById(thread.accountId)?.email ?? "", own: call.store.getAllAccounts().map((a) => a.email) };
+}
+
+/**
+ * Who a reply and a reply-all to a message go to, as the window's Reply button works them out:
+ * the message named, or the latest someone else wrote past bounce reports; its Reply-To, read from
+ * the provider when not known yet; everyone a message of the user's own went to; and the user's
+ * own addresses left out of Cc. A bounce report gets no recipients: say who the reply is for.
+ */
+export async function replyRecipients(call, thread, messageId) {
+  const message = messageId ? thread.messages.find((m) => m.id === messageId) : messageToAnswer(thread.messages);
+  if (!message) throw notFound("That message");
+  const mailbox = mailboxOf(call, thread);
+  let replyTo = message.replyTo;
+  if (!replyTo && !writtenByMailbox(message, mailbox.address)) replyTo = (await call.ctx.services.mail.replyTo(thread.id, message.id).catch(() => null)) ?? void 0;
+  if (isDeliveryReport(message)) return { message, reply: { to: [] }, replyAll: { to: [], cc: [] } };
+  const reply = replyAddresses({ ...message, replyTo }, mailbox, false);
+  const all = replyAddresses({ ...message, replyTo }, mailbox, true);
+  return { message, reply: { to: addressesIn(reply.to) }, replyAll: { to: addressesIn(all.to), cc: addressesIn(all.cc) } };
+}
+
+/**
+ * Checks a reply's To against where the email it answers asks replies to go, as the window does
+ * before sending: refused when that email asks for another address or is a bounce report. Returns
+ * whether the To was confirmed; one that couldn't be checked is checked again when a scheduled
+ * reply comes due.
+ */
+async function replyGoesWhereAsked(call, thread, mail, toTyped) {
+  const mailbox = mailboxOf(call, thread);
+  const reply = { to: mail.to.join(", "), replyToMessageId: mail.replyToMessageId, toTyped };
+  let check = checkReply(reply, thread.messages, mailbox);
+  if (check.found === "unknown") {
+    for (const message of check.messages) await call.ctx.services.mail.replyTo(thread.id, message.id).catch(() => null);
+    check = checkReply(reply, call.store.getThreadById(thread.id)?.messages ?? [], mailbox);
+  }
+  if (check.found === "elsewhere") {
+    throw new AgentError("invalid_input", `That email asks for replies to go to ${check.to}, not ${mail.to[0]}. Address the reply to ${check.to}.`, { replyTo: addressesIn(check.to) });
+  }
+  if (check.found === "mail-server") throw new AgentError("invalid_input", "That reply goes to a mail server’s report that an email bounced, which nobody reads. Address it to the person it’s for.");
+  return check.found === "fine";
+}
+
 /** The mail an approval shows and a send carries, worked out once from the arguments. */
 async function outgoingFrom(args, call) {
   if (args.draftThreadId) {
@@ -95,11 +140,11 @@ async function outgoingFrom(args, call) {
     }
     const accountId = draft.accountId ?? thread.accountId;
     call.requireAccount(accountId, "The draft’s sender");
-    return {
+    const mail = {
       accountId,
-      to: parseAddresses(draft.to),
-      cc: parseAddresses(draft.cc ?? ""),
-      bcc: parseAddresses(draft.bcc ?? ""),
+      to: parseAddresses(addressesIn(draft.to)),
+      cc: parseAddresses(addressesIn(draft.cc)),
+      bcc: parseAddresses(addressesIn(draft.bcc)),
       subject: draft.subject ?? "",
       body: draft.body ?? "",
       attachments: call.store.withKeptFiles?.([{ ...thread, messages: [{ id: "__draft", attachments: draft.attachments ?? [] }] }])?.[0]?.messages[0].attachments ?? draft.attachments ?? [],
@@ -109,17 +154,14 @@ async function outgoingFrom(args, call) {
       availabilityOfferId: draft.availabilityOfferId,
       fromDraft: draft.revision ?? 0
     };
+    return { ...mail, toConfirmed: await replyGoesWhereAsked(call, thread, mail, draft.toTyped) };
   }
   if (!args.accountId) throw new AgentError("invalid_input", "Give accountId (the sender) or draftThreadId.");
   call.requireAccount(args.accountId, "The sender");
   const template = args.templateId ? fillTemplate(call, args.templateId, args.templateValues) : null;
-  let replyToThreadId;
-  if (args.replyToThreadId) {
-    const thread = call.thread(args.replyToThreadId);
-    replyToThreadId = thread.id;
-    if (args.replyToMessageId && !thread.messages.some((m) => m.id === args.replyToMessageId)) throw notFound("That message");
-  }
-  return {
+  const thread = args.replyToThreadId ? call.thread(args.replyToThreadId) : null;
+  if (args.replyToMessageId && !thread?.messages.some((m) => m.id === args.replyToMessageId)) throw notFound("That message");
+  const mail = {
     accountId: args.accountId,
     to: parseAddresses(args.to),
     cc: parseAddresses(args.cc),
@@ -128,12 +170,13 @@ async function outgoingFrom(args, call) {
     body: args.body || template?.body || "",
     attachments: await filesFor(args.attachments ?? [], call),
     includeSignature: args.includeSignature,
-    replyToThreadId,
+    replyToThreadId: thread?.id,
     replyToMessageId: args.replyToMessageId,
     // Not sent from a draft: a draft the user is writing on the conversation stays as it is.
     fromDraft: null,
     template
   };
+  return { ...mail, toConfirmed: thread ? await replyGoesWhereAsked(call, thread, mail, false) : true };
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -208,7 +251,7 @@ async function send(mail, call, scheduledSendAt) {
     replyToMessageId: mail.replyToMessageId,
     availabilityOfferId: mail.availabilityOfferId,
     ...mail.fromDraft !== void 0 ? { fromDraft: mail.fromDraft } : {},
-    toConfirmed: true,
+    toConfirmed: mail.toConfirmed,
     scheduledSendAt: scheduledSendAt ?? null
   }).catch((err) => {
     throw refusal(err);
@@ -261,7 +304,7 @@ export function composeTools() {
         if (args.mode !== "new") {
           if (!args.threadId) throw new AgentError("invalid_input", "Give threadId for a reply or forward.");
           const thread = call.thread(args.threadId);
-          const message = args.messageId ? thread.messages.find((m) => m.id === args.messageId) : thread.messages.at(-1);
+          const message = args.messageId ? thread.messages.find((m) => m.id === args.messageId) : args.mode === "forward" ? thread.messages.at(-1) : messageToAnswer(thread.messages);
           if (!message) throw notFound("That message");
           base.accountId ??= thread.accountId;
           const subject = String(thread.subject ?? "");
@@ -275,12 +318,9 @@ export function composeTools() {
             if (thread.draft) throw new AgentError("invalid_input", "That conversation already has a draft. Change it with mail_update_draft.", { draft: draftOf(thread, call.zone) });
             threadId = thread.id;
             replyToMessageId = message.id;
-            const context = await call.ctx.services.mail.replyTo(thread.id, message.id);
-            const me = call.accountEmail(base.accountId)?.toLowerCase();
-            const replyAddr = context?.length ? context : [message.isMe ? String(message.recipientEmail ?? "").split(",")[0].trim() : message.senderEmail];
-            const others = [...String(message.recipientEmail ?? "").split(","), ...(message.ccEmails ?? [])].map((a) => a.trim()).filter((a) => a && a.toLowerCase() !== me && !replyAddr.includes(a));
-            if (!args.to.length) base.to = replyAddr.filter(Boolean);
-            if (!args.cc.length && args.mode === "reply_all") base.cc = [...new Set(others)];
+            const { reply, replyAll } = await replyRecipients(call, thread, message.id);
+            if (!args.to.length) base.to = args.mode === "reply_all" ? replyAll.to : reply.to;
+            if (!args.cc.length && args.mode === "reply_all") base.cc = replyAll.cc;
             base.subject = args.subject ?? template?.subject ?? (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
           }
         }

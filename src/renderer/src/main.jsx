@@ -117,6 +117,7 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import jsxRuntime from "react/jsx-runtime";
 import { twMerge } from "tailwind-merge";
 import { create } from "zustand";
+import { inMailboxView } from "../../shared/mail.js";
 const TooltipProvider = TooltipPrimitive.Provider;
 const TooltipRoot = TooltipPrimitive.Root;
 const TooltipTrigger = TooltipPrimitive.TooltipTrigger;
@@ -9056,19 +9057,7 @@ const createNavigationSlice = (e, t) => ({
     let f = null;
     (r &&
       (f =
-        threads.find((p) =>
-          c !== "all" && p.accountId !== c
-            ? false
-            : o === "pins"
-              ? isPinnedThread(p)
-              : o === "set_aside"
-                ? !!p.isSetAside && p.mailbox !== "trash"
-                : o === "reminders"
-                  ? !!p.reminderAt && p.mailbox !== "trash"
-                  : o === "drafts"
-                    ? !!p.draft || p.mailbox === "drafts"
-                    : p.mailbox === o,
-        )?.id ?? null),
+        threads.find((p) => (c !== "all" && p.accountId !== c ? false : inMailboxView(p, o)))?.id ?? null),
       e({
         surface: "mail",
         activeMailbox: o,
@@ -15782,19 +15771,7 @@ const filterThreadsForMailbox = memoizeLastArgs((e, t, o, r, s) => {
         ? false
         : l !== null
           ? l.has(f.id)
-          : o === "pins"
-            ? isPinnedThread(f)
-            : o === "set_aside"
-              ? !!f.isSetAside && f.mailbox !== "trash"
-              : o === "reminders"
-                ? !!f.reminderAt && f.mailbox !== "trash"
-                : o === "drafts"
-                  ? !!f.draft || f.mailbox === "drafts"
-                  : o === "inbox" && f.isSetAside
-                    ? false
-                    : o === "folder"
-                      ? f.mailbox === "folder" && f.folderId === r
-                      : f.mailbox === o,
+          : inMailboxView(f, o, r),
     );
   }),
   groupThreadsIntoSections = memoizeLastArgs((e, t, o, r, s, l, c) => {

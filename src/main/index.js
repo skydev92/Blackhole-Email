@@ -27,7 +27,7 @@ import { formatWithOptions, promisify } from "node:util";
 import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
-import { findScheduledMessage } from "../shared/mail.js";
+import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 const MOST_SKILLS = 25;
 const MOST_PASSWORD = 128;
 const MOST_LANGUAGES = 10;
@@ -17384,11 +17384,14 @@ function addSearchFunctions(db) {
   db.function("fold", { deterministic: true }, (text2) => String(text2 ?? "").toLowerCase());
 }
 const SUMMARY_TEXT = "fold(coalesce(s.subject, '') || ' ' || coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, '') || ' ' || coalesce(s.snippet, ''))";
+// The same without the snippet, the start of the body, for a search that mustn't match bodies.
+const HEADER_TEXT = "fold(coalesce(s.subject, '') || ' ' || coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, ''))";
 const SENDER_TEXT = "fold(coalesce(s.sender_name, '') || ' ' || coalesce(s.sender_email, ''))";
 const EACH_MESSAGE = "FROM threads t, json_each(t.payload, '$.messages') m WHERE t.id = s.id";
 const EACH_ATTACHMENT = "FROM threads t, json_each(t.payload, '$.messages') m, json_each(m.value, '$.attachments') a WHERE t.id = s.id";
 const RECIPIENTS_TEXT = "fold(coalesce(json_extract(m.value, '$.recipientEmail'), '') || ' ' || coalesce((SELECT group_concat(c.value, ' ') FROM json_each(m.value, '$.ccEmails') c), ''))";
-function searchStatements(search, allowedAccountIds, now2 = Date.now()) {
+/** With `bodies: false`, words match subjects and senders only, never what the emails say. */
+function searchStatements(search, allowedAccountIds, now2 = Date.now(), { bodies = true } = {}) {
   const conditions = [];
   const params = [];
   const keep = (condition, ...values) => {
@@ -17432,20 +17435,20 @@ function searchStatements(search, allowedAccountIds, now2 = Date.now()) {
   };
   if (search.words.length === 0) return [statement()];
   const lowered = search.words.map((word) => word.toLowerCase());
-  const inSummary = lowered.map(() => `instr(${SUMMARY_TEXT}, ?) > 0`).join(" AND ");
+  const inSummary = lowered.map(() => `instr(${bodies ? SUMMARY_TEXT : HEADER_TEXT}, ?) > 0`).join(" AND ");
   const summaryOnly = statement({ condition: `(${inSummary})`, values: lowered });
   const indexed = search.words.join(" ").replace(/[^\p{L}\p{N}\s@.-]/gu, " ").split(/\s+/).filter(Boolean).map((term) => `"${term}"*`).join(" AND ");
   if (!indexed) return [summaryOnly];
   return [
     statement({
       condition: `(s.id IN (SELECT thread_id FROM threads_fts WHERE threads_fts MATCH ? LIMIT 5000) OR (${inSummary}))`,
-      values: [indexed, ...lowered]
+      values: [bodies ? indexed : `{subject sender} : (${indexed})`, ...lowered]
     }),
     summaryOnly
   ];
 }
-async function searchMail(db, thread2, query) {
-  const statements = db.searchStatements(query);
+async function searchMail(db, thread2, query, options) {
+  const statements = db.searchStatements(query, options);
   if (thread2 && !thread2.copying()) {
     try {
       for (const [i, { sql, params }] of statements.entries()) {
@@ -17460,7 +17463,7 @@ async function searchMail(db, thread2, query) {
       if (!(err instanceof DatabaseThreadStopped)) throw err;
     }
   }
-  return db.searchThreads(query);
+  return db.searchThreads(query, options);
 }
 async function rankThreads(db, thread2, words, limit) {
   const statement = db.rankStatement(words, limit);
@@ -18368,13 +18371,13 @@ class LocalCockpitDatabase extends MailStore {
     }
   }
   /** The statements a search runs, best first, for the accounts its `profile:` and `account:` leave. */
-  searchStatements(rawQuery) {
+  searchStatements(rawQuery, options) {
     const search = parseMailSearch(rawQuery);
-    return search ? searchStatements(search, this.searchAccountIds(search)) : [];
+    return search ? searchStatements(search, this.searchAccountIds(search), Date.now(), options) : [];
   }
   /** Searches on this connection, holding the main process; `searchMail` searches on the database thread. */
-  searchThreads(rawQuery) {
-    const statements = this.searchStatements(rawQuery);
+  searchThreads(rawQuery, options) {
+    const statements = this.searchStatements(rawQuery, options);
     for (const [i, { sql, params }] of statements.entries()) {
       try {
         return this.db.prepare(sql).all(...params).map((row) => row.id);
@@ -19252,75 +19255,6 @@ async function gmailFetch(accountId, url, init, units, timeoutMs) {
     if (retry === RATE_LIMIT_RETRIES) return res;
     await res.body?.cancel().catch(() => void 0);
   }
-}
-const QUOTED_NAME = /"(?:[^"\\]|\\.)*"/g;
-const ADDRESS = /<([^<>\s]+@[^<>\s]+)>|[^\s<>",;()[\]]+@[^\s<>",;()[\]]+/g;
-function addressesIn(text2) {
-  const seen = /* @__PURE__ */ new Set();
-  const found = [];
-  for (const match of (text2 ?? "").replace(QUOTED_NAME, " ").matchAll(ADDRESS)) {
-    const address = (match[1] ?? match[0]).replace(/\.+$/, "");
-    const key2 = address.toLowerCase();
-    if (seen.has(key2)) continue;
-    seen.add(key2);
-    found.push(address);
-  }
-  return found;
-}
-function isDeliveryReport(message) {
-  return /^(?:mailer-daemon|postmaster|microsoftexchange[0-9a-f]{32})@/i.test(message.senderEmail.trim());
-}
-function messageToAnswer(messages) {
-  const written2 = messages.filter((m) => !isDeliveryReport(m));
-  const answerable = written2.filter((m) => !m.deliveryStatus);
-  return answerable.findLast((m) => !m.isMe) ?? answerable.at(-1) ?? written2.at(-1);
-}
-function writtenByMailbox(message, mailbox) {
-  const address = mailbox.trim().toLowerCase();
-  return Boolean(message.isMe) || address !== "" && message.senderEmail.trim().toLowerCase() === address;
-}
-function replyAddresses(message, mailbox, all) {
-  const mine = new Set(mailbox.own.map((address) => address.toLowerCase()));
-  const notMine = (address) => !mine.has(address.toLowerCase());
-  const fromMe = writtenByMailbox(message, mailbox.address);
-  const sentTo = addressesIn(message.recipientEmail);
-  (message.ccEmails ?? []).flatMap((line2) => addressesIn(line2));
-  const answered = fromMe ? sentTo : message.replyTo?.length ? message.replyTo : addressesIn(message.senderEmail);
-  const to = answered.filter(notMine).length ? answered.filter(notMine) : answered;
-  const taken = new Set(to.map((address) => address.toLowerCase()));
-  const others = [];
-  const cc = addressesIn(others.join(", ")).filter((address) => notMine(address) && !taken.has(address.toLowerCase()));
-  return { to: to.join(", "), cc: cc.join(", ") };
-}
-function sentFromItsAddress(reply, messages, mailbox) {
-  const to = addressesIn(reply.to);
-  if (to.length !== 1) return [];
-  const address = to[0].toLowerCase();
-  return messages.filter((m) => !writtenByMailbox(m, mailbox.address) && m.senderEmail.trim().toLowerCase() === address);
-}
-function whereEachAsks(messages, mailbox) {
-  if (messages.some((m) => !m.replyTo)) return null;
-  return [...new Set(messages.map((m) => replyAddresses(m, mailbox).to.toLowerCase()))];
-}
-function checkReplyAddress(reply, answered, mailbox) {
-  if (reply.toTyped || !answered || writtenByMailbox(answered, mailbox.address)) return { found: "fine" };
-  const to = addressesIn(reply.to);
-  if (to.length !== 1 || to[0].toLowerCase() !== answered.senderEmail.trim().toLowerCase()) return { found: "fine" };
-  if (isDeliveryReport(answered)) return { found: "mail-server", message: answered };
-  if (!answered.replyTo) return { found: "unknown", messages: [answered] };
-  const asked = replyAddresses(answered, mailbox).to;
-  return asked.toLowerCase() === to[0].toLowerCase() ? { found: "fine" } : { found: "elsewhere", message: answered, to: asked };
-}
-function checkReply(reply, messages, mailbox) {
-  const named = reply.replyToMessageId ? messages.find((m) => m.id === reply.replyToMessageId) : void 0;
-  if (named || reply.toTyped) return checkReplyAddress(reply, named, mailbox);
-  const candidates = sentFromItsAddress(reply, messages, mailbox);
-  const newest = candidates.at(-1);
-  if (candidates.length < 2 || !newest || isDeliveryReport(newest)) return checkReplyAddress(reply, newest, mailbox);
-  const unknown = candidates.filter((m) => !m.replyTo);
-  if (unknown.length) return { found: "unknown", messages: unknown };
-  const asks = whereEachAsks(candidates, mailbox) ?? [];
-  return asks.length === 1 ? checkReplyAddress(reply, newest, mailbox) : { found: "which", messages: candidates, asks };
 }
 const pickedFiles = /* @__PURE__ */ new Set();
 function key(path) {
@@ -26228,7 +26162,7 @@ function mailServices(db, host) {
   return {
     threadHtml: (threadId) => db.getThreadHtml(threadId),
     threadText: (threadId) => db.getThreadText(threadId),
-    search: (query) => searchMail(db, host.databaseThread(), String(query)),
+    search: (query, options) => searchMail(db, host.databaseThread(), String(query), options),
     updateThread(threadId, patch) {
       const [id] = threadIdsFrom([threadId]);
       const allowed = threadPatchFrom(patch);

@@ -2,10 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
-import { AgentError, cursorSchema, encodeCursor, decodeCursor, idList, limitSchema, notFound, shapes, untrusted, expectedVersion } from "../schemas.js";
+import { AgentError, cursorSchema, hashOf, idList, limitSchema, notFound, shapes, untrusted, expectedVersion } from "../schemas.js";
 import { BODY_CHARS, attachmentOf, briefOf, draftOf, invitationOf, messageOf, outgoingOf, threadSummary } from "../present.js";
 import { versionsOf } from "../changes.js";
 import { sanitizeHtml } from "../sanitize.js";
+import { inMailboxView } from "../../../shared/mail.js";
+import { replyRecipients } from "./compose.js";
 
 const BUILTIN = ["inbox", "pins", "drafts", "sent", "scheduled", "set_aside", "snoozed", "reminders", "trash", "spam", "archive", "blocked"];
 const CATEGORIES = ["priority", "people", "notifications", "newsletters"];
@@ -17,7 +19,51 @@ Operators: from:<name or address>, to:<address> (To and Cc), cc:<address>, subje
 profile:<id|name|unassigned>, account:<id|email>[,…], in:active (leaves out trash and spam), is:unread|read|pinned|starred|priority,
 has:attachment, category:personal|notification|newsletter, newer_than:today|<N>d|<N>w|<N>m|<N>y. Anything else is searched as a word.`;
 
-/** Summaries of stored threads, page by page, newest first, filtered in SQL. */
+/**
+ * A cursor naming the last item of a page by its place in the list's order: the time it sorts by,
+ * then ids. The next page starts after that place, so items that left the list in between don't
+ * make it skip others, as an offset would.
+ */
+function placeCursor(key, filters) {
+  return Buffer.from(JSON.stringify({ k: key, f: hashOf(filters) })).toString("base64url");
+}
+
+function readPlaceCursor(cursor, filters) {
+  if (!cursor) return null;
+  try {
+    const { k, f } = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (!Array.isArray(k) || k.length < 2 || !k.every((v) => typeof v === "string") || f !== hashOf(filters)) throw new Error("mismatch");
+    return k;
+  } catch {
+    throw new AgentError("invalid_input", "That cursor doesn’t belong to this list. Start again without one.");
+  }
+}
+
+/** Newest first, then by ids: the order every mail list pages in. */
+function comparePlaces(a, b) {
+  if (a[0] !== b[0]) return a[0] > b[0] ? -1 : 1;
+  for (let i = 1; i < a.length; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return 0;
+}
+
+/** One page of items already in place order, starting after the cursor's place. */
+function pageByPlace(items, placeOf, { limit, cursor }, filters) {
+  const after = readPlaceCursor(cursor, filters);
+  const start = after ? items.findIndex((item) => comparePlaces(placeOf(item), after) > 0) : 0;
+  const slice = start < 0 ? [] : items.slice(start, start + limit);
+  const more = start >= 0 && start + limit < items.length;
+  return { slice, nextCursor: more ? placeCursor(placeOf(slice.at(-1)), filters) : null };
+}
+
+/** SQL that keeps every thread a mailbox view built from flags may show; the shared rule decides. */
+const VIEW_SQL = {
+  pins: "coalesce(json_extract(payload, '$.isPinned'), 0) <> 0",
+  set_aside: "coalesce(json_extract(payload, '$.isSetAside'), 0) <> 0",
+  reminders: "reminder_at IS NOT NULL",
+  drafts: "(mailbox = 'drafts' OR json_extract(payload, '$.draft') IS NOT NULL)"
+};
+
+/** Summaries of stored threads, page by page, newest first, filtered in SQL and by the window's mailbox views. */
 function listThreads(call, filters, { limit, cursor }) {
   const where = ["account_id IN (SELECT value FROM json_each(?))"];
   const params = [JSON.stringify([...call.accountIds].filter((id) => !filters.accountId || id === filters.accountId))];
@@ -26,7 +72,8 @@ function listThreads(call, filters, { limit, cursor }) {
     params.push(...values);
   };
   if (filters.accountId && !call.accountIds.has(filters.accountId)) throw new AgentError("account_not_allowed", "That account isn’t one this client may use.");
-  if (filters.mailbox) add("mailbox = ?", filters.mailbox);
+  if (filters.mailbox && VIEW_SQL[filters.mailbox]) add(VIEW_SQL[filters.mailbox]);
+  else if (filters.mailbox) add("mailbox = ?", filters.mailbox);
   if (filters.folderId) add("json_extract(payload, '$.folderId') = ?", filters.folderId);
   if (filters.category) add("json_extract(payload, '$.smartCategory') = ?", filters.category);
   if (filters.label) add("EXISTS (SELECT 1 FROM json_each(payload, '$.labels') WHERE lower(value) = lower(?))", filters.label);
@@ -48,15 +95,28 @@ function listThreads(call, filters, { limit, cursor }) {
       filters.waitingOnMe ? 1 : 0
     );
   }
-  const offset = decodeCursor(cursor, filters);
-  const rows = call.sql
-    .prepare(`SELECT id, payload FROM threads WHERE ${where.join(" AND ")} ORDER BY last_message_at DESC, id LIMIT ? OFFSET ?`)
-    .all(...params, limit + 1, offset);
-  const threads = rows.slice(0, limit).map((r) => ({ ...JSON.parse(r.payload), id: r.id }));
+  const shows = filters.mailbox && filters.mailbox !== "folder" ? (t) => inMailboxView(t, filters.mailbox) : () => true;
+  const statement = call.sql.prepare(
+    `SELECT id, last_message_at, payload FROM threads WHERE ${where.join(" AND ")} AND (? IS NULL OR last_message_at < ? OR (last_message_at = ? AND id > ?)) ORDER BY last_message_at DESC, id LIMIT ?`
+  );
+  const found = [];
+  let place = readPlaceCursor(cursor, filters);
+  for (;;) {
+    const rows = statement.all(...params, place?.[0] ?? null, place?.[0] ?? null, place?.[0] ?? null, place?.[1] ?? null, limit + 1);
+    for (const r of rows) {
+      place = [r.last_message_at, r.id];
+      const thread = { ...JSON.parse(r.payload), id: r.id };
+      if (shows(thread)) found.push({ thread, place });
+      if (found.length > limit) break;
+    }
+    if (rows.length <= limit || found.length > limit) break;
+  }
+  const threads = found.slice(0, limit).map((f) => f.thread);
   const versions = versionsOf(call.sql, "thread", threads.map((t) => t.id));
+  const body = call.hasScope("mail:read:body");
   return {
-    threads: threads.map((t) => threadSummary(t, versions.get(t.id) ?? 0, call.zone)),
-    nextCursor: rows.length > limit ? encodeCursor(offset + limit, filters) : null
+    threads: threads.map((t) => threadSummary(t, versions.get(t.id) ?? 0, call.zone, { body })),
+    nextCursor: found.length > limit ? placeCursor(found[limit - 1].place, filters) : null
   };
 }
 
@@ -99,18 +159,22 @@ export function mailReadTools(ctx) {
       run(args, call) {
         const ids = [...call.accountIds].filter((id) => !args.accountId || id === args.accountId);
         if (args.accountId && ids.length === 0) throw new AgentError("account_not_allowed", "That account isn’t one this client may use.");
-        const counts = call.sql
+        // Each thread's place in the sidebar, counted by the window's own view rule.
+        const placed = call.sql
           .prepare(
-            `SELECT account_id, mailbox, json_extract(payload, '$.folderId') AS folder_id, count(*) AS total, sum(coalesce(json_extract(payload, '$.isUnread'), 0)) AS unread
-             FROM threads WHERE account_id IN (SELECT value FROM json_each(?)) GROUP BY account_id, mailbox, folder_id`
+            `SELECT account_id AS accountId, mailbox, json_extract(payload, '$.folderId') AS folderId, json_extract(payload, '$.isPinned') AS isPinned,
+               json_extract(payload, '$.isSetAside') AS isSetAside, reminder_at AS reminderAt, json_extract(payload, '$.draft') IS NOT NULL AS hasDraft,
+               coalesce(json_extract(payload, '$.isUnread'), 0) AS isUnread
+             FROM threads WHERE account_id IN (SELECT value FROM json_each(?))`
           )
-          .all(JSON.stringify(ids));
+          .all(JSON.stringify(ids))
+          .map((t) => ({ ...t, draft: t.hasDraft ? {} : null }));
         const folders = call.store.listMailFolders().filter((f) => ids.includes(f.accountId));
         const mailboxes = ids.flatMap((accountId) => {
-          const mine = counts.filter((c) => c.account_id === accountId);
-          const count = (pred) => mine.filter(pred).reduce((a, c) => ({ total: a.total + c.total, unread: a.unread + (c.unread ?? 0) }), { total: 0, unread: 0 });
+          const mine = placed.filter((t) => t.accountId === accountId);
+          const count = (mailbox, folderId) => mine.filter((t) => inMailboxView(t, mailbox, folderId)).reduce((a, t) => ({ total: a.total + 1, unread: a.unread + (t.isUnread ? 1 : 0) }), { total: 0, unread: 0 });
           return [
-            ...BUILTIN.map((name) => ({ accountId, id: name, kind: "builtin", name, ...count((c) => c.mailbox === name) })),
+            ...BUILTIN.map((name) => ({ accountId, id: name, kind: "builtin", name, ...count(name) })),
             ...folders.filter((f) => f.accountId === accountId).map((f) => ({
               accountId,
               id: f.id,
@@ -118,7 +182,7 @@ export function mailReadTools(ctx) {
               name: f.name,
               parentId: f.parentId ?? null,
               providerRef: { externalId: f.externalId ?? null },
-              ...count((c) => c.mailbox === "folder" && c.folder_id === f.id)
+              ...count("folder", f.id)
             }))
           ];
         });
@@ -146,18 +210,17 @@ export function mailReadTools(ctx) {
       input: { query: z.string().min(1).max(500), limit: limitSchema, cursor: cursorSchema },
       output: { threads: z.array(shapes.threadSummary), nextCursor: z.string().nullable() },
       async run(args, call) {
-        const ids = await call.ctx.services.mail.search(args.query);
+        // Without mail:read:body, words match subjects and senders, never what the emails say.
+        const body = call.hasScope("mail:read:body");
+        const ids = await call.ctx.services.mail.search(args.query, { bodies: body });
         const filters = { query: args.query };
-        const offset = decodeCursor(args.cursor, filters);
+        const placeOf = (t) => [String(t.lastMessageAt), t.id];
         const found = call.store.getThreadsByIds(ids).filter((t) => call.accountIds.has(t.accountId));
-        found.sort((a, b) => String(b.lastMessageAt).localeCompare(String(a.lastMessageAt)));
-        const slice = found.slice(offset, offset + args.limit);
+        found.sort((a, b) => comparePlaces(placeOf(a), placeOf(b)));
+        const { slice, nextCursor } = pageByPlace(found, placeOf, args, filters);
         const versions = versionsOf(call.sql, "thread", slice.map((t) => t.id));
         return {
-          result: {
-            threads: slice.map((t) => threadSummary(t, versions.get(t.id) ?? 0, call.zone)),
-            nextCursor: offset + args.limit < found.length ? encodeCursor(offset + args.limit, filters) : null
-          },
+          result: { threads: slice.map((t) => threadSummary(t, versions.get(t.id) ?? 0, call.zone, { body })), nextCursor },
           summary: `${found.length} conversations match.`
         };
       }
@@ -165,7 +228,7 @@ export function mailReadTools(ctx) {
     tool({
       name: "mail_get_thread",
       title: "Get a conversation",
-      description: `A conversation with its messages (plain text when the client has mail:read:body), attachments, labels, flags, private notes, assignment, AI brief, linked invitation and draft. Bodies are cut at maxBodyChars each; use mail_get_message with bodyOffset for the rest.${UNTRUSTED_HINT}`,
+      description: `A conversation with its messages, attachments, labels, flags, private notes, assignment, linked invitation and draft. With mail:read:body also the plain text, snippet and AI brief. Bodies are cut at maxBodyChars each; use mail_get_message with bodyOffset for the rest.${UNTRUSTED_HINT}`,
       scope: "mail:read",
       input: { threadId: z.string(), maxBodyChars: z.number().int().min(0).max(100000).default(BODY_CHARS) },
       output: {
@@ -183,11 +246,12 @@ export function mailReadTools(ctx) {
         const texts = withBody ? call.store.getThreadText(thread.id) : {};
         return {
           result: {
-            thread: threadSummary(thread, call.version("thread", thread.id), call.zone),
+            thread: threadSummary(thread, call.version("thread", thread.id), call.zone, { body: withBody }),
             messages: thread.messages.map((m) => messageOf(m, thread, call.zone, withBody ? { text: texts[m.id] ?? m.bodyParagraphs ?? [], maxChars: args.maxBodyChars } : {})),
             comments: (thread.comments ?? []).map((c) => ({ id: c.id, authorName: c.authorName ?? null, createdAt: c.createdAt ?? null, body: c.body ?? "" })),
             assignment: thread.assignment ?? null,
-            brief: briefOf(thread.aiBrief),
+            // The brief retells the bodies, so it goes only where the bodies may.
+            brief: withBody ? briefOf(thread.aiBrief) : null,
             invitation: invitationOf(thread, call.zone),
             draft: draftOf(thread, call.zone)
           },
@@ -256,12 +320,7 @@ export function mailReadTools(ctx) {
       output: { threadId: z.string(), messageId: z.string(), accountId: z.string(), reply: z.looseObject({ to: z.array(z.string()) }), replyAll: z.looseObject({ to: z.array(z.string()), cc: z.array(z.string()) }), content: z.looseObject({ untrusted: z.literal(true) }) },
       async run(args, call) {
         const thread = call.thread(args.threadId);
-        const message = args.messageId ? findMessage(thread, args.messageId) : thread.messages.at(-1);
-        if (!message) throw notFound("That message");
-        const replyTo = await call.ctx.services.mail.replyTo(thread.id, message.id);
-        const me = call.accountEmail(thread.accountId)?.toLowerCase();
-        const fromAddr = (replyTo?.length ? replyTo : [message.isMe ? String(message.recipientEmail ?? "").split(",")[0] : message.senderEmail]).map((a) => String(a).trim()).filter(Boolean);
-        const others = [...String(message.recipientEmail ?? "").split(","), ...(message.ccEmails ?? [])].map((a) => a.trim()).filter((a) => a && a.toLowerCase() !== me && !fromAddr.includes(a));
+        const { message, reply, replyAll } = await replyRecipients(call, thread, args.messageId);
         const text = (call.store.getThreadText(thread.id)[message.id] ?? []).join("\n\n");
         const subject = /^re:/i.test(thread.subject ?? "") ? thread.subject : `Re: ${thread.subject ?? ""}`;
         return {
@@ -269,11 +328,11 @@ export function mailReadTools(ctx) {
             threadId: thread.id,
             messageId: message.id,
             accountId: thread.accountId,
-            reply: { to: fromAddr },
-            replyAll: { to: fromAddr, cc: [...new Set(others)] },
+            reply,
+            replyAll,
             content: untrusted({ subject, quotedText: text.slice(0, BODY_CHARS), senderName: message.senderName, sentAt: message.sentAt })
           },
-          summary: `Reply goes to ${fromAddr.join(", ")}.`,
+          summary: reply.to.length ? `A reply goes to ${reply.to.length === 1 ? "1 address" : `${reply.to.length} addresses`}.` : "That message is a bounce report: say who a reply is for.",
           targets: [thread.id, message.id]
         };
       }
@@ -281,8 +340,8 @@ export function mailReadTools(ctx) {
     tool({
       name: "mail_get_brief",
       title: "Get the AI brief",
-      description: `The stored AI brief of a conversation: one line, urgency (urgent, timely, calm) and action items. Null when none was written.${UNTRUSTED_HINT}`,
-      scope: "mail:read",
+      description: `The stored AI brief of a conversation: one line, urgency (urgent, timely, calm) and action items. Null when none was written. It retells the bodies, so it needs mail:read:body.${UNTRUSTED_HINT}`,
+      scope: "mail:read:body",
       input: { threadId: z.string() },
       output: { threadId: z.string(), brief: z.looseObject({}).nullable() },
       run(args, call) {
@@ -326,15 +385,12 @@ export function mailReadTools(ctx) {
         const items = rows
           .flatMap((r) => {
             const thread = { ...JSON.parse(r.payload), id: r.id };
-            return thread.messages.map((m) => outgoingOf(thread, m, call.zone));
+            return thread.messages.map((m) => ({ place: [String(thread.lastMessageAt), thread.id, m.id], out: outgoingOf(thread, m, call.zone) }));
           })
-          .filter((o) => (args.status ? o.deliveryStatus === args.status : o.deliveryStatus !== "sent"));
-        const filters = { status: args.status };
-        const offset = decodeCursor(args.cursor, filters);
-        return {
-          result: { outgoing: items.slice(offset, offset + args.limit), nextCursor: offset + args.limit < items.length ? encodeCursor(offset + args.limit, filters) : null },
-          summary: `${items.length} outgoing.`
-        };
+          .filter(({ out }) => (args.status ? out.deliveryStatus === args.status : out.deliveryStatus !== "sent"))
+          .sort((a, b) => comparePlaces(a.place, b.place));
+        const { slice, nextCursor } = pageByPlace(items, (item) => item.place, args, { status: args.status });
+        return { result: { outgoing: slice.map((item) => item.out), nextCursor }, summary: `${items.length} outgoing.` };
       }
     })
   ];
