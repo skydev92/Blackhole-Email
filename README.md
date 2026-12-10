@@ -63,6 +63,8 @@ Updates come from the Blackhole Copilot server (JMS), which mirrors the assets o
    electron-builder creates a draft release `v<version>` with `Blackhole-Email-<version>-universal.zip`, the `.dmg`, the blockmaps and `latest-mac.yml`.
 4. Publish the draft on GitHub. This fires the webhook to JMS, which mirrors the zip and dmg and serves `latest-mac.yml` and the files from `/api/v1/email/update/`. Installed apps pick it up on their next check.
 
+Windows: `npx electron-builder --win --x64 --publish never` (after `npm run build`) makes `release/Blackhole-Email-<version>-x64-setup.exe`, its blockmap and `latest.yml`, signed with the same "Blackhole Copilot Signing" certificate through `tools/win-sign.cjs`. That hook runs `sign-windows.mjs` from the Blackhole Copilot repo with the .p12 in `~/.blackhole-signing` (see the hook's header for the overrides). Windows does not trust the certificate, so SmartScreen warns. Add the three files to the release with `gh release upload v<version> <files> --clobber`; the update server must also mirror `.exe` and `latest.yml` for Windows apps to update.
+
 `npm run dist` builds the same files locally without uploading. Both `publish` entries in `electron-builder.yml` matter: the first (generic) becomes `Contents/Resources/app-update.yml`, so the app checks JMS; the second (github) is where `--publish always` uploads.
 
 ## Cloud backup
