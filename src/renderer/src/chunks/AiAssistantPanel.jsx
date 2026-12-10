@@ -216,8 +216,8 @@ function IconActionButton({ label, onClick, disabled = false, children }) {
     </AppTooltip>
   );
 }
-function AssistantAvatar({ mood = "happy" }) {
-  return <Mascot size={24} tone="ai" mood={mood} className="mt-0.5" />;
+function AssistantAvatar() {
+  return <Mascot size={24} className="mt-0.5" />;
 }
 function CitationList({ turn }) {
   const r = React.useMemo(() => {
@@ -299,7 +299,7 @@ function AssistantMessage({ turn, canRetry }) {
     };
   return (
     <div className="flex gap-2.5">
-      <AssistantAvatar mood={turn.error ? "sad" : "happy"} />
+      <AssistantAvatar />
       <div className="min-w-0 flex-1">
         {turn.error ? (
           <div
@@ -349,7 +349,7 @@ function AssistantEmptyState({ onAsk }) {
     <div className="flex min-h-full flex-col justify-center gap-5 py-2">
       <div className="flex flex-col items-center gap-3 text-center">
         <div className="mascot-pop mascot-cheer relative">
-          <Mascot size={52} tone="ai" blink={true} />
+          <Mascot size={52} />
           {<Sparkle className="-top-2 -left-3.5 size-3" color="var(--ai)" />}
           {<Sparkle className="top-3 -right-4.5 size-2.5" delay={900} />}
         </div>
@@ -455,7 +455,7 @@ function AiAssistantPanel() {
           )}
         >
           <div className="flex items-center gap-2.5 border-b border-border py-2.5 pr-2 pl-4">
-            <Mascot size={28} tone="ai" mood={t ? "idle" : "happy"} />
+            <Mascot size={28} />
             <div className="min-w-0 flex-1">
               <h2 className="text-[13px] leading-tight font-semibold text-foreground">+ai Assistant</h2>
               <p className="truncate text-[11px] text-muted-foreground">{d}</p>
@@ -514,7 +514,7 @@ function AiAssistantPanel() {
                   ))}
                   {t && (
                     <li aria-busy="true" className="flex gap-2.5">
-                      <AssistantAvatar mood="idle" />
+                      <AssistantAvatar />
                       <div className="min-w-0 flex-1 pt-0.5">
                         {i?.text ? (
                           <MarkdownMessage text={i.text} />

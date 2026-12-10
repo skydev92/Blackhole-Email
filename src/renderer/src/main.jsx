@@ -182,29 +182,27 @@ function shouldIgnoreHotkeyEvent(e) {
 function getIpcErrorMessage(e, t) {
   return (e instanceof Error ? e.message : t).replace(/^Error invoking remote method '[^']+': (?:\w+: )?/, "");
 }
-function Mascot({ size = 48, mood = "idle", tone = "night", blink = false, className }) {
+function Mascot({ size = 48, className }) {
   return (
     <span
       aria-hidden="true"
-      data-mood={mood}
-      data-tone={tone === "ai" ? "ai" : undefined}
-      data-blink={blink ? "" : undefined}
       style={{
         width: size,
         height: size,
       }}
       className={cn2("mascot", className)}
     >
-      <svg viewBox="0 0 32 32">
-        <path d="M6.6 6.6c1.4-1.1 3.1-1.6 4.9-1.6" className="mascot-shine" />
-        <g className="mascot-eyes">
-          <circle cx="10.25" cy="14.5" r="3.7" pathLength={100} className="mascot-eye" />
-          <circle cx="21.75" cy="14.5" r="3.7" pathLength={100} className="mascot-eye" />
-        </g>
-        <ellipse cx="7" cy="21.25" rx="2.25" ry="1.35" className="mascot-cheek" />
-        <ellipse cx="25" cy="21.25" rx="2.25" ry="1.35" className="mascot-cheek" />
-        <path d="M14.4 20.6q.8.9 1.6 0q.8.9 1.6 0" className="mascot-mouth" />
-        <path d="M21.3 19.1c.8 1.1 1.2 1.8 1.2 2.3a1.2 1.2 0 0 1-2.4 0c0-.5.4-1.2 1.2-2.3Z" className="mascot-tear" />
+      <svg viewBox="0 0 256 256">
+        <path d="M159.25 45.91A91 91 0 1 0 215.63 151.62A79 79 0 1 1 159.25 45.91Z" fill="#fdf7f0" />
+        <rect x="84" y="84" width="114" height="78" rx="11" fill="#fdf7f0" />
+        <polyline
+          points="89,95 141,129 193,95"
+          fill="none"
+          stroke="#cb4c3b"
+          strokeWidth="10"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
       </svg>
     </span>
   );
@@ -8909,7 +8907,7 @@ function applyThemeToDocument(e) {
   const t = e === "dark";
   document.documentElement.classList.toggle("dark", t);
   const o = document.querySelector('meta[name="theme-color"]');
-  o && o.setAttribute("content", t ? "#13111C" : "#F5F3FC");
+  o && o.setAttribute("content", t ? "#242424" : "#F5F3FC");
 }
 const THEME_STORAGE_KEY = "cc-spark-theme:v1",
   LEGACY_THEME_STORAGE_KEY = "cc-spark-theme";
@@ -12219,7 +12217,7 @@ class ErrorBoundary extends React.Component {
         role="alert"
         className="fixed top-16 right-4 z-[70] flex max-w-xs items-start gap-3 rounded-2xl border border-border bg-card p-3 text-xs spark-floating-shadow"
       >
-        <Mascot size={28} mood="sad" />
+        <Mascot size={28} />
         <div className="min-w-0 flex-1">
           <p className="font-semibold text-foreground">
             {this.props.label}
@@ -12239,7 +12237,7 @@ class ErrorBoundary extends React.Component {
       <div role="alert" className="spark-canvas-surface flex h-full min-w-0 flex-1 flex-col">
         <div className="app-drag-region flex h-9 shrink-0 items-center justify-end px-3">{<TitleBarActions />}</div>
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-          <Mascot size={60} mood="sad" className="mb-2" />
+          <Mascot size={60} className="mb-2" />
           <p className="text-sm font-bold text-foreground">
             {this.props.label}
             {" ran into a problem."}
@@ -16113,7 +16111,7 @@ function EmptyMailboxState({ folder, folderName, searching }) {
   return (
     <div className="flex flex-col items-center justify-center gap-1 px-6 py-20 text-center">
       <div className={cn2("mascot-cheer relative mb-3.5", !searching && "mascot-pop")}>
-        <Mascot size={56} mood={searching ? "idle" : r ? "happy" : "sleepy"} blink={searching} />
+        <Mascot size={56} />
         {r && (
           <>
             <Sparkle className="-top-2.5 -left-4 size-3.5" />
@@ -17522,7 +17520,7 @@ function WelcomeView({ onExploreSamples }) {
         <div className="flex min-h-full flex-col items-center justify-center gap-6 px-6 pb-12">
           <div className="flex flex-col items-center gap-4 text-center">
             <div className="mascot-pop mascot-cheer relative">
-              <Mascot size={76} blink={true} />
+              <Mascot size={76} />
               <Sparkle className="-top-3 -left-6 size-4" />
               <Sparkle className="top-5 -right-7 size-3" delay={800} color="var(--primary)" />
               <Sparkle className="-bottom-1 -left-4 size-2.5" delay={1600} color="var(--ai)" />
@@ -18136,7 +18134,7 @@ const DARK_MODE_ATTRIBUTE = "data-cc-dark",
     overflow-wrap: break-word;
   }
   img { max-width: 100%; height: auto; }
-  a { color: #5b5bd6; }
+  a { color: #cb4c3b; }
   pre { white-space: pre-wrap; }
   html:not([${SHOW_QUOTED_ATTRIBUTE}]) [${QUOTED_ATTRIBUTE}] { display: none !important; }
 `;
@@ -19169,7 +19167,7 @@ function DatePickerCalendar({ value, min, today, onPick }) {
     </div>
   );
 }
-function EmptyState({ title, children, action, mood, tone, size = "card", className }) {
+function EmptyState({ title, children, action, mood, size = "card", className }) {
   return (
     <div
       className={cn2(
@@ -19179,7 +19177,7 @@ function EmptyState({ title, children, action, mood, tone, size = "card", classN
       )}
     >
       <span className="relative">
-        <Mascot size={size === "pane" ? 52 : 44} mood={mood} tone={tone} blink={mood !== "sleepy"} />
+        <Mascot size={size === "pane" ? 52 : 44} />
         {mood === "sleepy" && (
           <SleepZzIndicator
             className={cn2("-right-1", size === "pane" ? "top-0.5 text-[13px]" : "top-0 text-[12px]")}
@@ -20790,7 +20788,7 @@ function AiSortRangeForm({ email, onAnswer }) {
             <Sparkle className="inset-0" delay={f * 420} color={c.color} />
           </span>
         ))}
-        <Mascot size={56} tone="ai" mood={o ? "happy" : "idle"} blink={true} className="mascot-pop" />
+        <Mascot size={56} className="mascot-pop" />
       </div>
       <form
         onSubmit={(c) => {
@@ -21097,14 +21095,8 @@ function MacDockScene() {
 }
 function CloseMascot() {
   return (
-    <span className="relative">
-      <svg viewBox="0 0 32 32" className="close-mascot block size-[34px] overflow-visible">
-        <rect x="1" y="1" width="30" height="30" rx="8.5" className="close-mascot-tile" />
-        <circle cx="10.25" cy="14.5" r="3.7" pathLength={100} className="close-eye" />
-        <circle cx="21.75" cy="14.5" r="3.7" pathLength={100} className="close-eye" />
-        <ellipse cx="7" cy="21.25" rx="2.25" ry="1.35" className="close-cheek" />
-        <ellipse cx="25" cy="21.25" rx="2.25" ry="1.35" className="close-cheek" />
-      </svg>
+    <span className="relative flex">
+      <Mascot size={34} className="close-mascot" />
       <span className="close-bubble">{<Mail className="size-3" />}</span>
       <span className="close-zz">
         <span>z</span>
@@ -21622,7 +21614,7 @@ function UndoBannerHost() {
               onClick={() => setAiAssistantOpen(true)}
               className="ai-launcher mascot-cheer pressable fixed right-5 bottom-3.5 z-20 flex h-9 min-w-9 items-center rounded-full border border-border bg-popover p-[5px] text-left text-xs font-medium text-muted-foreground hover:border-ai/40 hover:text-foreground spark-floating-shadow cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Mascot size={24} tone="ai" className="shrink-0" />
+              <Mascot size={24} className="shrink-0" />
               <span aria-hidden="true" className="ai-launcher-words">
                 <span>
                   <span>Ask me anything…</span>
@@ -22116,7 +22108,7 @@ function AppRoot() {
                   <div className="spark-canvas-surface flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
                     {se ? (
                       <>
-                        <Mascot size={60} mood="sad" className="mb-2" />
+                        <Mascot size={60} className="mb-2" />
                         <p className="text-sm font-bold text-foreground">Your mailboxes couldn’t be loaded.</p>
                         <p className="max-w-sm">{se}</p>
                         <button

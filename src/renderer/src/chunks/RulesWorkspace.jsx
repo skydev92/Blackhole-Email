@@ -1063,7 +1063,7 @@ function AiActivityLog({ entries, onOpen }) {
         )}
       </div>
       {entries.length === 0 ? (
-        <EmptyState title="Nothing yet" mood="sleepy" tone="ai">
+        <EmptyState title="Nothing yet" mood="sleepy">
           When your AI finds mail that matches a rule, what it did shows up here.
         </EmptyState>
       ) : (
@@ -1279,7 +1279,7 @@ function RulesWorkspace() {
               {rules.length === 0 ? (
                 <div className="flex flex-col items-center gap-3 rounded-[26px] border-2 border-dashed border-border bg-card/60 px-6 py-12 text-center">
                   <div className="mascot-pop mascot-cheer">
-                    <Mascot size={52} blink={true} />
+                    <Mascot size={52} />
                   </div>
                   <p className="text-sm font-bold text-foreground">No rules yet</p>
                   <p className="max-w-[44ch] text-xs text-muted-foreground">

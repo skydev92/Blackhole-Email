@@ -2746,7 +2746,7 @@ function escapeHtml$1(value) {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 function page(res, status, title, message) {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml$1(title)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f3fc;color:#221d3a;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:420px;padding:32px;text-align:center}h1{margin:0 0 8px;font-size:22px}p{margin:0;color:#5f5a78}@media (prefers-color-scheme:dark){body{background:#13111c;color:#efeaff}p{color:#a9a3c4}}</style></head><body><main><h1>${escapeHtml$1(title)}</h1><p>${escapeHtml$1(message)}</p></main></body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml$1(title)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f3fc;color:#221d3a;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:420px;padding:32px;text-align:center}h1{margin:0 0 8px;font-size:22px}p{margin:0;color:#5f5a78}@media (prefers-color-scheme:dark){body{background:#242424;color:#ebebeb}p{color:#a0a0a0}}</style></head><body><main><h1>${escapeHtml$1(title)}</h1><p>${escapeHtml$1(message)}</p></main></body></html>`;
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", connection: "close" }).end(html);
 }
 function signInWithChatgpt({ open, appName, port = CALLBACK_PORT, send = fetchWithTimeout, signal }) {

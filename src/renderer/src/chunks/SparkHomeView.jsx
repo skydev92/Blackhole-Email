@@ -3876,7 +3876,7 @@ function GreetingMascot({ daypart, entering }) {
   const s = daypart === "evening";
   return (
     <div className={k("greeting-mascot relative shrink-0", entering && "mascot-pop")}>
-      {<Mascot size={60} mood={s ? "sleepy" : "idle"} blink={!s} />}
+      {<Mascot size={60} />}
       {s ? (
         jsxRuntime.jsx(SleepZzIndicator, {
           className: "top-1 -right-1 text-[14px]",
@@ -4009,7 +4009,7 @@ function PinnedFollowUpsCard({ threads, setAsideCount, onOpenThread, onOpenPins,
           ) : null}
           {threads.length <= PINNED_PREVIEW_LIMIT ? (
             <li className="mt-auto flex items-center justify-center gap-2 px-4 pt-6 pb-4 text-[11px] text-muted-foreground">
-              {<Mascot size={20} mood="happy" />}
+              {<Mascot size={20} />}
               Pin another email you need to come back to, and it waits here too.
             </li>
           ) : null}
@@ -4057,7 +4057,7 @@ function TodayEventsCard({ events, onOpenCalendar }) {
       }
       {events.length === 0 ? (
         <p className="flex items-center gap-2.5 px-4 pb-4 text-xs text-muted-foreground">
-          {<Mascot size={22} mood="happy" />}
+          {<Mascot size={22} />}
           No meetings on your calendar today.
         </p>
       ) : (
