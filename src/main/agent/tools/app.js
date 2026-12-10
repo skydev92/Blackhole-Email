@@ -139,7 +139,7 @@ export function appTools(ctx, registry) {
         call.requireAccount(args.accountId);
         await ctx.services.accounts.syncAccount(args.accountId);
         const account = call.store.getAccountById(args.accountId);
-        return { result: { accountId: args.accountId, syncStatus: account?.syncStatus ?? null, lastSyncedAt: account?.lastSyncedAt ?? null }, summary: `Synced: ${account?.syncStatus ?? "unknown"}.`, targets: [args.accountId] };
+        return { result: { accountId: args.accountId, syncStatus: account?.syncStatus ?? null, lastSyncedAt: account?.lastSyncedAt ? isoInZone(Date.parse(account.lastSyncedAt), call.zone) : null }, summary: `Synced: ${account?.syncStatus ?? "unknown"}.`, targets: [args.accountId] };
       }
     })
   ];

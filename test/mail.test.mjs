@@ -56,7 +56,7 @@ test("attachments are listed with the message and fetched separately under a cap
   const thread = app.addThread({ accountId, subject: "With file", attachments: [{ id: "att-1", filename: "note.txt", mimeType: "text/plain", sizeBytes: 16, contentBase64: bytes }] });
   const messageId = thread.messages[0].id;
   const msg = await agent.call("mail_get_message", { threadId: thread.id, messageId });
-  assert.equal(msg.message.attachments[0].name, "note.txt");
+  assert.equal(msg.message.attachments[0].content.name, "note.txt");
   assert.equal(msg.message.attachments[0].contentBase64, undefined);
   const got = await agent.call("mail_get_attachment", { threadId: thread.id, messageId, attachmentId: msg.message.attachments[0].id });
   assert.equal(Buffer.from(got.contentBase64, "base64").toString(), "hello attachment");

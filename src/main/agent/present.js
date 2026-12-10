@@ -1,5 +1,6 @@
 import { untrusted } from "./schemas.js";
 import { allDayDates, isoInZone, isZone, systemZone, wallClock, wallToInstant } from "./time.js";
+import { addressesIn, findScheduledMessage } from "../../shared/mail.js";
 
 /**
  * Turns stored records into the shapes agents get (implementation-plan.md §4). Text that came
@@ -31,7 +32,6 @@ function messageProvider(message, thread) {
   return { ...base, provider: threadProvider(thread).provider };
 }
 
-const splitAddresses = (raw) => (Array.isArray(raw) ? raw : String(raw ?? "").split(",")).map((s) => s.trim()).filter(Boolean);
 
 const QUIET_MAILBOXES = new Set(["trash", "spam", "sent", "drafts", "scheduled", "blocked"]);
 
@@ -43,11 +43,12 @@ export function waitingOnMe(thread) {
 
 export function deliveryOf(thread, message) {
   if (message?.deliveryStatus === "sending" || message?.deliveryStatus === "queued" || message?.deliveryStatus === "failed") return message.deliveryStatus;
-  if (thread.mailbox === "scheduled" && thread.scheduledSendAt) return "scheduled";
+  if (thread.mailbox === "scheduled" && message && findScheduledMessage(thread)?.id === message.id) return "scheduled";
   return "sent";
 }
 
-export function threadSummary(thread, version, zone) {
+/** `body`: whether the client may read what emails say; without it the snippet stays out. */
+export function threadSummary(thread, version, zone, { body = false } = {}) {
   const messages = thread.messages ?? [];
   const last = messages.at(-1);
   return {
@@ -76,27 +77,32 @@ export function threadSummary(thread, version, zone) {
     hasInvitation: Boolean(thread.calendarInvite),
     hasDraft: Boolean(thread.draft),
     urgency: thread.aiBrief?.urgency ?? null,
-    content: untrusted({ subject: thread.subject, senderName: thread.senderName, senderEmail: thread.senderEmail, snippet: thread.snippet }),
+    content: untrusted({ subject: thread.subject, senderName: thread.senderName, senderEmail: thread.senderEmail, ...body ? { snippet: thread.snippet } : {} }),
     providerRef: threadProvider(thread)
   };
 }
 
+/** A file on a message. Its name is the sender's text, so it sits in `content`. */
 export function attachmentOf(att, message, thread) {
   return {
     id: att.id,
     messageId: message.id,
     threadId: thread.id,
-    name: att.filename ?? "attachment",
     mimeType: att.mimeType ?? null,
     sizeBytes: att.sizeBytes ?? null,
     inline: Boolean(att.contentId),
-    contentId: att.contentId ?? null
+    contentId: att.contentId ?? null,
+    content: untrusted({ name: att.filename ?? "attachment" })
   };
 }
 
+/** A header's raw text, display names and all, as stored: a string or a list of them. */
+const rawHeader = (value) => (Array.isArray(value) ? value.join(", ") : value);
+
 /**
  * One message. `text` is its paragraphs when the client may read bodies; bodies past `maxChars`
- * from `offset` are cut and say so.
+ * from `offset` are cut and say so. Outside `content` the addresses are bare, parsed from the
+ * headers; the headers' own text, which the sender wrote, is inside it.
  */
 export function messageOf(message, thread, zone, { text, html, offset = 0, maxChars = BODY_CHARS } = {}) {
   const body = text ? text.join("\n\n") : null;
@@ -106,16 +112,21 @@ export function messageOf(message, thread, zone, { text, html, offset = 0, maxCh
     threadId: thread.id,
     sentAt: iso(message.sentAt, zone),
     isMe: Boolean(message.isMe),
-    from: { email: message.senderEmail ?? null },
-    to: splitAddresses(message.recipientEmail),
-    cc: splitAddresses(message.ccEmails),
-    bcc: splitAddresses(message.bccEmails),
-    replyTo: splitAddresses(message.replyTo),
+    from: { email: addressesIn(message.senderEmail)[0] ?? null },
+    to: addressesIn(rawHeader(message.recipientEmail)),
+    cc: addressesIn(rawHeader(message.ccEmails)),
+    bcc: addressesIn(rawHeader(message.bccEmails)),
+    replyTo: addressesIn(rawHeader(message.replyTo)),
     ...message.deliveryStatus ? { deliveryStatus: message.deliveryStatus } : {},
     ...message.deliveryError ? { deliveryError: message.deliveryError } : {},
     attachments: (message.attachments ?? []).map((a) => attachmentOf(a, message, thread)),
     content: untrusted({
       senderName: message.senderName,
+      senderEmail: message.senderEmail,
+      to: rawHeader(message.recipientEmail),
+      cc: rawHeader(message.ccEmails),
+      bcc: rawHeader(message.bccEmails),
+      replyTo: rawHeader(message.replyTo),
       subject: message.subject,
       ...cut !== null ? { body: cut } : {},
       ...html !== void 0 ? { html } : {}
@@ -136,9 +147,9 @@ export function draftOf(thread, zone) {
     accountId: d.accountId ?? thread.accountId,
     version: d.revision ?? 0,
     replyToMessageId: d.replyToMessageId ?? null,
-    to: splitAddresses(d.to),
-    cc: splitAddresses(d.cc),
-    bcc: splitAddresses(d.bcc),
+    to: addressesIn(rawHeader(d.to)),
+    cc: addressesIn(rawHeader(d.cc)),
+    bcc: addressesIn(rawHeader(d.bcc)),
     subject: d.subject ?? "",
     body: d.body ?? "",
     attachments: (d.attachments ?? []).map((a) => ({ id: a.id, name: a.filename, mimeType: a.mimeType ?? null, sizeBytes: a.sizeBytes ?? null })),
@@ -156,7 +167,7 @@ export function outgoingOf(thread, message, zone) {
     deliveryStatus: status,
     scheduledSendAt: iso(thread.scheduledSendAt, zone),
     failureReason: message?.deliveryError ?? null,
-    to: splitAddresses(message?.recipientEmail),
+    to: addressesIn(message?.recipientEmail),
     subject: message?.subject ?? thread.subject ?? "",
     sentAt: iso(message?.sentAt, zone)
   };
@@ -304,10 +315,11 @@ export function offerOf(offer, zone) {
   };
 }
 
+/** A contact. The name comes from what people put in their emails, so it sits in `content`. */
 export function contactOf(contact, domainStatus) {
   return {
     email: contact.email,
-    name: contact.name ?? null,
+    content: untrusted({ name: contact.name }),
     domain: contact.domain ?? null,
     isPriority: Boolean(contact.isPriority),
     status: contact.gatekeeperStatus ?? "unknown",

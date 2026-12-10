@@ -1,112 +1,19 @@
 import { getWindowState, centralControlApi, getIpcErrorMessage, formatMonthDayTime } from "../main.jsx";
-const QUOTED_STRING_PATTERN = /"(?:[^"\\]|\\.)*"/g,
-  EMAIL_ADDRESS_PATTERN = /<([^<>\s]+@[^<>\s]+)>|[^\s<>",;()[\]]+@[^\s<>",;()[\]]+/g;
-function parseEmailAddresses(e) {
-  const n = new Set(),
-    t = [];
-  for (const o of (e ?? "").replace(QUOTED_STRING_PATTERN, " ").matchAll(EMAIL_ADDRESS_PATTERN)) {
-    const s = (o[1] ?? o[0]).replace(/\.+$/, ""),
-      r = s.toLowerCase();
-    n.has(r) || (n.add(r), t.push(s));
-  }
-  return t;
-}
-function isMailerDaemonMessage(e) {
-  return /^(?:mailer-daemon|postmaster|microsoftexchange[0-9a-f]{32})@/i.test(e.senderEmail.trim());
-}
-function pickReplyTargetMessage(e) {
-  const n = e.filter((o) => !isMailerDaemonMessage(o)),
-    t = n.filter((o) => !o.deliveryStatus);
-  return t.findLast((o) => !o.isMe) ?? t.at(-1) ?? n.at(-1);
-}
-function isOwnMessage(e, n) {
-  const t = n.trim().toLowerCase();
-  return !!e.isMe || (t !== "" && e.senderEmail.trim().toLowerCase() === t);
-}
-function buildReplyRecipients(e, n, t) {
-  const o = new Set(n.own.map((h) => h.toLowerCase())),
-    s = (h) => !o.has(h.toLowerCase()),
-    r = isOwnMessage(e, n.address),
-    a = parseEmailAddresses(e.recipientEmail),
-    c = (e.ccEmails ?? []).flatMap((h) => parseEmailAddresses(h)),
-    i = r ? a : e.replyTo?.length ? e.replyTo : parseEmailAddresses(e.senderEmail),
-    u = i.filter(s).length ? i.filter(s) : i,
-    f = new Set(u.map((h) => h.toLowerCase())),
-    d = t ? (r ? c : [...a, ...c]) : [],
-    l = parseEmailAddresses(d.join(", ")).filter((h) => s(h) && !f.has(h.toLowerCase()));
-  return {
-    to: u.join(", "),
-    cc: l.join(", "),
-  };
-}
-function findMessagesFromRecipient(e, n, t) {
-  const o = parseEmailAddresses(e.to);
-  if (o.length !== 1) return [];
-  const s = o[0].toLowerCase();
-  return n.filter((r) => !isOwnMessage(r, t.address) && r.senderEmail.trim().toLowerCase() === s);
-}
-function listReplyToAddresses(e, n) {
-  return e.some((t) => !t.replyTo)
-    ? null
-    : [...new Set(e.map((t) => buildReplyRecipients(t, n, false).to.toLowerCase()))];
-}
+import {
+  addressesIn as parseEmailAddresses,
+  checkReply as inspectReplyDestination,
+  isDeliveryReport as isMailerDaemonMessage,
+  messageToAnswer as pickReplyTargetMessage,
+  replyAddresses as buildReplyRecipients,
+  sentFromItsAddress as findMessagesFromRecipient,
+  whereEachAsks as listReplyToAddresses,
+  writtenByMailbox as isOwnMessage,
+} from "../../../shared/mail.js";
 function findReplyTargetMessage(e, n, t) {
   const o = e.replyToMessageId ? n.find((r) => r.id === e.replyToMessageId) : undefined;
   if (o) return o;
   const s = findMessagesFromRecipient(e, n, t);
   if (!(s.length > 1 && listReplyToAddresses(s, t)?.length !== 1)) return s.at(-1);
-}
-function checkReplyDestination(e, n, t) {
-  if (e.toTyped || !n || isOwnMessage(n, t.address))
-    return {
-      found: "fine",
-    };
-  const o = parseEmailAddresses(e.to);
-  if (o.length !== 1 || o[0].toLowerCase() !== n.senderEmail.trim().toLowerCase())
-    return {
-      found: "fine",
-    };
-  if (isMailerDaemonMessage(n))
-    return {
-      found: "mail-server",
-      message: n,
-    };
-  if (!n.replyTo)
-    return {
-      found: "unknown",
-      messages: [n],
-    };
-  const s = buildReplyRecipients(n, t, false).to;
-  return s.toLowerCase() === o[0].toLowerCase()
-    ? {
-        found: "fine",
-      }
-    : {
-        found: "elsewhere",
-        message: n,
-        to: s,
-      };
-}
-function inspectReplyDestination(e, n, t) {
-  const o = e.replyToMessageId ? n.find((i) => i.id === e.replyToMessageId) : undefined;
-  if (o || e.toTyped) return checkReplyDestination(e, o, t);
-  const s = findMessagesFromRecipient(e, n, t),
-    r = s.at(-1);
-  if (s.length < 2 || !r || isMailerDaemonMessage(r)) return checkReplyDestination(e, r, t);
-  const a = s.filter((i) => !i.replyTo);
-  if (a.length)
-    return {
-      found: "unknown",
-      messages: a,
-    };
-  const c = listReplyToAddresses(s, t) ?? [];
-  return c.length === 1
-    ? checkReplyDestination(e, r, t)
-    : {
-        found: "which",
-        messages: s,
-        asks: c,
-      };
 }
 function mergeCcAddresses(e, n) {
   const t = new Set([...parseEmailAddresses(e.to), ...parseEmailAddresses(e.cc)].map((s) => s.toLowerCase())),

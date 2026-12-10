@@ -16,7 +16,7 @@ export function currentSource() {
 }
 
 export const JOURNAL_DAYS = 90;
-const IDEMPOTENCY_HOURS = 48;
+const IDEMPOTENCY_HOURS = 24;
 
 /** The tables agents need, made once by the migration "adding the tables for AI agents". */
 export function createAgentTables(db) {
@@ -293,23 +293,32 @@ export function latestChangeSeq(db) {
   return db.prepare("SELECT max(seq) AS seq FROM agent_changes").get()?.seq ?? 0;
 }
 
-export function rememberedResult(db, clientId, tool, key) {
-  const row = db.prepare("SELECT result FROM agent_idempotency WHERE client_id = ? AND tool = ? AND key = ?").get(clientId, tool, key);
-  return row ? JSON.parse(row.result) : null;
+const idempotencyCut = (now) => new Date(now - IDEMPOTENCY_HOURS * 36e5).toISOString();
+
+/**
+ * The result a call with this idempotency key returned in the last 24 hours, with the hash of the
+ * arguments it ran with; null when there is none. Rows written before the hash was kept have
+ * argsHash null.
+ */
+export function rememberedResult(db, clientId, tool, key, now = Date.now()) {
+  const row = db.prepare("SELECT result FROM agent_idempotency WHERE client_id = ? AND tool = ? AND key = ? AND created_at >= ?").get(clientId, tool, key, idempotencyCut(now));
+  if (!row) return null;
+  const stored = JSON.parse(row.result);
+  return stored?.argsHash !== void 0 && stored.outcome ? stored : { argsHash: null, outcome: stored };
 }
 
-export function rememberResult(db, clientId, tool, key, result) {
-  db.prepare("INSERT OR IGNORE INTO agent_idempotency (client_id, tool, key, result, created_at) VALUES (?, ?, ?, ?, ?)").run(
+export function rememberResult(db, clientId, tool, key, argsHash, outcome) {
+  db.prepare("INSERT OR REPLACE INTO agent_idempotency (client_id, tool, key, result, created_at) VALUES (?, ?, ?, ?, ?)").run(
     clientId,
     tool,
     key,
-    JSON.stringify(result),
+    JSON.stringify({ argsHash, outcome }),
     new Date().toISOString()
   );
 }
 
 /**
- * Drops journal and audit rows past 90 days, idempotency keys past 48 hours, spent approvals and
+ * Drops journal and audit rows past 90 days, idempotency keys past 24 hours, spent approvals and
  * tokens, and the versions of records that are gone and have left nothing in the journal.
  */
 export function pruneAgentData(db, now = Date.now()) {
@@ -322,7 +331,7 @@ export function pruneAgentData(db, now = Date.now()) {
     ).run(entity);
   }
   db.prepare("DELETE FROM agent_audit WHERE at < ?").run(journalCut);
-  db.prepare("DELETE FROM agent_idempotency WHERE created_at < ?").run(new Date(now - IDEMPOTENCY_HOURS * 36e5).toISOString());
+  db.prepare("DELETE FROM agent_idempotency WHERE created_at < ?").run(idempotencyCut(now));
   db.prepare("DELETE FROM agent_approvals WHERE expires_at < ?").run(new Date(now - 864e5).toISOString());
   db.prepare("DELETE FROM agent_tokens WHERE expires_at < ?").run(now);
 }

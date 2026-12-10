@@ -24,6 +24,7 @@ import { AgentError, agentErrorFrom, notFound, UNTRUSTED_NOTE } from "./schemas.
 import { makeCall } from "./call.js";
 import { runAs, rememberedResult, rememberResult, readChanges, latestChangeSeq } from "./changes.js";
 import { RateLimiter } from "./limits.js";
+import { approvalArgsHash } from "./approvals.js";
 import { PROMPTS } from "./prompts.js";
 import { eventOf, threadSummary, messageOf, calendarZone } from "./present.js";
 
@@ -54,6 +55,7 @@ export class AgentServer {
     this.audit = audit;
     this.port = port;
     this.limits = new RateLimiter(limits);
+    this.inFlight = new Map();
     this.sessions = new Map();
     this.calls = new Set();
     this.http = null;
@@ -241,7 +243,7 @@ export class AgentServer {
   }
 
   /**
-   * One tool call, end to end: grant, scope, rate limit, input, approval, idempotency, the work
+   * One tool call, end to end: grant, scope, input, idempotency, approval, rate limit, the work
    * itself under the agent's name, the window refresh, and the audit row. Every failure comes back
    * as `{ error: { code, message, retryable } }` with isError set.
    */
@@ -269,33 +271,35 @@ export class AgentServer {
       }
       const args = parsed.data;
       for (const extra of tool.extraScopes?.(args, call) ?? []) call.requireScope(extra);
-      const wait = this.limits.take(client.id, tool.kind);
-      if (wait) throw new AgentError("rate_limited", `Too many ${tool.kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
-      const outcome = await runAs(call.source, async () => {
-        if (tool.idempotent && args.idempotencyKey) {
-          const earlier = rememberedResult(this.ctx.store.db, client.id, name, args.idempotencyKey);
-          if (earlier) return { ...earlier, replayed: true };
-        }
+      // Approval first, then the rate limit, then the run: only a call that runs counts, and an
+      // approval is spent only when its run succeeds.
+      const work = async () => {
         const need = tool.approval ? await tool.approval(args, call) : null;
-        if (need) {
-          if (args.approvalId) {
-            approvalId = args.approvalId;
-            this.approvals.consume({ approvalId: args.approvalId, client, tool: name, args });
-          } else {
-            const approval = this.approvals.request({ client, tool: name, args, summary: need.summary, details: need.details });
-            approvalId = approval.id;
-            targets = need.targets ?? [];
-            throw new AgentError("approval_required", `${need.summary} This needs the user’s approval in Blackhole Email. Ask them to approve it there, then call approvals_get or repeat this call with approvalId.`, {
-              approvalId: approval.id,
-              expiresAt: approval.expiresAt,
-              summary: need.summary
-            });
-          }
+        const held = need && args.approvalId ? this.approvals.hold({ approvalId: args.approvalId, client, tool: name, args, fingerprint: need.fingerprint }) : null;
+        if (need) approvalId = args.approvalId ?? null;
+        if (need && !held) {
+          const approval = this.approvals.request({ client, tool: name, args, summary: need.summary, details: need.details, fingerprint: need.fingerprint });
+          approvalId = approval.id;
+          targets = need.targets ?? [];
+          const changed = args.approvalId ? "What the user approved changed since, so that approval no longer counts. " : "";
+          throw new AgentError("approval_required", `${changed}${need.summary} This needs the user’s approval in Blackhole Email. Ask them to approve it there, then call approvals_get or repeat this call with approvalId.`, {
+            approvalId: approval.id,
+            expiresAt: approval.expiresAt,
+            summary: need.summary
+          });
         }
-        const done = await tool.run(args, call);
-        if (tool.idempotent && args.idempotencyKey) rememberResult(this.ctx.store.db, client.id, name, args.idempotencyKey, done);
-        return done;
-      });
+        try {
+          const wait = this.limits.take(client.id, tool.kind);
+          if (wait) throw new AgentError("rate_limited", `Too many ${tool.kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
+          const done = await tool.run(args, call);
+          if (held) this.approvals.release(held.id, { spent: true });
+          return done;
+        } catch (err) {
+          if (held) this.approvals.release(held.id, { spent: false });
+          throw err;
+        }
+      };
+      const outcome = await runAs(call.source, () => (tool.idempotent && args.idempotencyKey ? this.once(client.id, name, args, work) : work()));
       targets = outcome.targets ?? targets;
       if (tool.kind !== "read" && !outcome.replayed) {
         this.ctx.sendChanges();
@@ -314,6 +318,34 @@ export class AgentServer {
       const body = { error: error.toJSON() };
       // No structuredContent: clients check it against the tool's output schema even on errors.
       return { isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}\n${JSON.stringify(body)}` }] };
+    }
+  }
+
+  /**
+   * Runs a call with an idempotency key once. A repeat within 24 hours with the same arguments
+   * gets the first result back; with other arguments it is refused. A repeat that arrives while
+   * the first still runs waits for it.
+   */
+  async once(clientId, name, args, work) {
+    const db = this.ctx.store.db;
+    const argsHash = approvalArgsHash(name, args);
+    const flight = JSON.stringify([clientId, name, args.idempotencyKey]);
+    await this.inFlight.get(flight)?.catch(() => void 0);
+    const earlier = rememberedResult(db, clientId, name, args.idempotencyKey);
+    if (earlier) {
+      if (earlier.argsHash !== null && earlier.argsHash !== argsHash) {
+        throw new AgentError("invalid_input", "That idempotencyKey was used with different arguments. Use a new key for a new action.");
+      }
+      return { ...earlier.outcome, replayed: true };
+    }
+    const running = work();
+    this.inFlight.set(flight, running);
+    try {
+      const done = await running;
+      rememberResult(db, clientId, name, args.idempotencyKey, argsHash, done);
+      return done;
+    } finally {
+      if (this.inFlight.get(flight) === running) this.inFlight.delete(flight);
     }
   }
 
@@ -393,10 +425,11 @@ function resourceOf({ kind, id, scope }, call) {
   if (kind === "thread") {
     const thread = call.thread(id);
     const zone = calendarZone(call.settings);
-    const texts = call.hasScope("mail:read:body") ? call.store.getThreadText(thread.id) : {};
+    const body = call.hasScope("mail:read:body");
+    const texts = body ? call.store.getThreadText(thread.id) : {};
     return {
-      ...threadSummary(thread, call.version("thread", thread.id), zone),
-      messages: thread.messages.map((msg) => messageOf(msg, thread, zone, call.hasScope("mail:read:body") ? { text: texts[msg.id] ?? [] } : {}))
+      ...threadSummary(thread, call.version("thread", thread.id), zone, { body }),
+      messages: thread.messages.map((msg) => messageOf(msg, thread, zone, body ? { text: texts[msg.id] ?? [] } : {}))
     };
   }
   const event = call.event(id);

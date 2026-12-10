@@ -26,10 +26,10 @@ export function jobTools() {
       scope: "jobs:write",
       input: { jobId: z.string(), status: z.string().optional(), stage: z.string().optional(), notes: z.string().optional(), interviewAt: z.string().optional(), threadId: z.string().optional(), eventId: z.string().optional() }
     }),
-    full({ name: "jobs_remove", kind: "write", title: "Remove a job", description: "Removes a job. Needs approval. Full edition only.", scope: "jobs:write", annotations: { destructiveHint: true }, approval: () => ({ summary: "Remove a job." }), input: { jobId: z.string(), approvalId: z.string().optional() } }),
+    full({ name: "jobs_remove", kind: "write", title: "Remove a job", description: "Removes a job. Needs approval. Full edition only.", scope: "jobs:write", annotations: { destructiveHint: true }, approval: unavailable, input: { jobId: z.string(), approvalId: z.string().optional() } }),
     full({ name: "queue_list", title: "List the mail queue", description: "Addresses queued for mailing. Full edition only.", scope: "jobs:read", input: {} }),
     full({ name: "queue_add", kind: "write", title: "Queue an address", description: "Adds an address to the mail queue. Full edition only.", scope: "jobs:write", input: { email: z.string(), pageUrl: z.string().optional() } }),
     full({ name: "queue_remove", kind: "write", title: "Unqueue an address", description: "Removes an address from the mail queue. Full edition only.", scope: "jobs:write", input: { email: z.string() } }),
-    full({ name: "queue_send", kind: "send", title: "Send the mail queue", description: "Sends queued mail. Needs approval. Full edition only.", scope: "mail:send", approval: () => ({ summary: "Send the mail queue." }), input: { approvalId: z.string().optional() } })
+    full({ name: "queue_send", kind: "send", title: "Send the mail queue", description: "Sends queued mail. Needs approval. Full edition only.", scope: "mail:send", approval: unavailable, input: { approvalId: z.string().optional() } })
   ];
 }
