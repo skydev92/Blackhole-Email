@@ -16,7 +16,7 @@ The agent is a program the user chose to run, but what it reads can be hostile. 
 - Each request must come from a loopback address. Others get 403 before any routing (`AgentServer.guard`).
 - The `Host` header must name the loopback endpoint. A browser `Origin` header must be absent or name the loopback endpoint. This blocks DNS rebinding and calls from web pages (`bad_origin`, 403).
 - Request bodies are capped at 1 MB.
-- The server runs inside the app's main process. It starts only when **Allow AI agents** is on, and it stops when the switch is turned off or the app quits. The live address is in `agent-endpoint.json` in the app's data folder, readable only by the user (mode 0600). The file is removed when the server stops.
+- The server runs inside the app's main process. **Allow AI agents** is on by default, so the server starts with the app. It still answers only requests that carry a token or a signed-in client you approved. It stops when the switch is turned off or the app quits. The live address is in `agent-endpoint.json` in the app's data folder, readable only by the user (mode 0600). The file is removed when the server stops.
 - The server uses the app's open database. No other process opens the SQLite file.
 
 ## Signing in
@@ -27,7 +27,7 @@ Two ways, both bound to this server.
 
 - The server publishes protected-resource metadata (RFC 9728) and authorization-server metadata (RFC 8414). A request with no token gets 401 with a `WWW-Authenticate` header that points at the metadata.
 - Clients register themselves (RFC 7591). PKCE with S256 is required. Plain is refused.
-- Consent happens in the Blackhole Email window, not in a browser login. The authorize page in the browser only says "Approve “name” in Blackhole Email" and waits. The window shows the client's name, the host it signs in through (its redirect address), the scopes it asked for, and the accounts. No account is ticked by default. The user picks accounts and scopes, then Allow or Deny. A consent request expires after 10 minutes.
+- Consent happens in the Blackhole Email window, not in a browser login. The authorize page in the browser only says "Approve “name” in Blackhole Email" and waits. The window shows the client's name, the host it signs in through (its redirect address), the scopes it asked for, and the accounts. Every account is ticked by default, along with the scopes the client asked for. The user can untick any of them, then selects Allow or Deny. A consent request expires after 10 minutes.
 - Access tokens last 1 hour. Refresh tokens last 30 days and work once: each refresh issues a new pair.
 - Tokens are audience-bound (RFC 8707). A token issued for another resource is refused, and a token request for a resource other than this server's `/mcp` is refused.
 - A client secret, when a client registers one, is stored encrypted with `encryptSecret`, the app's keychain-backed vault.
