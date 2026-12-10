@@ -793,8 +793,8 @@ function queueableEmail(text2) {
 }
 const WINDOWS_APP = {
   name: "Blackhole Email",
-  appId: "com.centralcontrol.desktop",
-  folder: "central-control"
+  appId: "com.blackhole.email",
+  folder: "blackhole-email"
 };
 function editionOf(lite) {
   return { lite, name: "Blackhole Email" };
@@ -1607,7 +1607,7 @@ const CODEX_START_TIMEOUT_MS = 6e4;
 const CURSOR_DATA_DIR = ".cursor-data";
 const WARM_IDLE_MS = 10 * 6e4;
 const KILL_GRACE_MS = 5e3;
-const AI_WORK_ROOT = join(tmpdir(), "central-control-ai");
+const AI_WORK_ROOT = join(tmpdir(), "blackhole-email-ai");
 function toolDir(name) {
   const dir = join(AI_WORK_ROOT, name);
   mkdirSync(dir, { recursive: true });
@@ -4691,7 +4691,7 @@ function describeUpdateError(err, downloading = false) {
 }
 // One automatic backup per UTC day, named by that day and taken from 00:00 UTC on. Copies more than a
 // week old are deleted, but only once today's copy exists, so failing backups never leave none.
-const AUTOMATIC_BACKUP = /^central-control-(\d{4}-\d{2}-\d{2})\.sqlite$/;
+const AUTOMATIC_BACKUP = /^blackhole-email-(\d{4}-\d{2}-\d{2})\.sqlite$/;
 const BACKUP_KEEP_DAYS = 7;
 const BACKUP_CHECK_MS = 15 * 6e4;
 function backupFolder(userData) {
@@ -4717,7 +4717,7 @@ async function backUpIfDue(copyTo, folder2, now2 = Date.now()) {
   let file = null;
   if (!automaticBackups(folder2).some((backup2) => backup2.day === today)) {
     await mkdir(folder2, { recursive: true });
-    file = join(folder2, `central-control-${today}.sqlite`);
+    file = join(folder2, `blackhole-email-${today}.sqlite`);
     const partial = `${file}.partial`;
     await rm(partial, { force: true });
     try {
@@ -26973,7 +26973,7 @@ function signInNotice(help, from) {
   };
 }
 const APP_USER_MODEL_ID$1 = WINDOWS_APP.appId;
-const APP_IDS_USED = /* @__PURE__ */ new Set([APP_USER_MODEL_ID$1, "com.centralcontrol.spark"]);
+const APP_IDS_USED = /* @__PURE__ */ new Set([APP_USER_MODEL_ID$1]);
 function installedAppPath() {
   const localAppData = process.env.LOCALAPPDATA ?? join(app.getPath("home"), "AppData", "Local");
   const exe = join(localAppData, "Programs", WINDOWS_APP.folder, `${WINDOWS_APP.name}.exe`);
@@ -27630,7 +27630,7 @@ function startMacSwap(swap) {
   try {
     spawn(
       "/bin/sh",
-      ["-c", MAC_SWAP_SCRIPT, "central-control-update", String(swap.pid), swap.target, swap.staged, swap.reopen ? "1" : "0"],
+      ["-c", MAC_SWAP_SCRIPT, "blackhole-email-update", String(swap.pid), swap.target, swap.staged, swap.reopen ? "1" : "0"],
       { detached: true, stdio: ["ignore", out, out] }
     ).unref();
   } finally {
@@ -27860,7 +27860,7 @@ async function watchedDownload(updater, progress, whole) {
   }
 }
 function macEngine() {
-  const folder2 = join(homedir(), "Library", "Caches", "central-control-updater");
+  const folder2 = join(homedir(), "Library", "Caches", "blackhole-email-updater");
   let staged = null;
   return {
     async fetch(found, progress) {
@@ -28613,8 +28613,8 @@ app.whenReady().then(async () => {
   }
   ensureNotificationShortcut(APP_USER_MODEL_ID);
   trustSystemCertificates();
-  setRequestSender(proxyAwareSender(session.fromPartition("central-control-network")));
-  const dbPath = join(app.getPath("userData"), "central-control.sqlite");
+  setRequestSender(proxyAwareSender(session.fromPartition("blackhole-email-network")));
+  const dbPath = join(app.getPath("userData"), "blackhole-email.sqlite");
   cockpitDb = withSlowCallLog(
     timed("opening the mail database", () => new LocalCockpitDatabase(dbPath)),
     "db"

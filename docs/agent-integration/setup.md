@@ -101,7 +101,7 @@ Open Claude Desktop's settings, then **Developer → Edit Config**, and add:
       "env": {
         "ELECTRON_RUN_AS_NODE": "1",
         "BLACKHOLE_MCP_TOKEN": "YOUR_TOKEN",
-        "BLACKHOLE_ENDPOINT_FILE": "/Users/you/Library/Application Support/central-control/agent-endpoint.json"
+        "BLACKHOLE_ENDPOINT_FILE": "/Users/you/Library/Application Support/blackhole-email/agent-endpoint.json"
       }
     }
   }
@@ -122,7 +122,7 @@ Then quit and reopen Claude Desktop.
 
 Claude Desktop chats don't read a skills folder, so you upload the skills there. See [Downloading the skills](#downloading-the-skills).
 
-The bridge finds the server address in `agent-endpoint.json` in the app's data folder (on a Mac, `~/Library/Application Support/central-control/`). To point it elsewhere, set `BLACKHOLE_ENDPOINT_FILE` to another endpoint file, or `BLACKHOLE_MCP_URL` to the address. If the app isn't running or the switch is off, the bridge answers with an error that says so, instead of hanging. An endpoint file left behind by an app that is no longer running counts as not running. Before it sends your token, the bridge checks that the server at that address is the app that wrote the file. A server that fails the check counts as not running too. The bridge doesn't check an address you set in `BLACKHOLE_MCP_URL`, so set it only to an address you trust. When the app restarts, the bridge connects again and keeps its subscriptions.
+The bridge finds the server address in `agent-endpoint.json` in the app's data folder (on a Mac, `~/Library/Application Support/blackhole-email/`). To point it elsewhere, set `BLACKHOLE_ENDPOINT_FILE` to another endpoint file, or `BLACKHOLE_MCP_URL` to the address. If the app isn't running or the switch is off, the bridge answers with an error that says so, instead of hanging. An endpoint file left behind by an app that is no longer running counts as not running. Before it sends your token, the bridge checks that the server at that address is the app that wrote the file. A server that fails the check counts as not running too. The bridge doesn't check an address you set in `BLACKHOLE_MCP_URL`, so set it only to an address you trust. When the app restarts, the bridge connects again and keeps its subscriptions.
 
 You can run the bridge with Node.js too:
 
@@ -190,7 +190,7 @@ To try this without touching real mail, run the development sandbox. It uses dem
 npm run debug
 ```
 
-**Allow AI agents** is on by default in the sandbox too. Its endpoint file is in the sandbox data folder, so for the bridge set `BLACKHOLE_ENDPOINT_FILE` to `.harness/dev/central-control/agent-endpoint.json`. Demo accounts send nothing over the network. A send from a demo account finishes at once, so there is no 10-second undo window.
+**Allow AI agents** is on by default in the sandbox too. Its endpoint file is in the sandbox data folder, so for the bridge set `BLACKHOLE_ENDPOINT_FILE` to `.harness/dev/blackhole-email/agent-endpoint.json`. Demo accounts send nothing over the network. A send from a demo account finishes at once, so there is no 10-second undo window.
 
 ## Troubleshooting
 

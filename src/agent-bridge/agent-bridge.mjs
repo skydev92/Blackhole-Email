@@ -18,7 +18,7 @@ const NOT_RUNNING =
   "Blackhole Email isn’t running, or Allow AI agents is off. Open the app and turn it on in Settings → AI Agent Integrations, then try again.";
 /** How long the app may take to answer the challenge: its main process can be busy with a sync. */
 const CHALLENGE_MS = 10_000;
-const APP_FOLDERS = ["Blackhole Email", "central-control"];
+const APP_FOLDERS = ["blackhole-email"];
 
 function dataFolders() {
   if (process.platform === "darwin") return APP_FOLDERS.map((n) => join(homedir(), "Library", "Application Support", n));
