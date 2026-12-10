@@ -1,0 +1,33 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { openApp, ALL_SCOPES } from "./support/app.mjs";
+
+let app, real;
+before(async () => {
+  app = await openApp();
+  real = await app.addRealAccount();
+});
+after(() => app?.close());
+
+const mail = (n) => ({ accountId: real, to: [`person${n}@outside.test`], subject: `Note ${n}`, body: "Hello" });
+const waiting = (clientId) => app.integration.requests().approvals.filter((a) => a.clientId === clientId && a.status === "pending");
+
+test("asking again for the same send returns the request already waiting", async () => {
+  const agent = await app.connect({ scopes: ALL_SCOPES });
+  const first = await agent.fails("mail_send_email", mail(1));
+  const again = await agent.fails("mail_send_email", mail(1));
+  assert.equal(first.code, "approval_required");
+  assert.equal(again.details.approvalId, first.details.approvalId);
+  assert.equal(waiting(agent.id).length, 1);
+});
+
+test("an agent can't pile up more than 5 requests waiting for the user", async () => {
+  const agent = await app.connect({ scopes: ALL_SCOPES });
+  for (let n = 1; n <= 5; n++) assert.equal((await agent.fails("mail_send_email", mail(n))).code, "approval_required");
+  const sixth = await agent.fails("mail_send_email", mail(6));
+  assert.equal(sixth.code, "rate_limited");
+  assert.ok(sixth.details.retryAfterSeconds > 0);
+  assert.equal(waiting(agent.id).length, 5);
+  app.integration.decideApproval(waiting(agent.id)[0].id, false);
+  assert.equal((await agent.fails("mail_send_email", mail(6))).code, "approval_required", "an answer frees a place");
+});
