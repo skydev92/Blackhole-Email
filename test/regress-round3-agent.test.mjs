@@ -226,3 +226,16 @@ test("the first Add to Claude Desktop over a config that has a blackhole entry w
   assert.deepEqual(JSON.parse(text), withoutToken(desktopConfig(before)), "the rest of the old config is kept");
   assert.equal(statSync(out.backupPath).mode & 0o777, 0o600);
 });
+
+test("the bridge waits for an app that is slow to answer the challenge, as during a large sync", async () => {
+  const { verifiedEndpointUrl } = await import("../src/agent-bridge/agent-bridge.mjs");
+  const { createHmac } = await import("node:crypto");
+  const file = join(app.dir, "slow-endpoint.json");
+  writeFileSync(file, JSON.stringify({ url: "http://127.0.0.1:1/mcp", pid: process.pid, instance: "slow-instance" }));
+  const slowApp = (url, { signal }) => new Promise((resolve, reject) => {
+    const nonce = new URL(url).searchParams.get("nonce");
+    const timer = setTimeout(() => resolve(new Response(JSON.stringify({ proof: createHmac("sha256", "slow-instance").update(nonce).digest("base64url") }))), 3000);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); });
+  });
+  assert.equal(await verifiedEndpointUrl({ BLACKHOLE_ENDPOINT_FILE: file }, slowApp), "http://127.0.0.1:1/mcp");
+});
