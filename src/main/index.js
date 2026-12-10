@@ -22834,7 +22834,14 @@ ${me.displayName || email.split("@")[0]}`,
   await db.connectAccount(account, secret2);
   return runFirstSync(db, account, () => syncMicrosoftAccount(db, account, secret2));
 }
-async function syncAccountsOrchestrator(db, target) {
+/**
+ * Syncs one account or all. Whoever starts it (the window, connecting an account, an agent or the
+ * timer), what a sync brings in is the sync's doing in the change journal.
+ */
+function syncAccountsOrchestrator(db, target) {
+  return runAs("sync", () => syncAccounts(db, target));
+}
+async function syncAccounts(db, target) {
   const accounts = target === "all" ? db.getAllAccounts() : [db.getAccountById(target)].filter((a) => Boolean(a));
   const allNewArrivals = [];
   let reached = 0;
@@ -23689,7 +23696,7 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     await updateImapPassword(db, accountId, password);
     host.sendChanges();
     host.flushOutbox();
-    void host.inSyncTurn(() => runAs("sync", () => syncAccountsOrchestrator(db, accountId))).then(() => host.sendChanges()).catch(() => void 0);
+    void host.inSyncTurn(() => syncAccountsOrchestrator(db, accountId)).then(() => host.sendChanges()).catch(() => void 0);
   });
   handleIpc("cockpit:connect-imap", async (_e, input) => {
     try {
