@@ -79,3 +79,36 @@ test("the calendar tools load without the app's main file", () => {
   const unwanted = loaded.filter((url) => url.endsWith("/src/main/index.js") || url.includes("/node_modules/electron/") || url.startsWith("failed:"));
   assert.deepEqual(unwanted, [], "the tools load, and neither the app's main file nor electron comes with them");
 });
+
+const weeklyTitles = async () => (await agent.call("calendar_list_events", { from: "2036-05-01", to: "2036-06-10", limit: 50 })).events
+  .map((e) => ({ id: e.id, title: e.content.title }))
+  .filter((e) => /Standup|Mine/.test(e.title));
+
+test("undo of a series change is refused when the user changed one of its times since", async () => {
+  await agent.call("calendar_create_event", { accountId, title: "Standup", start: "2036-05-05T10:00:00Z", recurrence: { freq: "weekly", count: 4 } });
+  const [, second] = await weeklyTitles();
+  const changed = await agent.call("calendar_update_event", { eventId: second.id, scope: "whole_series", title: "Standup (new room)" });
+
+  // The user retitles one time in the window before the agent undoes.
+  const times = await weeklyTitles();
+  app.services.calendar.updateEvent({ id: times[2].id, patch: { title: "Mine now" } });
+
+  const refused = await agent.fails("calendar_undo", { undoToken: changed.undoToken });
+  assert.equal(refused?.code, "version_conflict", JSON.stringify(refused));
+  assert.ok((await weeklyTitles()).some((t) => t.title === "Mine now"), "the user's edit stays");
+});
+
+test("undo of a one-event change survives a sync that only reorders its attendees", async () => {
+  const made = await agent.call("calendar_create_event", { accountId, title: "Pairing", start: "2036-03-09T10:00:00Z" });
+  const stored = app.db.getCalendarEvent(made.event.id);
+  insertEventPayload({ ...stored, attendees: ["b@outside.test", "a@outside.test"] });
+  const changed = await agent.call("calendar_update_event", { eventId: made.event.id, alertMinutes: [5] });
+  const now = app.db.getCalendarEvent(made.event.id);
+  insertEventPayload({ ...now, attendees: [...now.attendees].reverse() });
+  await agent.call("calendar_undo", { undoToken: changed.undoToken });
+  assert.equal(app.db.getCalendarEvent(made.event.id).alertMinutes?.length ?? 0, 0, "the alert was taken back");
+});
+
+function insertEventPayload(event) {
+  app.db.db.prepare("UPDATE calendar_events SET payload = ? WHERE id = ?").run(JSON.stringify(event), event.id);
+}
