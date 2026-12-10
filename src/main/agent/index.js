@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AgentAuth, DEFAULT_SCOPES, SCOPES, SCOPE_LABELS } from "./auth.js";
 import { Approvals } from "./approvals.js";
 import { AuditLog } from "./audit.js";
@@ -17,6 +17,7 @@ import { contactTools } from "./tools/contacts.js";
 import { ruleTools } from "./tools/rules.js";
 import { profileTools } from "./tools/profiles.js";
 import { jobTools } from "./tools/jobs.js";
+import { zipFiles } from "./zip.js";
 
 const SETTINGS_KEY = "agent_settings";
 export const DEFAULT_WORKING_HOURS = { days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00" };
@@ -27,6 +28,13 @@ export const SKILL_TARGETS = {
   claude: { label: "Claude Code", folder: () => join(homedir(), ".claude", "skills") },
   codex: { label: "Codex", folder: () => join(process.env.CODEX_HOME || join(homedir(), ".codex"), "skills") }
 };
+
+/** Where Claude Desktop keeps its list of local MCP servers. */
+export function claudeDesktopConfigPath(platform = process.platform) {
+  if (platform === "darwin") return join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json");
+  if (platform === "win32") return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "Claude", "claude_desktop_config.json");
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "Claude", "claude_desktop_config.json");
+}
 
 /** The integration's own settings, kept apart from the app's settings, which agents can't change. */
 export function readAgentSettings(db) {
@@ -282,6 +290,43 @@ export function createAgentIntegration(ctx) {
     return { folder, installed };
   }
 
+  /** Every skill in one ZIP, as `<name>/SKILL.md`: unzipped into a skills folder, each is ready to use. */
+  async function skillsZip() {
+    const names = await skills();
+    if (names.length === 0) throw new Error("This copy of the app has no skills to download.");
+    const files = await Promise.all(names.map(async (name) => ({ path: `${name}/SKILL.md`, data: await readFile(join(ctx.paths.skills, name, "SKILL.md")) })));
+    return { names, zip: zipFiles(files) };
+  }
+
+  /**
+   * Adds this app as the "blackhole" server in Claude Desktop's config, through the stdio bridge,
+   * keeping every other server. The old file is copied beside it first.
+   */
+  async function connectClaudeDesktop(token) {
+    if (auth.authenticate(token).error) throw new Error("That token isn’t valid any more. Make a new one and try again.");
+    const configPath = ctx.paths.claudeDesktopConfig ?? claudeDesktopConfigPath();
+    const old = await readFile(configPath, "utf8").catch((err) => (err.code === "ENOENT" ? null : Promise.reject(err)));
+    let config = {};
+    if (old?.trim()) {
+      try {
+        config = JSON.parse(old);
+      } catch {
+        throw new Error(`Claude Desktop’s config at ${configPath} isn’t valid JSON, so it was left alone. Fix or remove it, then try again.`);
+      }
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(`Claude Desktop’s config at ${configPath} isn’t a JSON object, so it was left alone.`);
+    }
+    const env = { BLACKHOLE_MCP_TOKEN: token, BLACKHOLE_ENDPOINT_FILE: endpointFile };
+    const server = ctx.paths.executable
+      ? { command: ctx.paths.executable, args: [ctx.paths.bridge], env: { ELECTRON_RUN_AS_NODE: "1", ...env } }
+      : { command: "node", args: [ctx.paths.bridge], env };
+    const updated = { ...config, mcpServers: { ...config.mcpServers, blackhole: server } };
+    await mkdir(dirname(configPath), { recursive: true });
+    const backupPath = old === null ? null : `${configPath}.blackhole-backup`;
+    if (backupPath) await writeFile(backupPath, old);
+    await writeFile(configPath, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+    return { configPath, backupPath, replaced: Boolean(config.mcpServers?.blackhole) };
+  }
+
   const skillText = async (name) => {
     if (!(await skills()).includes(name)) throw new Error("There’s no skill by that name.");
     return readFile(join(ctx.paths.skills, name, "SKILL.md"), "utf8");
@@ -327,6 +372,8 @@ export function createAgentIntegration(ctx) {
     skills,
     skillText,
     installSkills,
+    skillsZip,
+    connectClaudeDesktop,
     updateClient(id, edit) {
       const accounts = new Set(ctx.store.getAllAccounts().map((a) => a.id));
       if (Array.isArray(edit?.accountIds) && edit.accountIds.some((a) => !accounts.has(a))) throw new Error("That account isn’t in the app.");

@@ -95,6 +95,10 @@ Open Claude Desktop's settings, then **Developer → Edit Config**, and add:
 
 Settings shows this block with the right paths for your computer. Restart Claude Desktop after saving.
 
+To skip the editing, pick **Claude Desktop** under **Set up** after making a token, and select **Add to Claude Desktop**. The app adds the `blackhole` server to Claude Desktop's config and keeps every other server in it. It saves the previous file next to it as `claude_desktop_config.json.blackhole-backup`. Then quit and reopen Claude Desktop.
+
+Claude Desktop chats don't read a skills folder, so you upload the skills there. See [Downloading the skills](#downloading-the-skills).
+
 The bridge finds the server address in `agent-endpoint.json` in the app's data folder (on a Mac, `~/Library/Application Support/Blackhole Email/`). To point it elsewhere, set `BLACKHOLE_ENDPOINT_FILE` to another endpoint file, or `BLACKHOLE_MCP_URL` to the address. If the app isn't running or the switch is off, the bridge answers with an error that says so, instead of hanging.
 
 You can run the bridge with Node.js too:
@@ -102,6 +106,15 @@ You can run the bridge with Node.js too:
 ```bash
 BLACKHOLE_MCP_TOKEN="YOUR_TOKEN" node "/Applications/Blackhole Email.app/Contents/Resources/agent-bridge/agent-bridge.mjs"
 ```
+
+## Downloading the skills
+
+To keep a copy of the skills, or to move them to another app or computer, select **Download skills (.zip)** under **Agent skills**. The app saves `blackhole-email-skills.zip`, in Downloads unless you pick another place, and shows it in Finder. Inside, each skill is a folder with its `SKILL.md`, for example `inbox-triage/SKILL.md`.
+
+- **Codex or Claude Code:** unzip it into `~/.codex/skills` or `~/.claude/skills`. **Install for Codex** and **Install for Claude Code** do the same in one click.
+- **Claude Desktop:** in **Customize → Skills**, select **+**, then **Upload a skill**. Claude Desktop takes one skill per ZIP, so zip each skill folder on its own and upload them all. Every skill starts by reading `blackhole-email-basics`, so include that one.
+
+To copy one skill's text, select its name under **Agent skills**.
 
 ## Check that it works
 

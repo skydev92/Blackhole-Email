@@ -227,7 +227,16 @@ function snippets(state, token) {
 function SetupCard({ state, token }) {
   const list = snippets(state, token),
     [chosen, setChosen] = React.useState(list[0].id),
-    shown = list.find((s) => s.id === chosen) ?? list[0];
+    [message, setMessage] = React.useState(null),
+    shown = list.find((s) => s.id === chosen) ?? list[0],
+    connectDesktop = async () => {
+      try {
+        const out = await centralControlApi.agentConnectClaudeDesktop(token);
+        setMessage({ error: false, text: `${out.replaced ? "Updated" : "Added"} Blackhole Email in ${out.configPath}. Quit and reopen Claude Desktop to connect.` });
+      } catch (err) {
+        setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t change Claude Desktop’s config") });
+      }
+    };
   return (
     <div className={CARD_CLASS}>
       <div className="flex flex-wrap items-center gap-2">
@@ -253,6 +262,18 @@ function SetupCard({ state, token }) {
       <p className="text-[11px] text-muted-foreground">{shown.note}</p>
       <pre className={CODE_CLASS}>{shown.text}</pre>
       {!token ? <p className="text-[11px] text-muted-foreground">Make a token below and it’s filled in here.</p> : null}
+      {shown.id === "claude-desktop" && token ? (
+        <div>
+          <AppButton type="button" size="sm" variant="outline" onClick={connectDesktop}>
+            Add to Claude Desktop
+          </AppButton>
+        </div>
+      ) : null}
+      {message ? (
+        <p role={message.error ? "alert" : "status"} className={message.error ? ERROR_CLASS : NOTE_CLASS}>
+          {message.text}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -638,7 +659,15 @@ function SkillsCard({ state }) {
     } catch (err) {
       setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t install the skills") });
     }
-  };
+  },
+    download = async () => {
+      try {
+        const out = await centralControlApi.agentDownloadSkills();
+        if (out) setMessage({ error: false, text: `Saved ${out.count} skills to ${out.file}.` });
+      } catch (err) {
+        setMessage({ error: true, text: getIpcErrorMessage(err, "Couldn’t save the skills") });
+      }
+    };
   return (
     <div className={CARD_CLASS}>
       <span className="text-xs font-semibold text-foreground">Agent skills</span>
@@ -652,6 +681,9 @@ function SkillsCard({ state }) {
             Install for {t.label}
           </AppButton>
         ))}
+        <AppButton type="button" size="sm" variant="outline" title="Every skill in one ZIP file" onClick={download}>
+          Download skills (.zip)
+        </AppButton>
       </div>
       {skills.length ? (
         <ul className="flex flex-wrap gap-1 text-[11px]">

@@ -115,6 +115,14 @@ How it works:
 - HTML is sanitized before it is returned: no scripts, event handlers, forms or remote content.
 - Reading mail never triggers an action. Each write is a separate call that the scopes and approvals above govern.
 
+## Files the Settings page writes
+
+The Settings page writes outside the app's own data folder only when you select a button:
+
+- **Install for Claude Code** and **Install for Codex** copy the skills into `~/.claude/skills` and the Codex skills folder.
+- **Download skills (.zip)** saves one ZIP of the skills where you pick.
+- **Add to Claude Desktop** changes Claude Desktop's `claude_desktop_config.json`. It adds or updates only the `blackhole` server, keeps the rest, and saves the old file as `claude_desktop_config.json.blackhole-backup`. If the file isn't valid JSON, it is left alone. The token is written into that file as plain text, because Claude Desktop passes it to the bridge. A config the app creates is readable by your user account only.
+
 ## Audit log
 
 - Every call is logged: time, client, tool, scope, the ids it touched, the result or error code, and the approval id. Bodies, arguments and tokens are not logged.

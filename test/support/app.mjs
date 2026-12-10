@@ -29,7 +29,7 @@ export async function openApp({ edition = "lite" } = {}) {
     notify: (opts) => notified.push(opts),
     vault: { encrypt: async (s) => `sealed:${Buffer.from(s).toString("base64")}`, decrypt: async (c) => ({ value: Buffer.from(c.slice(7), "base64").toString() }) },
     undoSendMs: 1e4,
-    paths: { userData: dir, exports: join(dir, "exports"), skills: join(ROOT, "agent-skills"), bridge: join(ROOT, "src/agent-bridge/agent-bridge.mjs") }
+    paths: { userData: dir, exports: join(dir, "exports"), skills: join(ROOT, "agent-skills"), bridge: join(ROOT, "src/agent-bridge/agent-bridge.mjs"), claudeDesktopConfig: join(dir, "Claude", "claude_desktop_config.json") }
   });
   await integration.saveSettings({ enabled: true });
   const clients = [];
