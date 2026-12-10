@@ -6571,7 +6571,6 @@ async function updateAppSettings(e) {
   }
 }
 const createAccountsSlice = (e, t) => ({
-  jobSearchFocusProfileId: null,
   weatherRefreshing: false,
   aiSortAskAccountId: null,
   connectImap: async (o) => {
@@ -6724,13 +6723,6 @@ const createAccountsSlice = (e, t) => ({
   restoreDemoData: async () => {
     (await t().bootstrap(await centralControlApi.restoreDemoAccounts()),
       t().showUndoBanner("Restored Spark sample accounts"));
-  },
-  focusJobSearchProfile: (o) => {
-    e({
-      surface: "home",
-      settingsOpen: false,
-      jobSearchFocusProfileId: o,
-    });
   },
   saveCandidateProfile: async (o) => {
     const r = await centralControlApi.saveProfile(o);
@@ -6952,11 +6944,9 @@ const createAccountsSlice = (e, t) => ({
   deleteCandidateProfile: async (o) => {
     const r = t().profiles.find((c) => c.id === o);
     if (!r) return;
-    const s = t().profiles.indexOf(r),
-      l = t().jobSearchFocusProfileId === o;
+    const s = t().profiles.indexOf(r);
     e((c) => ({
       profiles: c.profiles.filter((f) => f.id !== o),
-      jobSearchFocusProfileId: c.jobSearchFocusProfileId === o ? null : c.jobSearchFocusProfileId,
     }));
     try {
       await centralControlApi.deleteProfile(o);
@@ -6965,11 +6955,6 @@ const createAccountsSlice = (e, t) => ({
         profiles: f.profiles.some((h) => h.id === o)
           ? f.profiles
           : f.profiles.toSpliced(Math.min(s, f.profiles.length), 0, r),
-        ...(l && f.jobSearchFocusProfileId === null
-          ? {
-              jobSearchFocusProfileId: o,
-            }
-          : {}),
       })),
         t().showUndoBanner(getIpcErrorMessage(c, `Couldn’t delete “${r.name}”`)));
       return;
