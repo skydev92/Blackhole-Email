@@ -2560,7 +2560,7 @@ function ProfilesSettingsPanel() {
               }
             </div>
             <p className="text-[11px] text-muted-foreground">
-              {"Without a key, Central Control confirms addresses for free via the"}{" "}
+              {"Without a key, Blackhole Email confirms addresses for free via the"}{" "}
               <span className="font-medium text-foreground/85">US Census Geocoder</span>
               {" &"} <span className="font-medium text-foreground/85">OpenStreetMap</span>
               {" (no card required). Add a Google Maps key anytime to use Google Address Validation instead."}

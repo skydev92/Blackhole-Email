@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <mask id="crescent">
+      <rect width="256" height="256" fill="#fff"/>
+      <circle cx="142" cy="123" r="79" fill="#000"/>
+    </mask>
+  </defs>
+  <g transform="translate(100 100) scale(3.21875)">
+    <rect width="256" height="256" rx="55" fill="#cb4c3b"/>
+    <circle cx="127" cy="131" r="91" fill="#fdf7f0" mask="url(#crescent)"/>
+    <rect x="84" y="84" width="114" height="78" rx="11" fill="#fdf7f0"/>
+    <polyline points="89,95 141,129 193,95" fill="none" stroke="#cb4c3b" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

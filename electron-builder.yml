@@ -1,6 +1,6 @@
 appId: com.centralcontrol.desktop
-productName: Central Control
-copyright: Copyright © 2026 Central Control
+productName: Blackhole Email
+copyright: Copyright © 2026 Blackhole Email
 directories:
   output: release
   buildResources: build
@@ -17,12 +17,12 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   minimumSystemVersion: "13.0"
-  artifactName: Central-Control-Lite-${version}-${arch}.${ext}
+  artifactName: Blackhole-Email-${version}-${arch}.${ext}
   target:
     - dmg
     - zip
 dmg:
-  artifactName: Central-Control-Lite-${version}-${arch}.${ext}
+  artifactName: Blackhole-Email-${version}-${arch}.${ext}
 publish:
   provider: github
   owner: chainworld007

@@ -752,12 +752,12 @@ function queueableEmail(text2) {
   return EMAIL_ADDRESS$1.test(email) ? email : null;
 }
 const WINDOWS_APP = {
-  name: "Central Control",
+  name: "Blackhole Email",
   appId: "com.centralcontrol.desktop",
   folder: "central-control"
 };
 function editionOf(lite) {
-  return { lite, name: "Central Control Lite" };
+  return { lite, name: "Blackhole Email" };
 }
 const SENDER_LOGO_SCHEME = "cc-logo";
 const PERSONAL_MAIL_DOMAINS = /* @__PURE__ */ new Set([
@@ -1567,7 +1567,7 @@ function toolDir(name) {
   mkdirSync(dir, { recursive: true });
   return dir;
 }
-const CLAUDE_SYSTEM_PROMPT = "You are the AI assistant inside Central Control, a desktop email app. Reply with plain text only.";
+const CLAUDE_SYSTEM_PROMPT = "You are the AI assistant inside Blackhole Email, a desktop email app. Reply with plain text only.";
 const CLAUDE_ENV = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
 const CLI_COMMANDS = {
   "claude-cli": "claude",
@@ -1958,7 +1958,7 @@ class CodexAppServer {
       )
     );
     this.ready = this.request("initialize", {
-      clientInfo: { name: "central_control", title: "Central Control", version: "0.1.0" }
+      clientInfo: { name: "central_control", title: "Blackhole Email", version: "0.1.0" }
     }).then(() => this.send({ method: "initialized", params: {} }));
     this.ready.catch(() => void 0);
   }
@@ -2005,7 +2005,7 @@ class CodexAppServer {
       return;
     }
     if (message.method && message.id !== void 0) {
-      this.send({ id: message.id, error: { code: -32601, message: "Not supported by Central Control." } });
+      this.send({ id: message.id, error: { code: -32601, message: "Not supported by Blackhole Email." } });
       return;
     }
     if (message.id !== void 0) {
@@ -3126,7 +3126,7 @@ async function callAiApi(opts) {
           Authorization: `Bearer ${opts.apiKey}`,
           "Content-Type": "application/json",
           // Names the app in the key's activity on openrouter.ai.
-          "X-Title": "Central Control"
+          "X-Title": "Blackhole Email"
         },
         body: JSON.stringify({
           model: opts.model,
@@ -7097,7 +7097,7 @@ ${acc.email}`
       accountId: "acc-bob-primary",
       subject: "Workspace Sync Summary · 12 mailboxes healthy",
       snippet: "All OAuth tokens verified locally via DPAPI safeStorage.",
-      senderName: "Central Control Sync",
+      senderName: "Blackhole Email Sync",
       senderEmail: "local@central-control.app",
       senderInitials: "CC",
       senderColor: "#6D28D9",
@@ -7110,7 +7110,7 @@ ${acc.email}`
         {
           id: "msg-bob-1",
           threadId: "thr-bob-security",
-          senderName: "Central Control Sync",
+          senderName: "Blackhole Email Sync",
           senderEmail: "local@central-control.app",
           senderInitials: "CC",
           senderColor: "#6D28D9",
@@ -10965,7 +10965,7 @@ class ProtectedStorageUnavailableError extends Error {
   constructor(doing = "save") {
     const store = protectedStoreName();
     super(
-      doing === "save" ? `It wasn’t saved: ${store}, which keeps sign-ins, keys and passwords safe on this computer, isn’t available right now. Restart Central Control and try again.` : `The saved sign-in can’t be opened yet: ${store} isn’t available right now. It’s tried again shortly; restarting Central Control can help.`
+      doing === "save" ? `It wasn’t saved: ${store}, which keeps sign-ins, keys and passwords safe on this computer, isn’t available right now. Restart Blackhole Email and try again.` : `The saved sign-in can’t be opened yet: ${store} isn’t available right now. It’s tried again shortly; restarting Blackhole Email can help.`
     );
     this.name = "ProtectedStorageUnavailableError";
   }
@@ -13117,7 +13117,7 @@ function buildItipRsvpReplyIcs(opts) {
   return [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//Central Control//Spark Engine//EN",
+    "PRODID:-//Blackhole Email//Spark Engine//EN",
     "CALSCALE:GREGORIAN",
     "METHOD:REPLY",
     "BEGIN:VEVENT",
@@ -13331,7 +13331,7 @@ class ProxyStore {
       } catch (err) {
         if (err instanceof ProtectedStorageUnavailableError) {
           throw new Error(
-            `The proxies weren’t exported: their passwords can’t be opened while ${protectedStoreName()} isn’t available. Restart Central Control and try again.`,
+            `The proxies weren’t exported: their passwords can’t be opened while ${protectedStoreName()} isn’t available. Restart Blackhole Email and try again.`,
             { cause: err }
           );
         }
@@ -17233,7 +17233,7 @@ const APP_VERSION_META = "app_version";
 class NewerDatabaseError extends Error {
   constructor() {
     super(
-      "Your mail was saved by a newer version of Central Control, so this older version left it as it is. Install the newest version to open it."
+      "Your mail was saved by a newer version of Blackhole Email, so this older version left it as it is. Install the newest version to open it."
     );
     this.name = "NewerDatabaseError";
   }
@@ -17586,7 +17586,7 @@ class LocalCockpitDatabase extends MailStore {
   }
   fillJournal;
   applicationJournal() {
-    throw Error("Open this application in Central Control Full.");
+    throw Error("Open this application in the full edition of Blackhole Email.");
   }
   updateJob(id, changes) {
     return this.jobs.updateJob(id, changes);
@@ -19121,7 +19121,7 @@ function isUnauthorized(err) {
   return err instanceof HttpStatusError && err.status === 401;
 }
 function signInEndedMessage(provider) {
-  return `${provider} signed this account out of Central Control. Sign in again to get its new mail.`;
+  return `${provider} signed this account out of Blackhole Email. Sign in again to get its new mail.`;
 }
 let signInNeededListener = null;
 function onSignInNeeded(listener) {
@@ -22082,8 +22082,8 @@ async function runLoopbackOAuthPkce(opts) {
     });
   });
 }
-const SIGN_IN_DONE_PAGE = '<html><body style="font-family:system-ui;padding:40px;text-align:center"><h2>You’re signed in</h2><p>Central Control is finishing up. You can close this tab.</p></body></html>';
-const SIGN_IN_CANCELLED_PAGE = '<html><body style="font-family:system-ui;padding:40px;text-align:center"><h2>Sign-in did not complete</h2><p>Close this tab and check the message in Central Control.</p></body></html>';
+const SIGN_IN_DONE_PAGE = '<html><body style="font-family:system-ui;padding:40px;text-align:center"><h2>You’re signed in</h2><p>Blackhole Email is finishing up. You can close this tab.</p></body></html>';
+const SIGN_IN_CANCELLED_PAGE = '<html><body style="font-family:system-ui;padding:40px;text-align:center"><h2>Sign-in did not complete</h2><p>Close this tab and check the message in Blackhole Email.</p></body></html>';
 const CONNECTION_RETRY_STEPS_MS = [6e4, 12e4, 18e4];
 class ConnectionState {
   constructor(now2 = Date.now) {
@@ -22325,7 +22325,7 @@ async function connectOAuthAccountAndSync(db, input, hooks = {}) {
     const granted = new Set(tokens22.scope?.split(" ") ?? GOOGLE_DATA_SCOPES);
     if (GOOGLE_DATA_SCOPES.some((scope) => !granted.has(scope))) {
       throw new PermanentFailure(
-        "Google didn’t give Central Control all the access it needs. Click Continue with Google again and tick every box on Google’s permission page (or “Select all”)."
+        "Google didn’t give Blackhole Email all the access it needs. Click Continue with Google again and tick every box on Google’s permission page (or “Select all”)."
       );
     }
     const profRes = await withConnectionRetry(
@@ -22370,7 +22370,7 @@ ${prof.name || email2.split("@")[0]}`,
   const microsoftClient = microsoftOAuthClient(settings);
   if (!microsoftClient) {
     throw new Error(
-      "Microsoft sign-in isn’t available yet: this copy of Central Control has no Microsoft app ID. Add it to .env.local (see .env.example), then restart the app."
+      "Microsoft sign-in isn’t available yet: this copy of Blackhole Email has no Microsoft app ID. Add it to .env.local (see .env.example), then restart the app."
     );
   }
   const msClientId = microsoftClient.clientId;
@@ -23518,7 +23518,7 @@ function buildAssistantPrompt(m) {
     timeZone: m.timeZone
   }).format(m.now);
   const system = [
-    "You are +ai, the assistant in Central Control, a desktop app for email and calendar used during an active job search.",
+    "You are +ai, the assistant in Blackhole Email, a desktop app for email and calendar used during an active job search.",
     "Answer from the calendar events and emails below and from our conversation so far. If they don’t hold the answer, say so plainly. Never invent emails, people, companies, dates or times.",
     "How to write the answer:",
     "- Start with the direct answer in one short sentence.",
@@ -24067,7 +24067,7 @@ function buildHolidayPrompt(request) {
   });
   return {
     system: [
-      "You describe holidays and observances for the calendar in Central Control, an email and calendar app used during a job search.",
+      "You describe holidays and observances for the calendar in Blackhole Email, an email and calendar app used during a job search.",
       "Write plain English text: no headings, lists, Markdown or emoji. Leave out anything you are not sure is true."
     ].join("\n"),
     user: [
@@ -27272,7 +27272,7 @@ async function stageMacApp(zip, into, version) {
   const staged = join(into, `${WINDOWS_APP.name}.app`);
   const plist = join(staged, "Contents", "Info.plist");
   const read = async (key2) => (await run("/usr/libexec/PlistBuddy", ["-c", `Print :${key2}`, plist])).stdout.trim();
-  if (await read("CFBundleIdentifier") !== WINDOWS_APP.appId) throw new Error("The download isn’t Central Control");
+  if (await read("CFBundleIdentifier") !== WINDOWS_APP.appId) throw new Error("The download isn’t Blackhole Email");
   const unpacked = await read("CFBundleShortVersionString");
   if (unpacked !== version) throw new Error(`The download is version ${unpacked}, not ${version}`);
   await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", staged]);
@@ -28105,7 +28105,7 @@ function registerIpcHandlers(db) {
     notifications.showSignInNotification(
       { kind: "code", code: String(randomInt(1e5, 1e6)) },
       {
-        senderName: "Central Control",
+        senderName: "Blackhole Email",
         senderEmail: "A test",
         subject: "Copy code puts the code on the clipboard",
         sentAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -28275,7 +28275,7 @@ app.whenReady().then(async () => {
     const provider = account.provider === "outlook" ? "Microsoft" : "Google";
     notifications.notify("problem", {
       title: `Sign in again · ${account.email}`,
-      body: `${provider} signed this account out, so its new mail isn’t arriving. Open Central Control and choose Sign in again.`
+      body: `${provider} signed this account out, so its new mail isn’t arriving. Open Blackhole Email and choose Sign in again.`
     });
     if (cockpitDb) sendChangesToRenderer(cockpitDb);
   });

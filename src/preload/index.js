@@ -287,7 +287,7 @@ const shared = {
   }
 };
 function liteStandIns() {
-  const fails = () => Promise.reject(new Error("That’s in Central Control, not Central Control Lite."));
+  const fails = () => Promise.reject(new Error("That’s only in the full edition of Blackhole Email."));
   return Object.fromEntries(
     FULL_ONLY_CALLS.map((name) => [
       name,

@@ -5125,7 +5125,7 @@ const unavailableBridgeApi = new Proxy(
         if (!(typeof t != "string" || t === "then"))
           return /^on[A-Z]/.test(t)
             ? () => () => {}
-            : () => Promise.reject(new Error("Central Control didn’t start properly. Close it and open it again."));
+            : () => Promise.reject(new Error("Blackhole Email didn’t start properly. Close it and open it again."));
       },
     },
   ),
@@ -5874,7 +5874,7 @@ function describeUpdateStatus(e, t = new Date()) {
       if (e.unsupported === "move")
         return {
           tone: "news",
-          text: `Version ${e.version} is out. Put Central Control in Applications to have it update itself.`,
+          text: `Version ${e.version} is out. Put Blackhole Email in Applications to have it update itself.`,
         };
       if (!e.error)
         return {
@@ -8884,7 +8884,7 @@ function saveSidebarState(e) {
 function getAppBranding(e) {
   return {
     lite: e,
-    name: "Central Control Lite",
+    name: "Blackhole Email",
   };
 }
 const liteHiddenSurfaces = new Set(["browser", "jobs"]),
@@ -20152,7 +20152,7 @@ function ThreadReadingPane() {
                             ? `Not sent${V.deliveryError ? `: ${V.deliveryError}` : ""}`
                             : V.deliveryStatus === "sending"
                               ? "Sending…"
-                              : "Waiting to send. Central Control will retry automatically."}
+                              : "Waiting to send. Blackhole Email will retry automatically."}
                         </span>
                         {V.deliveryStatus === "failed" && (
                           <button

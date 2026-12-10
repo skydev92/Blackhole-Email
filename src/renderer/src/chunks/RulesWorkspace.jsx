@@ -272,7 +272,7 @@ const PILL_BUTTON_CLASS =
     },
   ],
   NOTIFICATION_SETTINGS_PATH = IS_MAC
-    ? "System Settings › Notifications › Central Control"
+    ? "System Settings › Notifications › Blackhole Email"
     : "Windows Settings › System › Notifications",
   codeKindLabels = {
     code: "Codes",
@@ -345,7 +345,7 @@ function NotificationsSection() {
           <p className="text-xs text-muted-foreground">
             {PLATFORM_NAME}
             {
-              " notifications from Central Control. While they’re on, problems such as an email that couldn’t be sent always show, whichever mailbox they’re in, and AI sorting that needs attention is said again every 3 minutes until it’s working."
+              " notifications from Blackhole Email. While they’re on, problems such as an email that couldn’t be sent always show, whichever mailbox they’re in, and AI sorting that needs attention is said again every 3 minutes until it’s working."
             }
           </p>
         </div>
@@ -1344,7 +1344,7 @@ function RulesWorkspace() {
               }
               <p className="flex items-start gap-2 px-1 text-[11px] leading-relaxed text-foreground/70">
                 <ShieldCheck aria-hidden="true" className="mt-px size-3.5 shrink-0 text-success" />
-                <span>Central Control keeps its copy of your mail, rules and AI results on this PC.</span>
+                <span>Blackhole Email keeps its copy of your mail, rules and AI results on this PC.</span>
               </p>
             </aside>
           </div>

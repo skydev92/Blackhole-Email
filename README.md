@@ -1,6 +1,10 @@
-# Central Control Lite
+# Blackhole Email
 
-Source recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (version 3.4.1). Building this project produces the same app: bundle id `com.centralcontrol.desktop`, product name `Central Control`, universal (arm64 and x86_64), ad-hoc signed, updating from GitHub `chainworld007/Central-Control-Releases` on the `lite` channel.
+Source recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (Central Control Lite 3.4.1), then renamed to Blackhole Email with a new icon (`build/icon.svg`, rendered to `build/icon.icns` by `tools/render-icon.cjs`) and a red primary color (`#cb4c3b`; the primary family was recolored with `tools/retint.py`). The bundle id `com.centralcontrol.desktop`, the data folder `central-control` and the keychain entry are unchanged, so existing mail and sign-ins carry over. Builds are universal (arm64 and x86_64), ad-hoc signed, and update from GitHub `chainworld007/Central-Control-Releases` on the `lite` channel.
+
+An installed Central Control 3.4.1 cannot update itself to a Blackhole Email build: its updater looks for `Central Control.app` inside the zip. Install the DMG once by hand; later updates work.
+
+`tools/verify-against-app.sh` compares against the installed Central Control 3.4.1, so since the rename it reports differences in the main process, Info.plist, icon and update files.
 
 ## Layout
 
@@ -11,7 +15,7 @@ Source recovered on 2026-12-09 from the installed `/Applications/Central Control
 | `src/renderer/index.html` | Renderer page with the boot splash and CSP. |
 | `src/renderer/src/main.jsx` | UI entry: app shell, store (`useAppStore`, zustand slices), shared components and helpers. About 22,000 lines. |
 | `src/renderer/src/chunks/*.jsx` | Lazy-loaded views (`SparkHomeView`, `SparkCalendarView`, `SparkSettingsModal`, `SparkComposerDock`, `RulesWorkspace`, `AiAssistantPanel`, …) and the small modules they share. |
-| `src/renderer/src/styles/` | Compiled Tailwind CSS from 3.4.1 and the Nunito font files. |
+| `src/renderer/src/styles/` | Compiled Tailwind CSS from 3.4.1 (theme colors edited) and the Nunito font files. |
 
 UI libraries come from npm at the versions that shipped: React 19.3.1, radix-ui 1.8.1, Motion 12.43.0, zustand 5.1.0, cmdk 1.1.1, lucide-react 1.74.0, react-resizable-panels 4.22.0, @tanstack/react-virtual 3.14.26, DOMPurify 3.4.18, tailwind-merge 3.7.0, clsx, class-variance-authority. They are devDependencies because Vite bundles them into the renderer.
 
@@ -34,7 +38,7 @@ npm run dist
 ```
 
 - `npm run build` builds main, preload and renderer into `out-lite/`.
-- `npm run dist` packages `release/mac-universal/Central Control.app`, plus `release/Central-Control-Lite-<version>-universal.dmg`, `.zip` and `lite-mac.yml`.
+- `npm run dist` packages `release/mac-universal/Blackhole Email.app`, plus `release/Blackhole-Email-<version>-universal.dmg`, `.zip` and `lite-mac.yml`.
 - `npm run release` also publishes to the GitHub releases repo. It needs `GH_TOKEN`.
 
 Running the built app (`npm start` or the packaged app) uses the same data folder as the installed app, `~/Library/Application Support/central-control`, and syncs and sends from your real mailboxes. While the installed app is open, a second copy quits at once.
