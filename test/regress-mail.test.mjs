@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openApp, ALL_SCOPES } from "./support/app.mjs";
-import { pruneAgentData } from "../src/main/agent/changes.js";
+import { currentSource, pruneAgentData } from "../src/main/agent/changes.js";
 
 let app, agent, real;
 before(async () => {
@@ -154,4 +154,165 @@ test("an approved scheduled send isn't refused as time passes before the retry",
   await sleep(2000);
   const sent = await agent.call("mail_schedule_send", { ...args, approvalId });
   assert.equal(sent.deliveryStatus, "scheduled");
+});
+
+// Sending, scheduling, undo and the outbox.
+
+const inHour = () => new Date(Date.now() + 3600e3).toISOString();
+
+async function approved(client, name, args) {
+  const approvalId = await approve(client, name, args);
+  return client.call(name, { ...args, approvalId });
+}
+
+test("cancel_scheduled refuses a received message's id and deletes nothing", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Sched" });
+  const s = await approved(agent, "mail_schedule_send", { accountId: real, to: ["sender@outside.test"], subject: "Re: Sched", body: "later", replyToThreadId: thr.id, scheduledSendAt: inHour() });
+  const res = await agent.raw("mail_cancel_scheduled", { threadId: thr.id, messageId: `${thr.id}-m1` });
+  assert.ok(res.isError || res.structuredContent.cancelled === false, "not cancelled");
+  const after = app.db.getThreadById(thr.id);
+  assert.ok(after.messages.some((m) => m.id === `${thr.id}-m1`), "the received message is still there");
+  assert.ok(after.messages.some((m) => m.id === s.messageId), "the scheduled reply is still there");
+  assert.equal(after.mailbox, "scheduled");
+});
+
+test("cancelling a scheduled reply takes the conversation out of Scheduled", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Sched2" });
+  const s = await approved(agent, "mail_schedule_send", { accountId: real, to: ["sender@outside.test"], subject: "Re: Sched2", body: "later", replyToThreadId: thr.id, scheduledSendAt: inHour() });
+  const r = await agent.call("mail_cancel_scheduled", { threadId: thr.id, messageId: s.messageId });
+  assert.equal(r.cancelled, true);
+  const after = app.db.getThreadById(thr.id);
+  assert.notEqual(after.mailbox, "scheduled");
+  assert.equal(after.scheduledSendAt ?? null, null);
+  assert.equal(after.messages.some((m) => m.id === s.messageId), false);
+  assert.ok(after.draft, "the words are kept as a draft");
+});
+
+test("cancel_scheduled without a message id cancels the scheduled reply, not the last message", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Sched3" });
+  const s = await approved(agent, "mail_schedule_send", { accountId: real, to: ["sender@outside.test"], subject: "Re: Sched3", body: "later", replyToThreadId: thr.id, scheduledSendAt: inHour() });
+  const t = app.db.getThreadById(thr.id);
+  t.messages.push({ ...t.messages[0], id: `${thr.id}-m9`, sentAt: new Date(Date.now() + 7200e3).toISOString() });
+  app.db.insertThreadWithFts(t);
+  const r = await agent.call("mail_cancel_scheduled", { threadId: thr.id });
+  assert.equal(r.cancelled, true);
+  const after = app.db.getThreadById(thr.id);
+  assert.equal(after.messages.some((m) => m.id === s.messageId), false);
+  assert.ok(after.messages.some((m) => m.id === `${thr.id}-m9`), "the newer received message stays");
+});
+
+test("a reply through mail_send_email leaves the user's draft on the thread", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Has draft" });
+  await app.services.mail.saveDraft({ threadId: thr.id, accountId: real, to: "sender@outside.test", subject: "Re: Has draft", body: "User's half-written reply", attachments: [] });
+  await approved(agent, "mail_send_email", { accountId: real, to: ["sender@outside.test"], subject: "Re: Has draft", body: "Agent reply", replyToThreadId: thr.id });
+  assert.equal(app.db.getThreadById(thr.id).draft?.body, "User's half-written reply");
+});
+
+test("undo send and cancel scheduled keep the signature on the draft", async () => {
+  const sig = await app.addRealAccount("acc-sig", "sig@real.test");
+  app.db.upsertAccount({ ...app.db.getAccountById(sig), signature: "Best,\nSig" });
+  const signer = await app.connect({ scopes: ALL_SCOPES, name: "Signer" });
+  const sent = await approved(signer, "mail_send_email", { accountId: sig, to: ["x@outside.test"], subject: "Sig undo", body: "Hello there", includeSignature: true });
+  await signer.call("mail_undo_send", { threadId: sent.threadId, messageId: sent.messageId });
+  const undone = app.db.db.prepare("SELECT id FROM threads WHERE json_extract(payload, '$.draft.subject') = 'Sig undo'").get();
+  assert.notEqual(app.db.getThreadById(undone.id).draft.includeSignature, false);
+  const thr = app.addThread({ accountId: sig, subject: "Sig sched" });
+  const s = await approved(signer, "mail_schedule_send", { accountId: sig, to: ["sender@outside.test"], subject: "Re: Sig sched", body: "later", replyToThreadId: thr.id, includeSignature: true, scheduledSendAt: inHour() });
+  await signer.call("mail_cancel_scheduled", { threadId: thr.id, messageId: s.messageId });
+  assert.notEqual(app.db.getThreadById(thr.id).draft.includeSignature, false);
+});
+
+test("mail_retry_send refuses an email that hasn't failed", async () => {
+  const sent = await approved(agent, "mail_send_email", { accountId: real, to: ["x@outside.test"], subject: "Retry held", body: "b" });
+  app.db.setMessageDeliveryStatus(sent.threadId, sent.messageId, "queued");
+  assert.equal((await agent.fails("mail_retry_send", { threadId: sent.threadId, messageId: sent.messageId }))?.code, "invalid_input");
+});
+
+test("the outbox lists a failed reply after a newer message arrives", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Fail hide" });
+  const s = await approved(agent, "mail_send_email", { accountId: real, to: ["sender@outside.test"], subject: "Re: Fail hide", body: "b", replyToThreadId: thr.id });
+  app.db.setMessageDeliveryStatus(s.threadId, s.messageId, "failed", { error: "boom" });
+  const t = app.db.getThreadById(thr.id);
+  t.messages.push({ ...t.messages[0], id: `${thr.id}-m2`, sentAt: new Date(Date.now() + 1000).toISOString() });
+  app.db.insertThreadWithFts(t);
+  const out = await agent.call("mail_list_outbox", { status: "failed", limit: 200 });
+  assert.ok(out.outgoing.some((o) => o.messageId === s.messageId));
+});
+
+test("moving to trash unpins, as the window does", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Pinned then trashed" });
+  await agent.call("mail_pin", { threadIds: [thr.id] });
+  await agent.call("mail_move_to_trash", { threadIds: [thr.id] });
+  assert.equal(Boolean(app.db.getThreadById(thr.id).isPinned), false);
+});
+
+test("an app refusal that can't succeed on retry isn't retryable", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Two scheduled" });
+  await approved(agent, "mail_schedule_send", { accountId: real, to: ["sender@outside.test"], subject: "Re: Two", body: "one", replyToThreadId: thr.id, scheduledSendAt: inHour() });
+  const args = { accountId: real, to: ["sender@outside.test"], subject: "Re: Two", body: "two", replyToThreadId: thr.id, scheduledSendAt: new Date(Date.now() + 7200e3).toISOString() };
+  const approvalId = await approve(agent, "mail_schedule_send", args);
+  const second = await agent.fails("mail_schedule_send", { ...args, approvalId });
+  assert.equal(second?.retryable, false, JSON.stringify(second));
+});
+
+test("hasAttachments ignores a draft's files", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Draft with file" });
+  await app.services.mail.saveDraft({ threadId: thr.id, accountId: real, to: "sender@outside.test", subject: "Re", body: "x", attachments: [{ id: "att-d1", filename: "d.txt", mimeType: "text/plain", sizeBytes: 1, contentBase64: "eA==" }] });
+  const listed = await agent.call("mail_list_threads", { hasAttachments: true, limit: 200 });
+  assert.equal(listed.threads.some((t) => t.id === thr.id), false);
+});
+
+// AI tools.
+
+test("mail_generate_brief returns the brief it wrote, and reports a failure as an error", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Brief me" });
+  const original = app.services.ai.threadBrief;
+  try {
+    app.services.ai.threadBrief = async (id) => ({ thread: { ...app.db.getThreadById(id), aiBrief: { oneLiner: "They want a call.", urgency: "timely", actionItems: [] } } });
+    const done = await agent.call("mail_generate_brief", { threadId: thr.id });
+    assert.equal(done.brief?.content?.oneLiner, "They want a call.");
+    app.services.ai.threadBrief = async () => ({ thread: null, error: "Claude couldn't summarize this: no key" });
+    assert.equal((await agent.fails("mail_generate_brief", { threadId: thr.id }))?.code, "provider_error");
+  } finally {
+    app.services.ai.threadBrief = original;
+  }
+});
+
+test("mail_ai_assist on a conversation needs mail:read:body", async () => {
+  const thr = app.addThread({ accountId: real, subject: "Assist" });
+  const drafter = await app.connect({ scopes: ["mail:read", "mail:draft"], name: "Drafter" });
+  assert.equal((await drafter.fails("mail_ai_assist", { threadId: thr.id, mode: "reply" }))?.code, "forbidden_scope");
+});
+
+// Accounts and editions.
+
+test("accounts_sync runs as a sync and reports lastSyncedAt in the call's zone", async () => {
+  const demo = app.accounts().find((a) => a.authMode === "demo" || !a.authMode);
+  const seen = [];
+  const original = app.db.updateAccount;
+  app.db.updateAccount = function (...a) {
+    seen.push(currentSource());
+    return original.apply(this, a);
+  };
+  let synced;
+  try {
+    synced = await agent.call("accounts_sync", { accountId: demo.id });
+  } finally {
+    app.db.updateAccount = original;
+  }
+  assert.ok(seen.length > 0);
+  assert.deepEqual([...new Set(seen)], ["sync"]);
+  const listed = (await agent.call("accounts_list")).accounts.find((a) => a.id === demo.id);
+  assert.equal(synced.lastSyncedAt, listed.lastSyncedAt);
+});
+
+test("full edition: jobs_remove says edition_unavailable before asking for approval", async () => {
+  const full = await openApp({ edition: "full" });
+  try {
+    const client = await full.connect({ scopes: ALL_SCOPES });
+    assert.equal((await client.fails("jobs_remove", { jobId: "j1" }))?.code, "edition_unavailable");
+    assert.equal(full.integration.requests().approvals.length, 0);
+  } finally {
+    await full.close();
+  }
 });
