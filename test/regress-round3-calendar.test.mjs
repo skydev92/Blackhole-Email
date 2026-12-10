@@ -1,6 +1,7 @@
 // Repros for round 3 of the agent review, calendar part: each failed before its fix.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { openApp, ALL_SCOPES } from "./support/app.mjs";
 
 let app, agent, accountId;
@@ -62,4 +63,19 @@ test("undo is still refused once the user changed the event again in the window"
   const refused = await agent.fails("calendar_undo", { undoToken: changed.undoToken });
   assert.equal(refused?.code, "version_conflict");
   assert.equal(await titleOf(made.event.id), "Retitled by the user");
+});
+
+test("the calendar tools load without the app's main file", () => {
+  // A fresh process: this one loaded src/main/index.js already through openApp.
+  const tools = new URL("../src/main/agent/tools/calendar.js", import.meta.url).href;
+  const script = `
+    import { registerHooks } from "node:module";
+    const loaded = [];
+    registerHooks({ resolve(specifier, context, next) { const found = next(specifier, context); loaded.push(found.url); return found; } });
+    try { await import(${JSON.stringify(tools)}); } catch (err) { loaded.push(\`failed: \${err.message}\`); }
+    console.log(JSON.stringify(loaded));`;
+  const loaded = JSON.parse(execFileSync(process.execPath, ["--disable-warning=MODULE_TYPELESS_PACKAGE_JSON", "--input-type=module", "-e", script], { encoding: "utf8" }));
+  assert.ok(loaded.some((url) => url.endsWith("/src/main/agent/time.js")), "the hook saw the tools' own imports");
+  const unwanted = loaded.filter((url) => url.endsWith("/src/main/index.js") || url.includes("/node_modules/electron/") || url.startsWith("failed:"));
+  assert.deepEqual(unwanted, [], "the tools load, and neither the app's main file nor electron comes with them");
 });
