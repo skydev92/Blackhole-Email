@@ -152,10 +152,13 @@ export function allDayDates(event, zone = systemZone()) {
   return { startDate: dateInZone(startMs, zone), endDate: formatDate(addDays(parseDate(dateInZone(lastMs, zone)), 1)) };
 }
 
-/** An event's span in epoch ms; all-day events cover their whole local days. */
+/**
+ * An event's span in epoch ms. An all-day event covers its dates' whole days in `zone`; its dates
+ * are read as stored, in the computer's zone.
+ */
 export function spanOf(event, zone = systemZone()) {
   if (event.isAllDay) {
-    const { startDate, endDate } = allDayDates(event, zone);
+    const { startDate, endDate } = allDayDates(event);
     return [wallToInstant(parseDate(startDate), zone), wallToInstant(parseDate(endDate), zone)];
   }
   return [Date.parse(event.startAt), Date.parse(event.endAt)];

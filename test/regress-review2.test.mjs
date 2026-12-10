@@ -63,18 +63,24 @@ test("asking for approval counts against the write limit, so a loop of asks is b
 });
 
 test("a refresh token issued for the old port is refused after the port changes", async () => {
-  const flow = await oauthClient(["mail:read"]);
-  const tokens = await (await flow.tokensFor(await flow.codeFor())).json();
-  assert.ok(tokens.refresh_token);
-  await app.integration.saveSettings({ port: await freePort() });
-  const base = new URL(app.url()).origin;
-  const refresh = (extra) => fetch(`${base}/token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: flow.clientId, grant_type: "refresh_token", refresh_token: tokens.refresh_token, ...extra })
-  });
-  assert.equal((await refresh({ resource: `${base}/mcp` })).status, 400, "the grant's resource is the old port's");
-  assert.equal((await refresh({})).status, 400);
+  // Its own app: the port change would cut off the other tests' clients.
+  const moved = await openApp();
+  try {
+    const flow = await oauthClient(moved, ["mail:read"]);
+    const tokens = await (await flow.tokensFor(await flow.codeFor())).json();
+    assert.ok(tokens.refresh_token);
+    await moved.integration.saveSettings({ port: await freePort() });
+    const base = new URL(moved.url()).origin;
+    const refresh = (extra) => fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: flow.clientId, grant_type: "refresh_token", refresh_token: tokens.refresh_token, ...extra })
+    });
+    assert.equal((await refresh({ resource: `${base}/mcp` })).status, 400, "the grant's resource is the old port's");
+    assert.equal((await refresh({})).status, 400);
+  } finally {
+    await moved.close();
+  }
 });
 
 test("send_draft refuses a recipient that isn't an address instead of dropping it", async () => {
@@ -109,7 +115,7 @@ async function rawSession(token) {
   return session;
 }
 
-async function oauthClient(scopes) {
+async function oauthClient(app, scopes) {
   const base = new URL(app.url()).origin;
   const meta = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
   const redirect = "http://127.0.0.1:9/callback";

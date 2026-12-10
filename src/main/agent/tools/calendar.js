@@ -71,7 +71,7 @@ function accountFilter(call, accountIds) {
  * The allowed events overlapping [fromMs, toMs), earliest first. `calendarId` "primary" is each
  * account's primary calendar, as in the window; `shownOnly` leaves out calendars the user hid.
  */
-function eventsBetween(call, fromMs, toMs, { accountIds, calendarId, shownOnly = false } = {}) {
+function eventsBetween(call, fromMs, toMs, { accountIds, calendarId, shownOnly = false, zone = call.zone } = {}) {
   const allowed = accountIds ?? call.accountIds;
   const accounts = new Map(call.accounts.filter((a) => allowed.has(a.id)).map((a) => [a.id, a]));
   const inCalendar = (e) => {
@@ -82,7 +82,7 @@ function eventsBetween(call, fromMs, toMs, { accountIds, calendarId, shownOnly =
     .listCalendarEventsStarting(new Date(fromMs - LOOKBACK_MS).toISOString(), new Date(toMs).toISOString())
     .filter((e) => accounts.has(e.accountId) && (!calendarId || inCalendar(e)) && !(shownOnly && isEventHiddenByAccount(e, accounts.get(e.accountId))))
     .filter((e) => {
-      const [s, end] = spanOf(e);
+      const [s, end] = spanOf(e, zone);
       return s < toMs && end > fromMs;
     });
 }
@@ -547,9 +547,9 @@ export function availabilityTools(ctx) {
         const toMs = range.toMs;
         // Busy time just outside the range still needs its buffer kept clear inside it.
         const bufferMs = args.bufferMinutes * 6e4;
-        const busy = eventsBetween(call, fromMs - bufferMs, toMs + bufferMs, { accountIds: accountFilter(call, args.accountIds), shownOnly: true })
+        const busy = eventsBetween(call, fromMs - bufferMs, toMs + bufferMs, { accountIds: accountFilter(call, args.accountIds), shownOnly: true, zone })
           .filter((e) => busyOf(e, args.includeTentative) && (args.allDayBlocks || !e.isAllDay))
-          .map((e) => spanOf(e));
+          .map((e) => spanOf(e, zone));
         const slots = freeSlots({ busy, fromMs, toMs, zone, durationMinutes: args.durationMinutes, bufferMinutes: args.bufferMinutes, workingHours: hours, limit: args.limit });
         return {
           result: { slots: slots.map(([s, e]) => ({ start: isoInZone(s, zone), end: isoInZone(e, zone) })), timeZone: zone, workingHours: { days: hours.days, start: hours.start, end: hours.end } },
