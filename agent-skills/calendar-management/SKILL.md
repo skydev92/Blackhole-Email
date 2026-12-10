@@ -42,7 +42,7 @@ Read [Blackhole Email basics](../blackhole-email-basics/SKILL.md) first. It cove
    - The user organizes a meeting with others: call `calendar_cancel_event` with `eventId`, `scope` and `expectedVersion`. Attendees are told.
    - Someone else organizes it: `calendar_cancel_event` is refused. Decline it with `calendar_respond_to_invitation` and `response: "declined"` instead.
    - A personal event: call `calendar_delete_event` with `eventId`, `scope` and `expectedVersion`.
-10. Keep every `undoToken`. `calendar_undo` with that token reverses the change for 10 minutes. `calendar_create_event` and `calendar_respond_to_invitation` return none: delete a created event, or answer again. An undo fails with `not_found` when nothing could be put back, for example after the change reached Google or Outlook, and with `version_conflict` when the event changed since. A failed undo keeps its token for a retry.
+10. Keep every `undoToken`. `calendar_undo` with that token reverses the change for 10 minutes. `calendar_create_event` and `calendar_respond_to_invitation` return none: delete a created event, or answer again. An undo fails with `not_found` when nothing could be put back, for example after the change reached Google or Outlook, and with `version_conflict` when someone changed what the user sees of the event since: its title, times, all-day flag, place, description, meeting link, alerts or attendees. A sync that leaves those alone doesn't block the undo. A failed undo keeps its token for a retry.
 
 Do not change an event whose calendar is read-only or whose `readOnly` is true. Tell the user instead.
 
