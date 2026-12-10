@@ -3206,9 +3206,9 @@ const mailRetentionLabels = {
   },
   settingsTabs = [
     {
-      id: "profiles",
-      label: "Profiles",
-      icon: Users,
+      id: "signin-apps",
+      label: "Sign-in apps",
+      icon: KeyRound,
     },
     {
       id: "accounts",
@@ -3216,19 +3216,14 @@ const mailRetentionLabels = {
       icon: Mail,
     },
     {
-      id: "signin-apps",
-      label: "Sign-in apps",
-      icon: KeyRound,
+      id: "profiles",
+      label: "Profiles",
+      icon: Users,
     },
     {
       id: "signatures",
       label: "Signatures",
       icon: FilePenLine,
-    },
-    {
-      id: "templates",
-      label: "Templates",
-      icon: FileText,
     },
     {
       id: "calendar",
@@ -3249,6 +3244,11 @@ const mailRetentionLabels = {
       id: "privacy",
       label: "Privacy",
       icon: ShieldCheck,
+    },
+    {
+      id: "templates",
+      label: "Templates",
+      icon: FileText,
     },
     {
       id: "ai",
