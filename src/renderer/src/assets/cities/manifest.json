@@ -1,0 +1,226 @@
+{
+ "Africa/Cairo": {
+  "city": "Cairo",
+  "file": "cairo.jpg",
+  "author": "Vyacheslav Argenberg",
+  "license": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Cairo_skyline,_Panoramic_view,_Egypt.jpg"
+ },
+ "Africa/Johannesburg": {
+  "city": "Johannesburg",
+  "file": "johannesburg.jpg",
+  "author": "Frankbel",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Johannesburg-city-skyline-night.jpg"
+ },
+ "Africa/Lagos": {
+  "city": "Lagos",
+  "file": "lagos.jpg",
+  "author": "kopee15",
+  "license": "Public domain",
+  "source": "https://commons.wikimedia.org/wiki/File:Lagos_skyline_with_marina.jpg"
+ },
+ "America/Anchorage": {
+  "city": "Anchorage",
+  "file": "anchorage.jpg",
+  "author": "Will Buckner",
+  "license": "CC BY 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Anchorage_Skyline_in_Winter_-_Hotel_Captain_Cook_-_Anchorage_Alaska.jpg"
+ },
+ "America/Argentina/Buenos_Aires": {
+  "city": "Buenos Aires",
+  "file": "buenos-aires.jpg",
+  "author": "Martin St-Amant (S23678)",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:193_-_Buenos_Aires_-_Puerto_Madero_-_Janvier_2010.jpg"
+ },
+ "America/Chicago": {
+  "city": "Chicago",
+  "file": "chicago.jpg",
+  "author": "Diego Delso",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Skyline_de_Chicago_desde_el_centro,_Illinois,_Estados_Unidos,_2012-10-20,_DD_06.jpg"
+ },
+ "America/Denver": {
+  "city": "Denver",
+  "file": "denver.jpg",
+  "author": "DarlArthurS",
+  "license": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Downtown_Denver_Skyline_at_Sunset.jpg"
+ },
+ "America/Los_Angeles": {
+  "city": "Los Angeles",
+  "file": "los-angeles.jpg",
+  "author": "formulanone",
+  "license": "CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Los_Angeles_Skyline_and_Aerial_-_October_2013.jpg"
+ },
+ "America/Mexico_City": {
+  "city": "Mexico City",
+  "file": "mexico-city.jpg",
+  "author": "Francisco Anzola",
+  "license": "CC BY 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Mexico_City_Skyline_(5604867225).jpg"
+ },
+ "America/New_York": {
+  "city": "New York",
+  "file": "new-york.jpg",
+  "author": "Dllu",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:View_of_Empire_State_Building_from_Rockefeller_Center_New_York_City_dllu.jpg"
+ },
+ "America/Phoenix": {
+  "city": "Phoenix",
+  "file": "phoenix.jpg",
+  "author": "Alan Stark",
+  "license": "CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Downtown_Phoenix_Skyline_Lights.jpg"
+ },
+ "America/Sao_Paulo": {
+  "city": "São Paulo",
+  "file": "sao-paulo.jpg",
+  "author": "Wilfredo Rodríguez (Wilfredor)",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Panoramic_view_of_Sa%C3%BAde,_S%C3%A3o_Paulo_city,_Brazil.jpg"
+ },
+ "America/Toronto": {
+  "city": "Toronto",
+  "file": "toronto.jpg",
+  "author": "Martin St-Amant (S23678)",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:122_-_Toronto_-_Septembre_2009.jpg"
+ },
+ "America/Vancouver": {
+  "city": "Vancouver",
+  "file": "vancouver.jpg",
+  "author": "Mfield, Matthew Field, http://www.photography.mattfield.com",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Vancouver_dusk_pano.jpg"
+ },
+ "Asia/Dubai": {
+  "city": "Dubai",
+  "file": "dubai.jpg",
+  "author": "Robert Bock",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Dubai_skyline_unsplash.jpg"
+ },
+ "Asia/Hong_Kong": {
+  "city": "Hong Kong",
+  "file": "hong-kong.jpg",
+  "author": "Diliff",
+  "license": "CC BY 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Hong_Kong_Skyline_Restitch_-_Dec_2007.jpg"
+ },
+ "Asia/Kolkata": {
+  "city": "Mumbai",
+  "file": "mumbai.jpg",
+  "author": "Cididity Hat",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Mumbai_Skyline_at_Night.jpg"
+ },
+ "Asia/Seoul": {
+  "city": "Seoul",
+  "file": "seoul.jpg",
+  "author": "Flickr - Laurie Nevay https://www.flickr.com/photos/laurienevay/",
+  "license": "CC BY-SA 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Skyline_view_from_Seoul_City_(South_Korea).jpg"
+ },
+ "Asia/Shanghai": {
+  "city": "Shanghai",
+  "file": "shanghai.jpg",
+  "author": "Ermell",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Shanghai_skyline_waterfront_pudong_5166168_69_70.jpg"
+ },
+ "Asia/Singapore": {
+  "city": "Singapore",
+  "file": "singapore.jpg",
+  "author": "Basile Morin",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Skylines_of_the_Central_Business_District,_Singapore_at_dusk.jpg"
+ },
+ "Asia/Tokyo": {
+  "city": "Tokyo",
+  "file": "tokyo.jpg",
+  "author": "David Kernan",
+  "license": "CC BY 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Tokyo_Tower,_Minato_City.jpg"
+ },
+ "Australia/Sydney": {
+  "city": "Sydney",
+  "file": "sydney.jpg",
+  "author": "Diliff",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sydney_skyline_at_dusk_-_Dec_2008.jpg"
+ },
+ "Europe/Amsterdam": {
+  "city": "Amsterdam",
+  "file": "amsterdam.jpg",
+  "author": "Basile Morin",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Colorful_canal_houses_at_golden_hour_in_Damrak_avenue_Amsterdam_the_Netherlands.jpg"
+ },
+ "Europe/Berlin": {
+  "city": "Berlin",
+  "file": "berlin.jpg",
+  "author": "ArildV",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Berlin_Mitte_June_2023_01.jpg"
+ },
+ "Europe/Istanbul": {
+  "city": "Istanbul",
+  "file": "istanbul.jpg",
+  "author": "Jwslubbock",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Bosphorus_skyline_4.jpg"
+ },
+ "Europe/London": {
+  "city": "London",
+  "file": "london.jpg",
+  "author": "Diliff",
+  "license": "CC BY-SA 3.0",
+  "source": "https://commons.wikimedia.org/wiki/File:London_Skyline_from_Waterloo_Bridge,_London,_UK_-_Diliff.jpg"
+ },
+ "Europe/Madrid": {
+  "city": "Madrid",
+  "file": "madrid.jpg",
+  "author": "Luis García (Zaqarbal)",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Edificios_Skyline_Madrid_03.jpg"
+ },
+ "Europe/Moscow": {
+  "city": "Moscow",
+  "file": "moscow.jpg",
+  "author": "Александр Сигачёв",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Moscow_-_Skyline_-_2026-09_-_p02.jpg"
+ },
+ "Europe/Paris": {
+  "city": "Paris",
+  "file": "paris.jpg",
+  "author": "Benh LIEU SONG",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Paris_Night.jpg"
+ },
+ "Europe/Rome": {
+  "city": "Rome",
+  "file": "rome.jpg",
+  "author": "Jebulon",
+  "license": "CC0",
+  "source": "https://commons.wikimedia.org/wiki/File:Sant%27Angelo_bridge,_dusk,_Rome,_Italy.jpg"
+ },
+ "Pacific/Auckland": {
+  "city": "Auckland",
+  "file": "auckland.jpg",
+  "author": "DXR",
+  "license": "CC BY-SA 4.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Auckland_Skyline_as_seen_from_Devonport_20100128_3.jpg"
+ },
+ "Pacific/Honolulu": {
+  "city": "Honolulu",
+  "file": "honolulu.jpg",
+  "author": "Robert Linsdell from St. Andrews, Canada",
+  "license": "CC BY 2.0",
+  "source": "https://commons.wikimedia.org/wiki/File:Waikiki,_Honolulu_(503694)_(20586157459).jpg"
+ }
+}

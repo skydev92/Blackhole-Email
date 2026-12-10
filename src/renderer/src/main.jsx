@@ -8938,7 +8938,7 @@ const createNavigationSlice = (e, t) => ({
   slimAccountsOpen: false,
   inboxAccountsOpen: true,
   foldersMoreOpen: false,
-  surface: "mail",
+  surface: "home",
   browserTab: loadBrowserTab(),
   activeAccountId: "all",
   activeMailbox: "inbox",
@@ -22094,7 +22094,7 @@ function AppRoot() {
               Skip to main content
             </a>
             <div className="flex h-screen w-screen overflow-clip bg-background text-foreground">
-              {sidebarPane}
+              {surface !== "home" && sidebarPane}
               <div ref={ce} id="main-workspace" tabIndex={-1} className="flex min-w-0 flex-1 focus:outline-none">
                 {hydrated ? (
                   availableSurfaces.map((B) =>

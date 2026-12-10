@@ -1,3 +1,4 @@
+import cityPhotos from "../assets/cities/manifest.json";
 import {
   ExternalLink,
   Info,
@@ -86,18 +87,13 @@ import {
   buildGoogleMapsUrl,
   formatAddressSummary,
   Mascot,
-  SleepZzIndicator,
-  Sparkle,
   EmptyState,
   SenderLogo,
   formatTimeOrDate,
   formatTimeRangeWithZone,
   summarizeThreads,
-  getDaypart as ks,
   b8 as Is,
   applyTimeZoneToDate,
-  resolveMainMailAccount,
-  HomeSky,
   TitleBarActions,
   AccountsNeedSignInNotice,
 } from "../main.jsx";
@@ -2725,934 +2721,7 @@ function getWindowStartTime(t) {
   const s = t === "7d" ? 7 : t === "30d" ? 30 : 90;
   return n.getTime() - s * 864e5;
 }
-function JobSearchSection() {
-  const rules = useAppStore((i) => i.rules),
-    threads = useAppStore((i) => i.threads),
-    accounts = useAppStore((i) => i.accounts),
-    profiles = useAppStore((i) => i.profiles),
-    jobSearchFocusProfileId = useAppStore((i) => i.jobSearchFocusProfileId),
-    focusJobSearchProfile = useAppStore((i) => i.focusJobSearchProfile),
-    setSurface = useAppStore((i) => i.setSurface),
-    setActiveAccount = useAppStore((i) => i.setActiveAccount),
-    selectThread = useAppStore((i) => i.selectThread),
-    setSearchOpen = useAppStore((i) => i.setSearchOpen),
-    setSearchQuery = useAppStore((i) => i.setSearchQuery),
-    openSettings = useAppStore((i) => i.openSettings),
-    showUndoBanner = useAppStore((i) => i.showUndoBanner),
-    [p, O] = React.useState(readJobSearchPrefs),
-    [j, h] = React.useState("all"),
-    [m, N] = React.useState("all"),
-    [T, w] = React.useState(false),
-    P = (i) => {
-      O((x) => {
-        const $ = {
-          ...x,
-          ...i,
-        };
-        return (saveJobSearchPrefs($), $);
-      });
-    };
-  React.useEffect(() => {
-    jobSearchFocusProfileId &&
-      (O((i) => {
-        const x = {
-          ...i,
-          viewMode: "profiles",
-        };
-        return (saveJobSearchPrefs(x), x);
-      }),
-      h(jobSearchFocusProfileId),
-      focusJobSearchProfile(null));
-  }, [jobSearchFocusProfileId, focusJobSearchProfile]);
-  const H = searchWindowOptions.find((i) => i.id === p.windowId) ?? searchWindowOptions[1],
-    { pipelineMeta, besideMeta, allStageMeta } = React.useMemo(() => {
-      const i = new Map(rules.map((M) => [M.id, M])),
-        x = (M) =>
-          M.flatMap((I) => {
-            const F = i.get(I);
-            if (!F?.enabled) return [];
-            const W = F.name === builtInMailRules[I]?.name;
-            return [
-              {
-                id: I,
-                name: F.name,
-                shortLabel: W ? ruleLabels[I] : F.name,
-                key: F.name.toLowerCase(),
-              },
-            ];
-          }),
-        $ = x(progressRuleIds),
-        S = x(otherRuleIds);
-      return {
-        pipelineMeta: $,
-        besideMeta: S,
-        allStageMeta: [...$, ...S],
-      };
-    }, [rules]),
-    Y = React.useMemo(() => {
-      const i = getWindowStartTime(p.windowId),
-        x = new Date(i).toISOString(),
-        $ = new Map();
-      for (const S of threads) {
-        if (!S.labels?.length || S.mailbox === "trash" || S.mailbox === "spam") continue;
-        const M = S.lastMessageAt;
-        if (gs(M) ? M < x : Date.parse(M) < i) continue;
-        let I = $.get(S.accountId);
-        I || ((I = new Map()), $.set(S.accountId, I));
-        for (const F of S.labels) {
-          const W = F.toLowerCase();
-          I.set(W, (I.get(W) ?? 0) + 1);
-        }
-      }
-      return $;
-    }, [threads, p.windowId]),
-    J = React.useMemo(() => new Map(accounts.map((i) => [i.id, i])), [accounts]),
-    Z = React.useMemo(() => groupProfilesByAccountId(profiles), [profiles]),
-    A = p.viewMode === "profiles" && j !== "all" ? (profiles.find((i) => i.id === j) ?? null) : null,
-    _ = p.viewMode === "mails" && m !== "all" ? (J.get(m) ?? null) : null,
-    v = React.useMemo(
-      () => (i) => {
-        const x = new Map();
-        if (i === null) {
-          for (const $ of Y.values()) for (const [S, M] of $) x.set(S, (x.get(S) ?? 0) + M);
-          return x;
-        }
-        for (const $ of i) {
-          const S = Y.get($);
-          if (S) for (const [M, I] of S) x.set(M, (x.get(M) ?? 0) + I);
-        }
-        return x;
-      },
-      [Y],
-    ),
-    B = React.useMemo(() => (A ? A.accountIds : _ ? [_.id] : null), [A, _]),
-    G = A
-      ? {
-          kind: "profile",
-          profile: A,
-        }
-      : _
-        ? {
-            kind: "account",
-            account: _,
-          }
-        : {
-            kind: "all",
-          },
-    X = React.useMemo(() => v(B), [v, B]),
-    se = React.useMemo(
-      () =>
-        pipelineMeta.map((i) => ({
-          ...i,
-          count: X.get(i.key) ?? 0,
-        })),
-      [pipelineMeta, X],
-    ),
-    Ne = React.useMemo(
-      () =>
-        besideMeta.map((i) => ({
-          ...i,
-          count: X.get(i.key) ?? 0,
-        })),
-      [besideMeta, X],
-    ),
-    Ue = React.useMemo(
-      () =>
-        profiles.map((i) => {
-          const x = i.accountIds.filter((I) => J.has(I)),
-            $ = v(x),
-            S = allStageMeta.map((I) => $.get(I.key) ?? 0),
-            M = S.reduce((I, F) => I + F, 0);
-          return {
-            profile: i,
-            mailCount: x.length,
-            stageCounts: S,
-            total: M,
-          };
-        }),
-      [profiles, J, v, allStageMeta],
-    ),
-    fe = React.useMemo(() => {
-      const i = accounts.filter((M) => !Z.has(M.id)).map((M) => M.id);
-      if (i.length === 0) return null;
-      const x = v(i),
-        $ = allStageMeta.map((M) => x.get(M.key) ?? 0),
-        S = $.reduce((M, I) => M + I, 0);
-      return {
-        mailCount: i.length,
-        stageCounts: $,
-        total: S,
-      };
-    }, [accounts, Z, v, allStageMeta]),
-    le = React.useMemo(
-      () =>
-        (A ? A.accountIds.map((x) => J.get(x)).filter((x) => !!x) : accounts).map((x) => {
-          const $ = Y.get(x.id),
-            S = allStageMeta.map((I) => $?.get(I.key) ?? 0),
-            M = S.reduce((I, F) => I + F, 0);
-          return {
-            account: x,
-            owners: Z.get(x.id) ?? [],
-            stageCounts: S,
-            total: M,
-          };
-        }),
-      [A, J, accounts, Y, allStageMeta, Z],
-    ),
-    ce = React.useRef(null);
-  useAnimatedHeight(ce, `${p.viewMode}|${A?.id ?? "all"}|${_?.id ?? "all"}`);
-  const te = React.useRef(new Set()),
-    R = React.useRef({
-      view: p.viewMode,
-      profile: A?.id ?? "all",
-      mail: _?.id ?? "all",
-    });
-  if (
-    (React.useLayoutEffect(() => {
-      const i = ce.current;
-      if (!i) return;
-      const x = new Set(i.querySelectorAll("[data-tab-section]")),
-        $ = [...x].filter((W) => !te.current.has(W));
-      te.current = x;
-      const S = R.current,
-        M = {
-          view: p.viewMode,
-          profile: A?.id ?? "all",
-          mail: _?.id ?? "all",
-        };
-      R.current = M;
-      let I = 0,
-        F = "x";
-      if (M.view !== S.view) I = viewModeIds.indexOf(M.view) - viewModeIds.indexOf(S.view);
-      else if (M.profile !== S.profile) {
-        const W = ["all", ...profiles.map(($e) => $e.id)];
-        I = W.indexOf(M.profile) - W.indexOf(S.profile);
-      } else M.mail !== S.mail && ((I = -1), (F = "y"));
-      for (const W of $) animateSlideIn(W, I, F);
-    }),
-    !pipelineMeta.length && !besideMeta.length)
-  )
-    return null;
-  const ae = [...se, ...Ne].reduce((i, x) => i + x.count, 0),
-    ue = (i, x = G) => {
-      const $ = [`label:"${i}"`, H.searchToken, "in:active"];
-      (x.kind === "account"
-        ? setActiveAccount(x.account.id)
-        : x.kind === "profile"
-          ? x.profile.accountIds.length === 1 && J.has(x.profile.accountIds[0])
-            ? setActiveAccount(x.profile.accountIds[0])
-            : (setActiveAccount("all"), $.unshift(`profile:"${x.profile.name}"`))
-          : x.kind === "unassigned"
-            ? (setActiveAccount("all"), $.unshift("profile:unassigned"))
-            : setActiveAccount("all"),
-        selectThread(null),
-        setSearchOpen(true),
-        setSearchQuery($.join(" ")));
-    },
-    we = async (i) => {
-      try {
-        (await navigator.clipboard.writeText(i.address.formattedAddress), showUndoBanner(`Copied ${i.name}’s address`));
-      } catch {
-        showUndoBanner("Couldn’t copy address");
-      }
-    };
-  return (
-    <section ref={ce} aria-labelledby="home-job-search" className="home-glass overflow-hidden rounded-2xl">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 pt-3.5 pb-2.5">
-        <h2 id="home-job-search" className="inline-flex items-baseline gap-2 text-[13px] font-semibold text-foreground">
-          <span
-            aria-hidden="true"
-            style={{
-              "--tone": "var(--tone-teal)",
-            }}
-            className="soft-tone flex size-6 items-center justify-center self-center rounded-lg"
-          >
-            <Briefcase className="size-3.5" />
-          </span>
-          <span>Job search</span>
-          <span className="text-xs font-normal text-muted-foreground">
-            {H.subtitle}
-            {A ? ` · ${A.name}` : _ ? ` · ${_.email}` : ""}
-          </span>
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="group"
-            aria-label="Job search breakdown"
-            className="relative inline-flex h-7 items-center rounded-full border border-border bg-secondary/55 p-0.5 text-[11px]"
-          >
-            <ActiveIndicator axis="x" activeKey={p.viewMode} className="raised-pill rounded-full" />
-            {viewModeOptions.map((i) => {
-              const x = p.viewMode === i.id;
-              return (
-                <button
-                  key={i.id}
-                  type="button"
-                  aria-pressed={x}
-                  data-tab-active={x ? "" : undefined}
-                  onClick={() =>
-                    P({
-                      viewMode: i.id,
-                    })
-                  }
-                  className={k(
-                    "pressable relative h-6 rounded-full px-2.5 font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    x ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {i.label}
-                </button>
-              );
-            })}
-          </div>
-          <div
-            role="group"
-            aria-label="Job search time range"
-            className="relative inline-flex h-7 items-center rounded-full border border-border bg-secondary/55 p-0.5 text-[11px]"
-          >
-            <ActiveIndicator axis="x" activeKey={p.windowId} className="raised-pill rounded-full" />
-            {searchWindowOptions.map((i) => {
-              const x = p.windowId === i.id;
-              return (
-                <button
-                  key={i.id}
-                  type="button"
-                  aria-pressed={x}
-                  aria-label={`Show job search from ${i.subtitle}`}
-                  data-tab-active={x ? "" : undefined}
-                  onClick={() =>
-                    P({
-                      windowId: i.id,
-                    })
-                  }
-                  className={k(
-                    "pressable relative h-6 rounded-full px-2.5 font-semibold tabular-nums cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    x ? "text-primary" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {i.pillLabel}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-2.5 pl-1">
-            <button
-              type="button"
-              onClick={() => w(true)}
-              style={{
-                "--tone": "var(--ai)",
-              }}
-              className="tone-pill pressable inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <BarChart4 aria-hidden="true" className="size-3.5" />
-              <span>Analysis</span>
-            </button>
-            <span aria-hidden="true" className="h-3 w-px bg-border" />
-            <button
-              type="button"
-              onClick={() => openSettings("profiles")}
-              className="rounded text-xs font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Manage profiles
-            </button>
-            <span aria-hidden="true" className="h-3 w-px bg-border" />
-            <button
-              type="button"
-              onClick={() => setSurface("agents")}
-              className="rounded text-xs font-semibold text-muted-foreground hover:text-foreground hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Edit rules
-            </button>
-          </div>
-        </div>
-      </div>
-      {p.viewMode === "profiles" && profiles.length > 0 && (
-        <div
-          data-tab-section={true}
-          className="flex flex-wrap items-center gap-1.5 border-t border-border bg-surface-subtle/60 px-4 py-2"
-        >
-          <button
-            type="button"
-            aria-pressed={j === "all"}
-            onClick={() => h("all")}
-            className={k(
-              "pressable inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              j === "all"
-                ? "bg-primary font-semibold text-primary-foreground"
-                : "border border-border bg-card text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <span>All profiles</span>
-            <span className="opacity-80 tabular-nums">{formatNumber(profiles.length)}</span>
-          </button>
-          {profiles.map((i) => {
-            const x = A?.id === i.id,
-              $ = i.accountIds.filter((S) => J.has(S)).length;
-            return (
-              <button
-                key={i.id}
-                type="button"
-                aria-pressed={x}
-                onClick={() => h(x ? "all" : i.id)}
-                className={k(
-                  "pressable inline-flex h-6 items-center gap-1.5 rounded-full py-0.5 pr-2.5 pl-1 text-[11px] font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  x
-                    ? "bg-primary font-semibold text-primary-foreground"
-                    : "border border-border bg-card text-foreground hover:border-primary/40",
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    backgroundColor: i.avatarHex,
-                  }}
-                  className="flex size-4 shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
-                >
-                  <span translate="no">{getInitials(i.name)}</span>
-                </span>
-                <span className="max-w-32 truncate">{i.name}</span>
-                <span
-                  className={k(
-                    "text-[10.5px] tabular-nums",
-                    x ? "text-primary-foreground/80" : "text-muted-foreground",
-                  )}
-                >
-                  {formatNumber($)}
-                </span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => openSettings("profiles")}
-            className="pressable inline-flex h-6 items-center gap-1 rounded-full border border-dashed border-border bg-card/60 px-2 text-[11px] font-medium text-muted-foreground hover:border-primary/45 hover:text-primary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <Plus aria-hidden="true" className="size-3" />
-            <span>New</span>
-          </button>
-        </div>
-      )}
-      {A && (
-        <div
-          data-tab-section={true}
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-accent/35 px-4 py-2 text-xs"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <MapPin aria-hidden="true" className="size-3.5 shrink-0 text-success" />
-            <span className="truncate font-medium text-foreground">{A.address.formattedAddress}</span>
-            <WeatherBadge weather={A.weather} />
-            {
-              <AppTooltip>
-                <AppTooltipTrigger asChild={true}>
-                  <button
-                    type="button"
-                    aria-label={`Copy address for ${A.name}`}
-                    onClick={() => {
-                      we(A);
-                    }}
-                    className="pressable inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Copy aria-hidden="true" className="size-3" />
-                  </button>
-                </AppTooltipTrigger>
-                <AppTooltipContent>Copy confirmed address</AppTooltipContent>
-              </AppTooltip>
-            }
-            {
-              <AppTooltip>
-                <AppTooltipTrigger asChild={true}>
-                  <a
-                    href={buildGoogleMapsUrl(A.address)}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Open ${A.name} address in Google Maps`}
-                    className="pressable inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <ExternalLink aria-hidden="true" className="size-3" />
-                  </a>
-                </AppTooltipTrigger>
-                <AppTooltipContent>Open in Google Maps</AppTooltipContent>
-              </AppTooltip>
-            }
-          </div>
-          <button
-            type="button"
-            onClick={() => openSettings("profiles")}
-            className="inline-flex shrink-0 items-center gap-1 rounded text-[11px] font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {<Pencil aria-hidden="true" className="size-3" />}
-            <span>Edit profile</span>
-          </button>
-        </div>
-      )}
-      {p.viewMode === "mails" && _ && (
-        <div
-          data-tab-section={true}
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-accent/35 px-4 py-2 text-xs"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              style={{
-                backgroundColor: _.avatarHex,
-              }}
-              className="flex size-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-            >
-              <span translate="no">{_.initial}</span>
-            </span>
-            <span className="font-semibold text-foreground">{_.displayName}</span>
-            <span translate="no" className="truncate text-muted-foreground">
-              {_.email}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => N("all")}
-            className="rounded text-[11px] font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Show all mails
-          </button>
-        </div>
-      )}
-      {se.length > 0 && (
-        <ol
-          style={{
-            gridTemplateColumns: `repeat(${se.length}, minmax(0, 1fr))`,
-          }}
-          className="grid divide-x divide-border border-t border-border"
-        >
-          {se.map((i, x) => (
-            <li key={i.id} className="relative flex min-w-0">
-              <button
-                type="button"
-                aria-label={`${i.name}: ${formatNumber(i.count)} (${H.subtitle})`}
-                onClick={() => ue(i.name)}
-                className={k(
-                  "flex min-w-0 flex-1 flex-col gap-1 px-4 pt-3 pb-3.5 text-left hover:bg-(--spark-row-hover) cursor-pointer",
-                  INSET_FOCUS_RING_CLASS,
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      backgroundColor: getRuleAppearance(i.id).tone,
-                    }}
-                    className="size-2 shrink-0 rounded-full"
-                  />
-                  <span className="truncate">{i.name}</span>
-                </span>
-                <span
-                  className={k(
-                    "type-display text-[26px] font-semibold tabular-nums",
-                    i.count ? "text-foreground" : "text-faint",
-                  )}
-                >
-                  {<AnimatedCounter value={i.count} />}
-                </span>
-              </button>
-              {x < se.length - 1 && (
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 -right-2.5 z-10 flex size-5 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-muted-foreground"
-                >
-                  {<ChevronRight className="size-3" />}
-                </span>
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-border px-4 py-2.5 text-xs">
-        {Ne.map((i) => (
-          <button
-            key={i.id}
-            type="button"
-            aria-label={`${i.name}: ${formatNumber(i.count)} (${H.subtitle})`}
-            onClick={() => ue(i.name)}
-            className="inline-flex items-center gap-1.5 rounded text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                backgroundColor: getRuleAppearance(i.id).tone,
-              }}
-              className="size-2 rounded-full"
-            />
-            <span>{i.name}</span>
-            <span className="font-semibold text-foreground tabular-nums">{<AnimatedCounter value={i.count} />}</span>
-          </button>
-        ))}
-        <span className="ml-auto text-[11px] text-muted-foreground">
-          {ae ? (
-            <>
-              {<AnimatedCounter value={ae} />}
-              {" labeled "}
-              {ae === 1 ? "conversation" : "conversations"}
-              {" ("}
-              {H.subtitle})
-            </>
-          ) : (
-            `No labeled job mail ${H.id === "today" ? "yet today" : `in the ${H.subtitle}`}`
-          )}
-        </span>
-      </div>
-      {p.viewMode === "profiles" && !A && (
-        <div data-tab-section={true} className="border-t border-border">
-          {profiles.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-surface-subtle/50 px-4 py-4">
-              <div className="flex items-center gap-2.5">
-                <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-primary">
-                  <Users aria-hidden="true" className="size-4" />
-                </span>
-                <div>
-                  <p className="text-xs font-semibold text-foreground">
-                    Create candidate profiles to track each job search separately
-                  </p>
-                  <p className="text-[11px] text-muted-foreground">
-                    Confirm each profile’s Google Maps address and map multiple mailboxes to it.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => openSettings("profiles")}
-                className="pressable inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Plus aria-hidden="true" className="size-3.5" />
-                <span>Create profile</span>
-              </button>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-surface-subtle/70 text-[11px] font-semibold text-muted-foreground">
-                    <th scope="col" className="py-2 pr-3 pl-4 font-semibold">
-                      Profile
-                    </th>
-                    {allStageMeta.map((i) => (
-                      <th key={i.id} scope="col" className="px-2 py-2 text-right font-semibold whitespace-nowrap">
-                        <span className="inline-flex items-center justify-end gap-1">
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              backgroundColor: getRuleAppearance(i.id).tone,
-                            }}
-                            className="size-1.5 rounded-full"
-                          />
-                          <span>{i.shortLabel}</span>
-                        </span>
-                      </th>
-                    ))}
-                    <th scope="col" className="py-2 pr-4 pl-2 text-right font-semibold">
-                      Total
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-faint">
-                  {Ue.map(({ profile, mailCount, stageCounts, total }) => (
-                    <tr key={profile.id} className="group/prow hover:bg-(--spark-row-hover)">
-                      <td className="py-2 pr-3 pl-4">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => h(profile.id)}
-                            className="flex min-w-0 items-center gap-2.5 rounded text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <span
-                              aria-hidden="true"
-                              style={{
-                                backgroundColor: profile.avatarHex,
-                              }}
-                              className="flex size-7 shrink-0 items-center justify-center rounded-full text-[10.5px] font-bold text-white"
-                            >
-                              <span translate="no">{getInitials(profile.name)}</span>
-                            </span>
-                            <span className="min-w-0">
-                              <span className="flex items-center gap-1.5">
-                                <span className="truncate font-semibold text-foreground group-hover/prow:text-primary">
-                                  {profile.name}
-                                </span>
-                                <span className="shrink-0 rounded bg-secondary px-1.5 py-px text-[10px] font-medium text-muted-foreground tabular-nums">
-                                  {formatNumber(mailCount)} {mailCount === 1 ? "mail" : "mails"}
-                                </span>
-                                <WeatherBadge weather={profile.weather} />
-                              </span>
-                              <span
-                                title={profile.address.formattedAddress}
-                                className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"
-                              >
-                                <MapPin aria-hidden="true" className="size-2.5 shrink-0 text-success" />
-                                <span className="truncate">{formatAddressSummary(profile.address)}</span>
-                              </span>
-                            </span>
-                          </button>
-                          {
-                            <AppTooltip>
-                              <AppTooltipTrigger asChild={true}>
-                                <button
-                                  type="button"
-                                  aria-label={`Copy address for ${profile.name}`}
-                                  onClick={() => {
-                                    we(profile);
-                                  }}
-                                  className="pressable ml-auto flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 group-hover/prow:opacity-100 focus-visible:opacity-100 hover:bg-secondary hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                >
-                                  <Copy aria-hidden="true" className="size-3" />
-                                </button>
-                              </AppTooltipTrigger>
-                              <AppTooltipContent>{profile.address.formattedAddress}</AppTooltipContent>
-                            </AppTooltip>
-                          }
-                        </div>
-                      </td>
-                      {allStageMeta.map((M, I) => {
-                        const F = stageCounts[I] ?? 0;
-                        return (
-                          <td key={M.id} className="px-1.5 py-2 text-right tabular-nums">
-                            <button
-                              type="button"
-                              disabled={F === 0}
-                              aria-label={`${profile.name} · ${M.name}: ${formatNumber(F)}`}
-                              onClick={() =>
-                                ue(M.name, {
-                                  kind: "profile",
-                                  profile,
-                                })
-                              }
-                              className={k(
-                                "inline-flex min-w-7 items-center justify-end rounded-md px-1.5 py-0.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                F > 0
-                                  ? "font-semibold text-foreground hover:bg-accent hover:text-primary cursor-pointer"
-                                  : "text-faint cursor-default",
-                              )}
-                            >
-                              {<AnimatedCounter value={F} />}
-                            </button>
-                          </td>
-                        );
-                      })}
-                      <td className="py-2 pr-4 pl-2.5 text-right font-semibold tabular-nums">
-                        <span className={total > 0 ? "text-foreground" : "text-faint"}>
-                          {<AnimatedCounter value={total} />}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                  {fe && (
-                    <tr className="bg-surface-subtle/40 hover:bg-(--spark-row-hover)">
-                      <td className="py-2 pr-3 pl-4">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span
-                              aria-hidden="true"
-                              className="flex size-7 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-card text-muted-foreground"
-                            >
-                              <Mail className="size-3.5" />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate font-medium text-muted-foreground">Unassigned mails</span>
-                                <span className="shrink-0 rounded bg-secondary px-1.5 py-px text-[10px] font-medium text-muted-foreground tabular-nums">
-                                  {formatNumber(fe.mailCount)}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => openSettings("profiles")}
-                                className="rounded text-[11px] font-medium text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                Assign to a profile
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      {allStageMeta.map((i, x) => {
-                        const $ = fe.stageCounts[x] ?? 0;
-                        return (
-                          <td key={i.id} className="px-1.5 py-2 text-right tabular-nums">
-                            <button
-                              type="button"
-                              disabled={$ === 0}
-                              onClick={() =>
-                                ue(i.name, {
-                                  kind: "unassigned",
-                                })
-                              }
-                              className={k(
-                                "inline-flex min-w-7 items-center justify-end rounded-md px-1.5 py-0.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                $ > 0
-                                  ? "font-semibold text-foreground hover:bg-accent hover:text-primary cursor-pointer"
-                                  : "text-faint cursor-default",
-                              )}
-                            >
-                              {<AnimatedCounter value={$} />}
-                            </button>
-                          </td>
-                        );
-                      })}
-                      <td className="py-2 pr-4 pl-2.5 text-right font-semibold tabular-nums text-muted-foreground">
-                        {<AnimatedCounter value={fe.total} />}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-      {(p.viewMode === "mails" || A !== null) && (
-        <div data-tab-section={true} className="border-t border-border">
-          {le.length === 0 ? (
-            <div className="flex items-center justify-between gap-3 bg-surface-subtle/50 px-4 py-3.5 text-xs text-muted-foreground">
-              <span>{A ? `${A.name} has no mailboxes mapped yet.` : "No mailboxes connected yet."}</span>
-              <button
-                type="button"
-                onClick={() => openSettings(A ? "profiles" : "accounts")}
-                className="rounded font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {A ? "Map mailboxes" : "Add mailbox"}
-              </button>
-            </div>
-          ) : (
-            <div className="max-h-72 overflow-x-auto overflow-y-auto overscroll-contain">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead className="sticky top-0 z-[1]">
-                  <tr className="border-b border-border bg-surface-subtle text-[11px] font-semibold text-muted-foreground">
-                    <th scope="col" className="py-2 pr-3 pl-4 font-semibold">
-                      {A
-                        ? `${A.name}’s mailboxes (${formatNumber(le.length)})`
-                        : `Mailbox (${formatNumber(le.length)})`}
-                    </th>
-                    {allStageMeta.map((i) => (
-                      <th key={i.id} scope="col" className="px-2 py-2 text-right font-semibold whitespace-nowrap">
-                        <span className="inline-flex items-center justify-end gap-1">
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              backgroundColor: getRuleAppearance(i.id).tone,
-                            }}
-                            className="size-1.5 rounded-full"
-                          />
-                          <span>{i.shortLabel}</span>
-                        </span>
-                      </th>
-                    ))}
-                    <th scope="col" className="py-2 pr-4 pl-2 text-right font-semibold">
-                      Total
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border-faint">
-                  {le.map(({ account, owners, stageCounts, total }) => {
-                    const M = _?.id === account.id;
-                    return (
-                      <tr
-                        key={account.id}
-                        className={k("group/mrow hover:bg-(--spark-row-hover)", M && "bg-accent/40")}
-                      >
-                        <td className="py-2 pr-3 pl-4">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                p.viewMode === "mails"
-                                  ? N((I) => (I === account.id ? "all" : account.id))
-                                  : setActiveAccount(account.id);
-                              }}
-                              className="flex min-w-0 items-center gap-2.5 rounded text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <span
-                                aria-hidden="true"
-                                style={{
-                                  backgroundColor: account.avatarHex,
-                                }}
-                                className="flex size-6 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                              >
-                                <span translate="no">{account.initial}</span>
-                              </span>
-                              <span className="min-w-0">
-                                <span className="flex items-center gap-1.5">
-                                  <span className="truncate font-semibold text-foreground group-hover/mrow:text-primary">
-                                    {account.displayName}
-                                  </span>
-                                  {!A &&
-                                    owners.map((I) => (
-                                      <span
-                                        key={I.id}
-                                        className="inline-flex shrink-0 items-center gap-1 rounded bg-secondary px-1.5 py-px text-[10px] font-medium text-foreground/85"
-                                      >
-                                        <span
-                                          aria-hidden="true"
-                                          style={{
-                                            backgroundColor: I.avatarHex,
-                                          }}
-                                          className="size-1.5 rounded-full"
-                                        />
-                                        <span className="max-w-24 truncate">{I.name}</span>
-                                      </span>
-                                    ))}
-                                </span>
-                                <span translate="no" className="block truncate text-[11px] text-muted-foreground">
-                                  {account.email}
-                                </span>
-                              </span>
-                            </button>
-                          </div>
-                        </td>
-                        {allStageMeta.map((I, F) => {
-                          const W = stageCounts[F] ?? 0;
-                          return (
-                            <td key={I.id} className="px-1.5 py-2 text-right tabular-nums">
-                              <button
-                                type="button"
-                                disabled={W === 0}
-                                aria-label={`${account.email} · ${I.name}: ${formatNumber(W)}`}
-                                onClick={() =>
-                                  ue(I.name, {
-                                    kind: "account",
-                                    account,
-                                  })
-                                }
-                                className={k(
-                                  "inline-flex min-w-7 items-center justify-end rounded-md px-1.5 py-0.5 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                  W > 0
-                                    ? "font-semibold text-foreground hover:bg-accent hover:text-primary cursor-pointer"
-                                    : "text-faint cursor-default",
-                                )}
-                              >
-                                {<AnimatedCounter value={W} />}
-                              </button>
-                            </td>
-                          );
-                        })}
-                        <td className="py-2 pr-4 pl-2.5 text-right font-semibold tabular-nums">
-                          <span className={total > 0 ? "text-foreground" : "text-faint"}>
-                            {<AnimatedCounter value={total} />}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-      {<JobAnalysisDialog open={T} onOpenChange={w} rangeId={p.windowId} profileId={A?.id ?? null} />}
-    </section>
-  );
-}
-const longDateFormatter = new Intl.DateTimeFormat(undefined, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  }),
-  ROW_FOCUS_RING_CLASS =
+const ROW_FOCUS_RING_CLASS =
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
   ROW_HOVER_CLASS = "hover:bg-foreground/[0.045]",
   SCROLL_AREA_CLASS = "relative overflow-y-auto overscroll-contain",
@@ -3680,34 +2749,59 @@ function smoothScrollOnWheel(t, n, s) {
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     }));
 }
-function getFirstName(t) {
-  const n = t?.displayName.trim() ?? "";
-  return n.includes("@") ? "" : (n.split(/\s+/)[0] ?? "");
+const cityPhotoUrls = import.meta.glob("../assets/cities/*.jpg", { eager: true, query: "?url", import: "default" });
+function getUtcOffsetMinutes(zone, at) {
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" })
+    .formatToParts(at)
+    .find((part) => part.type === "timeZoneName").value;
+  const match = /GMT([+-])(\d{2}):(\d{2})/.exec(name);
+  return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3])) : 0;
 }
-function buildGreetingSummary(t, n, s) {
-  const a =
-      t > 0
-        ? `${formatNumber(t)} unread across ${formatCount(n, "mailbox", "mailboxes")}`
-        : `Nothing unread across ${formatCount(n, "mailbox", "mailboxes")}`,
-    r = s > 0 ? `${formatCount(s, "meeting", "meetings")} today` : "no meetings today";
-  return `${a}, and ${r}.`;
+function pickCityPhoto(zone, at) {
+  const exact = cityPhotos[zone];
+  const photo =
+    exact ??
+    Object.entries(cityPhotos)
+      .map(([cityZone, entry]) => ({
+        entry,
+        gap: Math.abs(getUtcOffsetMinutes(cityZone, at) - getUtcOffsetMinutes(zone, at)),
+      }))
+      .sort((a, b) => a.gap - b.gap)[0].entry;
+  return { ...photo, url: cityPhotoUrls[`../assets/cities/${photo.file}`] };
 }
-function GreetingMascot({ daypart, entering }) {
-  const s = daypart === "evening";
+function HomeCityHero({ now, zone, photo, newMail, interviews, onOpenInbox }) {
+  const dateText = new Intl.DateTimeFormat(undefined, { timeZone: zone, weekday: "long", month: "long", day: "numeric" }).format(now),
+    timeText = new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(now);
   return (
-    <div className={k("greeting-mascot relative shrink-0", entering && "mascot-pop")}>
-      {<Mascot size={60} />}
-      {s ? (
-        jsxRuntime.jsx(SleepZzIndicator, {
-          className: "top-1 -right-1 text-[14px]",
-        })
-      ) : (
-        <Sparkle className="-top-2 -right-3 size-3.5" />
-      )}
-      <span aria-hidden="true" className="greeting-sparkle absolute -bottom-1 -left-2.5 size-3">
-        <Sparkle className="inset-0" delay={600} color="var(--primary)" />
-      </span>
-    </div>
+    <section aria-labelledby="home-greeting" className="city-hero">
+      <div className="city-hero-body">
+        <div className="city-hero-main">
+          <p className="city-hero-date">
+            {dateText} · {zone.split("/").pop().replaceAll("_", " ")}
+          </p>
+          <h1 id="home-greeting" className="city-hero-time">
+            {timeText}
+          </h1>
+          <div className="city-hero-stats">
+            <span className="city-hero-chip">
+              <Inbox aria-hidden="true" />
+              {formatCount(newMail, "new email", "new emails")}
+            </span>
+            <span className="city-hero-chip">
+              <CalendarDays aria-hidden="true" />
+              {formatCount(interviews, "interview", "interviews")} today
+            </span>
+          </div>
+          <button type="button" onClick={onOpenInbox} className="home-cta city-hero-cta">
+            <Inbox aria-hidden="true" />
+            <span>Go to inbox</span>
+          </button>
+        </div>
+      </div>
+      <p className="city-hero-credit" title={photo.source}>
+        Photo: {photo.author} · {photo.license} · Wikimedia Commons
+      </p>
+    </section>
   );
 }
 function HomeCardHeader({ id, icon, tone, title, count, action }) {
@@ -3920,79 +3014,12 @@ function TodayEventsCard({ events, onOpenCalendar }) {
     </section>
   );
 }
-function MailboxesCard({ accounts, onOpenAccount }) {
-  return (
-    <section aria-labelledby="home-mailboxes" className="home-glass grow overflow-hidden rounded-2xl">
-      {
-        <HomeCardHeader
-          id="home-mailboxes"
-          icon={<Inbox className="size-3.5" />}
-          tone="var(--accent-pink)"
-          title="Mailboxes"
-          count={accounts.length}
-        />
-      }
-      <ul className={k(SCROLL_AREA_CLASS, "max-h-64 px-2 pb-2")}>
-        {accounts.map((s) => (
-          <li key={s.id}>
-            <button
-              type="button"
-              onClick={() => onOpenAccount(s.id)}
-              className={k(
-                "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left cursor-pointer",
-                ROW_HOVER_CLASS,
-                ROW_FOCUS_RING_CLASS,
-              )}
-            >
-              <span
-                aria-hidden="true"
-                style={{
-                  backgroundColor: s.avatarHex,
-                }}
-                className="flex size-7 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-white"
-              >
-                <span translate="no">{s.initial}</span>
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-semibold text-foreground">{s.displayName}</span>
-                <span translate="no" className="block truncate text-[11px] text-muted-foreground">
-                  {s.email}
-                </span>
-              </span>
-              {s.needsSignIn ? (
-                <span className="shrink-0 rounded-full bg-destructive-soft px-2 py-0.5 text-[11px] font-semibold text-destructive-soft-foreground">
-                  Signed out
-                </span>
-              ) : s.syncStatus === "error" ? (
-                <span title={s.syncError ?? "Sync problem"} className="inline-flex shrink-0">
-                  <AlertCircle aria-hidden="true" className="size-3.5 text-destructive" />
-                  <span className="sr-only">{s.syncError ? `Sync problem: ${s.syncError}` : "Sync problem"}</span>
-                </span>
-              ) : null}
-              {s.unreadCount > 0 ? (
-                <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-[11px] font-bold tabular-nums text-primary">
-                  {formatNumber(s.unreadCount)}
-                  <span className="sr-only">{" unread"}</span>
-                </span>
-              ) : (
-                <span className="inline-flex shrink-0">
-                  <Check aria-hidden="true" className="size-3.5 text-faint" />
-                  <span className="sr-only">No unread</span>
-                </span>
-              )}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
 function SparkHomeView() {
   const accounts = useAppStore((g) => g.accounts),
     n = useAppStore(useShallow((g) => summarizeThreads(g.threads).pinned)),
     setAsideCount = useAppStore((g) => summarizeThreads(g.threads).setAsideCount),
     events = useAppStore((g) => g.events),
-    mainAccountId = useAppStore((g) => g.settings.mainAccountId),
+    profiles = useAppStore((g) => g.profiles),
     setSurface = useAppStore((g) => g.setSurface),
     setActiveAccount = useAppStore((g) => g.setActiveAccount),
     setActiveMailbox = useAppStore((g) => g.setActiveMailbox),
@@ -4005,7 +3032,6 @@ function SparkHomeView() {
   const D = React.useRef(null),
     C = React.useRef(null),
     p = new Date(useCurrentMinute()),
-    O = ks(p.getHours()),
     j = useCalendarTimeZone(),
     h = accounts.reduce((g, Y) => g + Y.unreadCount, 0),
     m = Is(p, j),
@@ -4022,7 +3048,21 @@ function SparkHomeView() {
         return _ < Z && v > J;
       });
     }, [events, N, j]),
-    w = getFirstName(resolveMainMailAccount(accounts, mainAccountId)),
+    todaysInterviews = React.useMemo(
+      () =>
+        extractInterviews(
+          T,
+          {
+            notes: new Map(),
+            interviewThreadIds: new Set(),
+            candidateNames: [...profiles.map((g) => g.name), ...accounts.map((g) => g.displayName)],
+          },
+          j,
+        ),
+      [T, profiles, accounts, j],
+    ),
+    homeZone = j ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    cityPhoto = React.useMemo(() => pickCityPhoto(homeZone, p), [homeZone, N]),
     P = getRiseAnimationProps(b, 0),
     H = getRiseAnimationProps(b, 1),
     K = getRiseAnimationProps(b, 2);
@@ -4031,7 +3071,7 @@ function SparkHomeView() {
       aria-label="Home"
       className="spark-canvas-surface relative isolate flex h-full flex-1 flex-col overflow-hidden"
     >
-      <HomeSky daypart={O} />
+      <img src={cityPhoto.url} alt="" className="home-city-bg" />
       <header className="app-drag-region relative flex h-12 shrink-0 items-center justify-end gap-2 px-6 pt-2">
         <button type="button" onClick={() => openSettings("profiles")} className={GLASS_PILL_BUTTON_CLASS}>
           <Users aria-hidden="true" className="size-3.5 text-primary" />
@@ -4047,40 +3087,16 @@ function SparkHomeView() {
         onWheel={(g) => smoothScrollOnWheel(D.current, C, g)}
         className="relative -mb-10 shrink-0 overflow-hidden pb-10 [scrollbar-gutter:stable]"
       >
-        <section
-          aria-labelledby="home-greeting"
-          style={P.style}
-          className={k(
-            "mx-auto flex w-full max-w-5xl flex-wrap items-end justify-between gap-x-6 gap-y-4 px-8 pt-4",
-            P.className,
-          )}
-        >
-          <div className="mascot-cheer flex min-w-0 items-center gap-5">
-            <GreetingMascot daypart={O} entering={b} />
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-muted-foreground">{longDateFormatter.format(p)}</p>
-              <h1
-                id="home-greeting"
-                className="type-display mt-0.5 text-[36px] font-extrabold text-foreground text-balance"
-              >
-                {"Good "}
-                {O}
-                {w ? `, ${w}` : ""}
-              </h1>
-              <p className="mt-1 text-[13px] font-medium text-foreground/70">
-                {buildGreetingSummary(h, accounts.length, T.length)}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSurface("mail")}
-            className="home-cta inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-[13px] font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          >
-            {<Inbox aria-hidden="true" className="size-4" />}
-            <span>Open inbox</span>
-          </button>
-        </section>
+        <div style={P.style} className={k("city-hero-wrap", P.className)}>
+          <HomeCityHero
+            now={p}
+            zone={homeZone}
+            photo={cityPhoto}
+            newMail={h}
+            interviews={todaysInterviews.length}
+            onOpenInbox={() => setSurface("mail")}
+          />
+        </div>
       </div>
       <div
         ref={D}
@@ -4091,10 +3107,7 @@ function SparkHomeView() {
       >
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-8 pt-6 pb-24">
           <AccountsNeedSignInNotice />
-          <div style={H.style} className={k("empty:hidden", H.className)}>
-            {<JobSearchSection />}
-          </div>
-          <div style={K.style} className={k("grid gap-4 md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]", K.className)}>
+          <div style={K.style} className={k("home-cards", K.className)}>
             <PinnedFollowUpsCard
               threads={n}
               setAsideCount={setAsideCount}
@@ -4104,10 +3117,7 @@ function SparkHomeView() {
               onOpenPins={() => setActiveMailbox("pins", true)}
               onOpenSetAside={() => setActiveMailbox("set_aside", true)}
             />
-            <div className="flex min-w-0 flex-col gap-4">
-              <TodayEventsCard events={T} onOpenCalendar={() => setSurface("calendar")} />
-              <MailboxesCard accounts={accounts} onOpenAccount={setActiveAccount} />
-            </div>
+            <TodayEventsCard events={T} onOpenCalendar={() => setSurface("calendar")} />
           </div>
         </div>
       </div>
