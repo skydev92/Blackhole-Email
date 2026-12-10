@@ -118,6 +118,9 @@ import {
   Mascot,
   UpdateDownloadProgressBar,
   dL as pn,
+  formatRelativeTime,
+  describeSyncPhase,
+  SyncPhaseIcon,
   animateSlideIn,
   useShortcutLabel,
   DialogTitle,
@@ -828,6 +831,88 @@ function TimeZonesSection() {
     </section>
   );
 }
+function describeCalendarSync(account, progress, now) {
+  const running = progress?.state === "running";
+  if (account.needsSignIn) return { text: "Sign in again to sync this calendar", tone: "error" };
+  if (running && progress.calendar.state !== "none" && progress.calendar.state !== "done") {
+    return { text: describeSyncPhase(progress.calendar, "event", false), tone: "quiet" };
+  }
+  if (running && progress.calendar.state === "none") return { text: "Syncing mail", tone: "quiet" };
+  if (account.calendarSyncError) return { text: account.calendarSyncError, tone: "error" };
+  if (account.calendarSyncedAt) {
+    return { text: `Synced ${formatRelativeTime(account.calendarSyncedAt, new Date(now))}`, tone: "quiet" };
+  }
+  return { text: "Not synced yet", tone: "quiet" };
+}
+function CalendarSyncSection() {
+  const accounts = useAppStore((x) => x.accounts).filter((x) => x.authMode === "oauth"),
+    progress = useAppStore((x) => x.syncProgress),
+    syncCalendars = useAppStore((x) => x.syncCalendars),
+    now = useCurrentMinute(),
+    busy = (x) => progress[x.id]?.state === "running";
+  if (accounts.length === 0) return null;
+  return (
+    <section aria-labelledby="calendar-sync-heading" className="flex flex-col gap-3">
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h3 id="calendar-sync-heading" className="text-xs font-semibold text-foreground">
+            Calendar sync
+          </h3>
+          <p className="text-[11px] text-muted-foreground">
+            Calendars sync with your mail every few minutes. Sync now reads them again right away.
+          </p>
+        </div>
+        <AppButton
+          size="sm"
+          variant="secondary"
+          disabled={accounts.every((x) => busy(x) || x.needsSignIn)}
+          onClick={() => {
+            syncCalendars(null);
+          }}
+        >
+          <RefreshCw aria-hidden="true" className="size-3.5" />
+          <span>Sync all calendars</span>
+        </AppButton>
+      </div>
+      <ul className="flex flex-col divide-y divide-border rounded-xl border border-border">
+        {accounts.map((x) => {
+          const running = busy(x),
+            line = describeCalendarSync(x, progress[x.id], now);
+          return (
+            <li key={x.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <div className="min-w-0">
+                <span translate="no" className="block truncate text-xs font-semibold text-foreground">
+                  {x.email}
+                </span>
+                <span
+                  aria-live="polite"
+                  className={N(
+                    "flex items-center gap-1.5 text-[11px] tabular-nums",
+                    line.tone === "error" ? "text-destructive" : "text-muted-foreground",
+                  )}
+                >
+                  {running && <SyncPhaseIcon state="running" />}
+                  {line.text}
+                </span>
+              </div>
+              <AppButton
+                size="sm"
+                variant="outline"
+                disabled={running || Boolean(x.needsSignIn)}
+                aria-label={`Sync calendar for ${x.email} now`}
+                onClick={() => {
+                  syncCalendars(x.id);
+                }}
+              >
+                Sync now
+              </AppButton>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 function CalendarSettingsPanel() {
   const holidayCountries = useAppStore((x) => x.settings.holidayCountries),
     holidayKinds = useAppStore((x) => x.settings.holidayKinds),
@@ -851,6 +936,7 @@ function CalendarSettingsPanel() {
       );
   return (
     <div className="flex flex-col gap-5">
+      <CalendarSyncSection />
       {<TimeZonesSection />}
       <CalendarColorsSection />
       <section aria-labelledby="holidays-heading" className="flex flex-col gap-3">
