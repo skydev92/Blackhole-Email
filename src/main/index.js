@@ -19939,7 +19939,10 @@ async function readCalendarFiles(db, accountId, threads) {
     if (invite) thread2.calendarInvite = invite;
   }
 }
-async function syncGoogleCalendar(db, account, headers) {
+async function calendarRefused(res) {
+  return res.status === 404 || res.status === 403 && !await isRateLimited(res);
+}
+async function syncGoogleCalendar(db, account, headers, signalUnauthorized = false) {
   const timeMin = new Date(Date.now() - 7 * 864e5).toISOString();
   const timeMax = new Date(Date.now() + 21 * 864e5).toISOString();
   const syncOne = async (cal) => {
@@ -19955,7 +19958,10 @@ async function syncGoogleCalendar(db, account, headers) {
           pageToken ? `${listing}&pageToken=${encodeURIComponent(pageToken)}` : listing,
           { headers }
         );
-        if (!calRes.ok) return false;
+        if (!calRes.ok) {
+          if (signalUnauthorized && calRes.status === 401) throw new HttpStatusError("Calendar sign-in was refused", 401);
+          return !isPrimary && await calendarRefused(calRes);
+        }
         const calJson = await calRes.json();
         const events = (calJson.items ?? []).flatMap((item) => {
           const evt = readCalendarItem(
@@ -19982,6 +19988,7 @@ async function syncGoogleCalendar(db, account, headers) {
       }
       return true;
     } catch (err) {
+      if (signalUnauthorized && isUnauthorized(err)) throw err;
       if (!isConnectionFailure(err)) {
         console.warn(
           `[sync] ${account.email}: couldn’t sync Google calendar ${cal?.name ?? "primary"}:`,
@@ -21652,7 +21659,7 @@ async function fetchOutlookCalendars(account, headers) {
   const calendars = mapped.toSorted((a, b) => Number(Boolean(b.isPrimary)) - Number(Boolean(a.isPrimary))).slice(0, MAX_CALENDARS_PER_ACCOUNT);
   return { calendars, complete: !next };
 }
-async function syncMicrosoftCalendar(db, account, headers) {
+async function syncMicrosoftCalendar(db, account, headers, signalUnauthorized = false) {
   const startDateTime = new Date(Date.now() - 7 * 864e5).toISOString();
   const endDateTime = new Date(Date.now() + 21 * 864e5).toISOString();
   const query = `startDateTime=${encodeURIComponent(startDateTime)}&endDateTime=${encodeURIComponent(endDateTime)}&$top=100`;
@@ -21665,7 +21672,10 @@ async function syncMicrosoftCalendar(db, account, headers) {
         const calRes = await fetchWithTimeout(next, {
           headers: { ...headers, Prefer: 'outlook.body-content-type="text"' }
         });
-        if (!calRes.ok) return false;
+        if (!calRes.ok) {
+          if (signalUnauthorized && calRes.status === 401) throw new HttpStatusError("Calendar sign-in was refused", 401);
+          return !isPrimary && await calendarRefused(calRes);
+        }
         const calJson = await calRes.json();
         const items = calJson.value ?? [];
         const events = items.flatMap((item) => {
@@ -21692,6 +21702,7 @@ async function syncMicrosoftCalendar(db, account, headers) {
       }
       return true;
     } catch (err) {
+      if (signalUnauthorized && isUnauthorized(err)) throw err;
       if (!isConnectionFailure(err)) {
         console.warn(
           `[sync] ${account.email}: couldn’t sync Outlook calendar ${cal?.name ?? "primary"}:`,
@@ -22338,7 +22349,13 @@ function createSyncProgress() {
   const entries = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   const pollers = /* @__PURE__ */ new Map();
-  const countOf = (db, accountId, kind) => kind === "mail" ? db.countThreads(accountId) : db.countCalendarEvents(accountId);
+  const countOf = (db, accountId, kind) => {
+    try {
+      return kind === "mail" ? db.countThreads(accountId) : db.countCalendarEvents(accountId);
+    } catch {
+      return null;
+    }
+  };
   const publish = (accountId, next) => {
     entries.set(accountId, next);
     for (const listener of listeners) listener(next);
@@ -22357,19 +22374,22 @@ function createSyncProgress() {
     stopPolling(accountId, kind);
     const poller = setInterval(() => {
       if (entries.get(accountId)?.[kind].state !== "running") return stopPolling(accountId, kind);
-      setPhase(accountId, kind, { count: countOf(db, accountId, kind) });
+      const count = countOf(db, accountId, kind);
+      if (count === null) return stopPolling(accountId, kind);
+      setPhase(accountId, kind, { count });
     }, SYNC_PROGRESS_POLL_MS);
     poller.unref?.();
     pollers.set(`${accountId}\0${kind}`, poller);
   };
   const endPhase = (db, accountId, kind, state) => {
     stopPolling(accountId, kind);
-    if (entries.get(accountId)?.[kind].state === "running") setPhase(accountId, kind, { state, count: countOf(db, accountId, kind) });
+    const phase = entries.get(accountId)?.[kind];
+    if (phase?.state === "running") setPhase(accountId, kind, { state, count: countOf(db, accountId, kind) ?? phase.count });
   };
   const startPhase = (db, accountId, kind) => {
     const entry = entries.get(accountId);
     if (entry?.state !== "running" || entry[kind].state === "none") return;
-    setPhase(accountId, kind, { state: "running", count: countOf(db, accountId, kind) });
+    setPhase(accountId, kind, { state: "running", count: countOf(db, accountId, kind) ?? entry[kind].count });
     startPolling(db, accountId, kind);
   };
   const end = (db, accountId, state, error) => {
@@ -22388,6 +22408,10 @@ function createSyncProgress() {
       return () => listeners.delete(listener);
     },
     all: () => [...entries.values()],
+    stopAllPolling: () => {
+      for (const poller of pollers.values()) clearInterval(poller);
+      pollers.clear();
+    },
     forget: (accountId) => {
       stopPolling(accountId, "mail");
       stopPolling(accountId, "calendar");
@@ -22450,16 +22474,20 @@ function syncAccountTracked(db, accountId, plan, run2) {
     return syncAccountOnce(accountId, run2);
   }
   syncProgress.begin(accountId, plan);
-  trackedPlansInFlight.set(accountId, plan);
+  const mine = { ...plan };
+  trackedPlansInFlight.set(accountId, mine);
+  const release = () => {
+    if (trackedPlansInFlight.get(accountId) !== mine) return false;
+    trackedPlansInFlight.delete(accountId);
+    return true;
+  };
   return syncAccountOnce(accountId, run2).then(
     (result) => {
-      trackedPlansInFlight.delete(accountId);
-      syncProgress.finish(db, accountId);
+      if (release()) syncProgress.finish(db, accountId);
       return result;
     },
     (err) => {
-      trackedPlansInFlight.delete(accountId);
-      syncProgress.fail(db, accountId, describeError(err, "Sync error"));
+      if (release()) syncProgress.fail(db, accountId, describeError(err, "Sync error"));
       throw err;
     }
   );
@@ -22772,12 +22800,12 @@ async function syncOrRenewSignIn(db, accountId, secret2, syncOnce) {
 }
 async function syncGoogleCalendarOnly(db, account, secret2) {
   const token = await ensureGoogleAccessToken(db, account.id, secret2);
-  const allRead = await syncCalendarPhase(db, account, () => syncGoogleCalendar(db, account, { Authorization: `Bearer ${token}` }));
+  const allRead = await syncCalendarPhase(db, account, () => syncGoogleCalendar(db, account, { Authorization: `Bearer ${token}` }, true));
   if (!allRead) throw new Error(CALENDAR_NOT_READ);
 }
 async function syncMicrosoftCalendarOnly(db, account, secret2) {
   const token = await ensureMicrosoftAccessToken(db, account.id, secret2);
-  const allRead = await syncCalendarPhase(db, account, () => syncMicrosoftCalendar(db, account, { Authorization: `Bearer ${token}` }));
+  const allRead = await syncCalendarPhase(db, account, () => syncMicrosoftCalendar(db, account, { Authorization: `Bearer ${token}` }, true));
   if (!allRead) throw new Error(CALENDAR_NOT_READ);
 }
 function syncCalendarsOrchestrator(db, target) {
@@ -23705,7 +23733,10 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     return db.getWindowSettings();
   });
   handleIpc("cockpit:sync-account", (_e, accountId) => accounts.syncAccount(accountId));
-  handleIpc("cockpit:sync-calendar", (_e, accountId) => accounts.syncCalendars(typeof accountId === "string" ? accountId : null));
+  handleIpc("cockpit:sync-calendar", (_e, accountId) => {
+    if (accountId !== null && typeof accountId !== "string") throw new Error("Pick an account to sync, or none to sync all.");
+    return accounts.syncCalendars(accountId);
+  });
   handleIpc("cockpit:get-sync-progress", () => syncProgress.all());
   handleIpc(
     "cockpit:update-account",
@@ -29007,6 +29038,7 @@ app.on("window-all-closed", () => {
   if (agedMailTimer) clearInterval(agedMailTimer);
   if (emptySpaceTimer) clearInterval(emptySpaceTimer);
   if (eventBriefsTimer) clearInterval(eventBriefsTimer);
+  syncProgress.stopAllPolling();
   aiSorting?.stop();
   eventBriefs?.stop();
   sortingReminder?.stop();
@@ -29032,4 +29064,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
