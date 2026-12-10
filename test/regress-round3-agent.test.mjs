@@ -2,7 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { openApp, waitFor, ROOT } from "./support/app.mjs";
@@ -156,4 +156,73 @@ test("the instance route proves the app knows its instance without telling it, b
   assert.ok(!ok.body.includes(instance), "the answer never holds the instance itself");
   assert.equal((await get({ host: `evil.test:${port}` })).status, 403, "a foreign Host is refused");
   assert.equal((await get({ host: `127.0.0.1:${port}`, origin: "https://evil.example" })).status, 403, "a foreign Origin is refused");
+});
+
+// Add to Claude Desktop's backup.
+
+const claudeDir = () => join(app.dir, "Claude");
+const configPath = () => join(claudeDir(), "claude_desktop_config.json");
+const backupPath = () => `${configPath()}.blackhole-backup`;
+
+/** A Claude Desktop config with other servers, settings, and a blackhole entry holding `token`. */
+function desktopConfig(token) {
+  return {
+    globalShortcut: "Alt+Space",
+    mcpServers: {
+      other: { command: "other-server", env: { OTHER_TOKEN: "keep-me" } },
+      blackhole: { command: "/old/node", args: ["/old/agent-bridge.mjs"], env: { ELECTRON_RUN_AS_NODE: "1", BLACKHOLE_MCP_TOKEN: token, BLACKHOLE_ENDPOINT_FILE: "/old/agent-endpoint.json" } }
+    }
+  };
+}
+const withoutToken = (config) => {
+  const copy = structuredClone(config);
+  delete copy.mcpServers.blackhole.env.BLACKHOLE_MCP_TOKEN;
+  return copy;
+};
+const desktopToken = (name) => app.integration.createToken({ name, scopes: ["mail:read"], accountIds: [app.accounts()[0].id] }).token;
+
+test("Add to Claude Desktop strips the token from a backup an older build left, and revokes it", async () => {
+  rmSync(claudeDir(), { recursive: true, force: true });
+  mkdirSync(claudeDir(), { recursive: true });
+  const old = desktopToken("Desktop before");
+  writeFileSync(backupPath(), JSON.stringify(desktopConfig(old), null, 2));
+  chmodSync(backupPath(), 0o644);
+  writeFileSync(configPath(), "{}\n");
+  const now = desktopToken("Desktop now");
+
+  await app.integration.connectClaudeDesktop(now);
+
+  const text = readFileSync(backupPath(), "utf8");
+  assert.ok(!text.includes(old), "the backup no longer holds the token");
+  assert.deepEqual(JSON.parse(text), withoutToken(desktopConfig(old)), "the rest of the backup is unchanged");
+  assert.equal(statSync(backupPath()).mode & 0o777, 0o600);
+  assert.ok(app.integration.auth.authenticate(old).error, "the token from the backup is revoked");
+  const res = await fetch(app.url(), { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${old}` }, body: JSON.stringify(initialize) });
+  assert.equal(res.status, 401, "the server refuses it");
+  assert.equal(app.integration.auth.authenticate(now).error, undefined, "the token connected now still works");
+});
+
+test("Add to Claude Desktop keeps the token it connects now working when an old backup holds that same token", async () => {
+  rmSync(claudeDir(), { recursive: true, force: true });
+  mkdirSync(claudeDir(), { recursive: true });
+  const now = desktopToken("Desktop same");
+  writeFileSync(backupPath(), JSON.stringify(desktopConfig(now)));
+  writeFileSync(configPath(), "{}\n");
+  await app.integration.connectClaudeDesktop(now);
+  assert.ok(!readFileSync(backupPath(), "utf8").includes(now), "the backup no longer holds the token");
+  assert.equal(app.integration.auth.authenticate(now).error, undefined, "the token connected now isn't revoked");
+});
+
+test("the first Add to Claude Desktop over a config that has a blackhole entry writes a backup without its token", async () => {
+  rmSync(claudeDir(), { recursive: true, force: true });
+  mkdirSync(claudeDir(), { recursive: true });
+  const before = desktopToken("Desktop by hand");
+  writeFileSync(configPath(), JSON.stringify(desktopConfig(before), null, 2));
+
+  const out = await app.integration.connectClaudeDesktop(desktopToken("Desktop first"));
+
+  const text = readFileSync(out.backupPath, "utf8");
+  assert.ok(!text.includes(before), "the new backup holds no token");
+  assert.deepEqual(JSON.parse(text), withoutToken(desktopConfig(before)), "the rest of the old config is kept");
+  assert.equal(statSync(out.backupPath).mode & 0o777, 0o600);
 });
