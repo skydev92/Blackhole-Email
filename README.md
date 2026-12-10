@@ -41,7 +41,7 @@ npm run dist
 - `npm run dist` packages `release/mac-universal/Blackhole Email.app`, plus `release/Blackhole-Email-<version>-universal.dmg`, `.zip` and `lite-mac.yml`.
 - `npm run release` also publishes to the GitHub releases repo. It needs `GH_TOKEN`.
 
-Running the built app (`npm start` or the packaged app) uses the same data folder as the installed app, `~/Library/Application Support/central-control`, and syncs and sends from your real mailboxes. While the installed app is open, a second copy quits at once.
+Running the built app (`npm start` or the packaged app) uses the app's data folder, `~/Library/Application Support/blackhole-email`, and syncs and sends from your real mailboxes. While the installed app is open, a second copy quits at once.
 
 ## Debugging
 
@@ -49,7 +49,7 @@ Running the built app (`npm start` or the packaged app) uses the same data folde
 npm run debug
 ```
 
-`tools/dev-sandbox.sh` builds main and preload, serves the UI from a Vite dev server on `http://localhost:5173` (edits to `src/renderer` reload live), and starts Electron with its data folder moved to `.harness/dev` and a mock keychain. It opens on sample data and never touches `~/Library/Application Support/central-control`, so it runs next to the installed app. Renderer DevTools: `http://localhost:9229`. Main-process inspector: port 9230. Changes to `src/main` or `src/preload` need a restart. Delete `.harness/dev` to start over.
+`tools/dev-sandbox.sh` builds main and preload, serves the UI from a Vite dev server on `http://localhost:5173` (edits to `src/renderer` reload live), and starts Electron with its data folder moved to `.harness/dev` and a mock keychain. It opens on sample data and never touches `~/Library/Application Support/blackhole-email`, so it runs next to the installed app. Renderer DevTools: `http://localhost:9229`. Main-process inspector: port 9230. Changes to `src/main` or `src/preload` need a restart. Delete `.harness/dev` to start over.
 
 Do not use `electron-vite dev`: even with `--rendererOnly` it starts Electron on the real data folder.
 
