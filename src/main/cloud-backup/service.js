@@ -68,9 +68,14 @@ export function createCloudBackup(deps) {
     return fresh;
   }
 
-  function saveState(patch) {
+  function writeState(patch) {
     const next = { ...readState(), ...patch };
     db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(STATE_META, JSON.stringify(next));
+    return next;
+  }
+
+  function saveState(patch) {
+    const next = writeState(patch);
     deps.onChange?.(statusOf(next));
     return next;
   }
@@ -147,7 +152,10 @@ export function createCloudBackup(deps) {
       const found = doc ? parseKeyDocument(doc) : null;
       return found && found.vaultId === vaultId ? found.key : null;
     } catch (err) {
-      if (err instanceof KeyStoreError) return null;
+      if (!(err instanceof KeyStoreError)) {
+        throw new Error("Couldn’t reach your account’s app folder to look for the backup key. Check your connection and try again.", { cause: err });
+      }
+      if (err.status === 0 || err.status === 404) return null;
       throw err;
     }
   }
@@ -193,7 +201,12 @@ export function createCloudBackup(deps) {
     }
     const folder = folderStore(enrolled.provider, session);
     let key = state.vaultId === enrolled.vaultId ? await readKey() : null;
-    key ??= await keyFromFolder(folder, enrolled.vaultId);
+    try {
+      key ??= await keyFromFolder(folder, enrolled.vaultId);
+    } catch (err) {
+      await client.removeDevice(enrolled.deviceId).catch(() => void 0);
+      throw err;
+    }
     if (!key && enrolled.latest) {
       await client.removeDevice(enrolled.deviceId).catch(() => void 0);
       throw new Error(`A backup of ${enrolled.email} already exists and this Mac doesn’t have its key. Restore it on an empty Mac with “Restore from Blackhole cloud”, or delete the cloud copy first.`);
@@ -285,10 +298,13 @@ export function createCloudBackup(deps) {
     return backupNow();
   }
 
-  async function disable({ deleteCloudCopy = false } = {}) {
+  async function disable(options) {
+    if (!readState().enabled) return statusOf(readState());
+    return exclusive(() => runDisable(options));
+  }
+
+  async function runDisable({ deleteCloudCopy = false } = {}) {
     const state = readState();
-    if (!state.enabled) return statusOf(state);
-    if (working) throw new Error("A backup is running. Try again in a moment.");
     const client = await deviceClient(state);
     if (deleteCloudCopy) await client.removeVault();
     else await client.removeDevice(state.deviceId).catch(() => void 0);
@@ -322,6 +338,16 @@ export function createCloudBackup(deps) {
     held = null;
   }
 
+  async function discard() {
+    const unused = held;
+    release();
+    if (unused) await unused.client.removeDevice(unused.enrolled.deviceId).catch(() => void 0);
+  }
+
+  function expire() {
+    if (!working) void discard();
+  }
+
   async function openHeld(key, keyLocation) {
     const { enrolled, client } = held;
     const downloaded = await client.download();
@@ -349,7 +375,7 @@ export function createCloudBackup(deps) {
     if (!["google", "microsoft"].includes(provider)) throw new Error("Choose Google or Microsoft.");
     if (deps.hasRealAccounts()) throw new Error(NOT_EMPTY);
     if (readState().enabled) throw new Error("Cloud backup is already on for this Mac.");
-    release();
+    await discard();
     const state = readState();
     const anon = createVaultClient({ baseUrl: vaultBase, send });
     const { nonce } = await anon.challenge();
@@ -366,7 +392,7 @@ export function createCloudBackup(deps) {
       await client.removeDevice(enrolled.deviceId).catch(() => void 0);
       throw new Error("That account has a cloud backup vault, but nothing has been backed up to it yet.");
     }
-    held = { enrolled, client, timer: setTimeout(release, RESTORE_HOLD_MS) };
+    held = { enrolled, client, timer: setTimeout(expire, RESTORE_HOLD_MS) };
     held.timer.unref?.();
     const key = await keyFromFolder(folderStore(enrolled.provider, session), enrolled.vaultId);
     if (!key) return { needsRecoveryKey: true, ready: false, email: enrolled.email, provider: enrolled.provider };
@@ -380,30 +406,45 @@ export function createCloudBackup(deps) {
 
   async function restoreFinish() {
     if (!held?.ready) throw new Error("Start the restore first.");
+    return exclusive(runRestoreFinish);
+  }
+
+  async function runRestoreFinish() {
+    if (!held?.ready) throw new Error("Start the restore first.");
     if (deps.hasRealAccounts()) throw new Error(NOT_EMPTY);
     const { enrolled, ready } = held;
-    await importPayload(db, ready.payload, { seal, inTransaction: (fn) => store.inTransaction(fn), now });
-    await saveKey(ready.key);
-    saveState({
-      enabled: true,
-      state: "on",
-      vaultId: enrolled.vaultId,
-      deviceId: enrolled.deviceId,
-      deviceToken: await seal(enrolled.deviceToken),
-      provider: enrolled.provider,
-      email: enrolled.email,
-      keyLocation: ready.keyLocation,
-      lastVersion: ready.version,
-      lastBackupAt: ready.payload.createdAt,
-      lastSizeBytes: ready.size,
-      lastError: null,
-      lastErrorStatus: null,
-      lastFingerprint: fingerprint(db)
+    const keyCipher = await seal(ready.key.toString("base64"));
+    const deviceToken = await seal(enrolled.deviceToken);
+    let next;
+    await importPayload(db, ready.payload, {
+      seal,
+      inTransaction: (fn) => store.inTransaction(fn),
+      now,
+      alongside: () => {
+        db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(KEY_META, keyCipher);
+        next = writeState({
+          enabled: true,
+          state: "on",
+          vaultId: enrolled.vaultId,
+          deviceId: enrolled.deviceId,
+          deviceToken,
+          provider: enrolled.provider,
+          email: enrolled.email,
+          keyLocation: ready.keyLocation,
+          lastVersion: ready.version,
+          lastBackupAt: ready.payload.createdAt,
+          lastSizeBytes: ready.size,
+          lastError: null,
+          lastErrorStatus: null,
+          lastFingerprint: fingerprint(db)
+        });
+      }
     });
     release();
+    deps.onChange?.(statusOf(next));
     deps.startFirstSyncs();
     return statusOf(readState());
   }
 
-  return { status, enable, backupNow, showRecoveryKey, resolveConflict, disable, restoreStart, restoreWithKey, restoreFinish, tick, stop: release };
+  return { status, enable, backupNow, showRecoveryKey, resolveConflict, disable, restoreStart, restoreWithKey, restoreFinish, tick, stop: discard };
 }

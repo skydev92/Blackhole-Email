@@ -168,7 +168,7 @@ function accountRow(row, now) {
   return { ...row, payload: JSON.stringify({ ...account, unreadCount: 0, syncStatus: "syncing", lastSyncedAt: now }) };
 }
 
-export async function importPayload(db, payload, { seal, inTransaction, now = () => new Date() }) {
+export async function importPayload(db, payload, { seal, inTransaction, now = () => new Date(), alongside }) {
   checkPayload(payload);
   const { tables, secrets } = payload;
   const at = now().toISOString();
@@ -209,6 +209,7 @@ export async function importPayload(db, payload, { seal, inTransaction, now = ()
     for (const spec of TABLES) insertRows(db, spec.name, insert[spec.name] ?? rowsOf(spec.name));
     insertRows(db, "account_credentials", credentials);
     insertRows(db, "meta", meta);
+    alongside?.();
   });
   return { accounts: accounts.length };
 }
