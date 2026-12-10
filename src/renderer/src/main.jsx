@@ -18378,7 +18378,7 @@ function PlainTextMessageBody({ paragraphs, signatureLines, accountId }) {
       className="type-reading flex flex-col gap-3.5 pt-1 pl-9 text-[13px] leading-[1.6] text-foreground"
     >
       {shown.map((f, h) => (
-        <p key={h} className="max-w-[70ch] whitespace-pre-line">
+        <p key={h} className="whitespace-pre-line">
           <LinkifiedText text={f} />
         </p>
       ))}
@@ -18397,7 +18397,7 @@ function PlainTextMessageBody({ paragraphs, signatureLines, accountId }) {
           {r && (
             <div className="flex flex-col gap-3.5 border-l-2 border-border pl-3 text-muted-foreground">
               {quoted.map((f, h) => (
-                <p key={h} className="max-w-[70ch] whitespace-pre-line">
+                <p key={h} className="whitespace-pre-line">
                   <LinkifiedText text={f} />
                 </p>
               ))}
