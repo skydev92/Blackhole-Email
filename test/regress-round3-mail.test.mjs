@@ -71,3 +71,57 @@ test("mailbox counts equal the window's view rule applied thread by thread", asy
   assert.deepEqual(byAccount(listed.map(({ accountId, id, total, unread }) => ({ accountId, id, total, unread }))), byAccount(expected));
   assert.ok(expected.filter((m) => m.total > 0).length > 30, "the fixture fills most mailboxes");
 });
+
+/** A mailing-list email: from person@y.test, asking replies to go to list@x.test. */
+function listEmail(accountId, subject) {
+  const made = app.addThread({ accountId, subject, from: "person@y.test", fromName: "Person" });
+  const thread = app.db.getThreadById(made.id);
+  thread.messages[0].replyTo = ["list@x.test"];
+  app.db.insertThreadWithFts(thread);
+  return thread;
+}
+
+/** A client whose policy would send to y.test without asking. */
+const autoSender = (name) => app.connect({ scopes: ALL_SCOPES, name, policy: { autoSend: "domains", domains: ["y.test", "x.test"] } });
+
+test("send_email with replyToSender asks the user even under auto-send, then replies privately to the sender", async () => {
+  const real = await app.addRealAccount("acc-private", "me@private.test");
+  const agent = await autoSender("Private replier");
+  const list = listEmail(real, "List question");
+  const args = { accountId: real, to: ["person@y.test"], subject: "Re: List question", body: "Just to you.", replyToThreadId: list.id, replyToMessageId: list.messages[0].id, replyToSender: true };
+
+  const asked = await agent.fails("mail_send_email", args);
+  assert.equal(asked?.code, "approval_required", JSON.stringify(asked));
+  const shown = app.integration.requests().approvals.find((a) => a.id === asked.details.approvalId);
+  assert.match(shown.summary, /privately to person@y\.test/);
+  assert.match(shown.summary, /not to list@x\.test/);
+
+  app.integration.decideApproval(asked.details.approvalId, true);
+  const sent = await agent.call("mail_send_email", { ...args, approvalId: asked.details.approvalId });
+  assert.deepEqual(sent.to, ["person@y.test"]);
+  assert.equal(app.db.getThreadById(list.id).messages.at(-1).recipientEmail, "person@y.test");
+});
+
+test("without replyToSender a reply to the sender of a list email is still refused", async () => {
+  const real = await app.addRealAccount("acc-refused", "me@refused.test");
+  const agent = await autoSender("Plain replier");
+  const list = listEmail(real, "List refusal");
+  const refused = await agent.fails("mail_send_email", { accountId: real, to: ["person@y.test"], subject: "Re: List refusal", body: "b", replyToThreadId: list.id, replyToMessageId: list.messages[0].id });
+  assert.equal(refused?.code, "invalid_input");
+  assert.deepEqual(refused.details.replyTo, ["list@x.test"]);
+});
+
+test("a reply draft made with replyToSender goes to the sender and its send asks the user", async () => {
+  const real = await app.addRealAccount("acc-private-draft", "me@private-draft.test");
+  const agent = await autoSender("Private drafter");
+  const list = listEmail(real, "List draft");
+  const { draft } = await agent.call("mail_create_draft", { mode: "reply", threadId: list.id, body: "Just to you.", replyToSender: true });
+  assert.deepEqual(draft.to, ["person@y.test"]);
+
+  const asked = await agent.fails("mail_send_draft", { threadId: list.id });
+  assert.equal(asked?.code, "approval_required", JSON.stringify(asked));
+  assert.match(app.integration.requests().approvals.find((a) => a.id === asked.details.approvalId).summary, /privately to person@y\.test/);
+  app.integration.decideApproval(asked.details.approvalId, true);
+  await agent.call("mail_send_draft", { threadId: list.id, approvalId: asked.details.approvalId });
+  assert.equal(app.db.getThreadById(list.id).messages.at(-1).recipientEmail, "person@y.test");
+});
