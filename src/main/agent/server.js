@@ -271,9 +271,15 @@ export class AgentServer {
       }
       const args = parsed.data;
       for (const extra of tool.extraScopes?.(args, call) ?? []) call.requireScope(extra);
-      // Approval first, then the rate limit, then the run: only a call that runs counts, and an
-      // approval is spent only when its run succeeds.
+      // Preparing what an approval covers reads files and asks the provider, so it counts as a
+      // write call. The tool's own limit counts only calls that run, and an approval is spent only
+      // when its run succeeds.
+      const limit = (kind) => {
+        const wait = this.limits.take(client.id, kind);
+        if (wait) throw new AgentError("rate_limited", `Too many ${kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
+      };
       const work = async () => {
+        if (tool.approval) limit("write");
         const need = tool.approval ? await tool.approval(args, call) : null;
         const held = need && args.approvalId ? this.approvals.hold({ approvalId: args.approvalId, client, tool: name, args, fingerprint: need.fingerprint }) : null;
         if (need) approvalId = args.approvalId ?? null;
@@ -289,8 +295,7 @@ export class AgentServer {
           });
         }
         try {
-          const wait = this.limits.take(client.id, tool.kind);
-          if (wait) throw new AgentError("rate_limited", `Too many ${tool.kind} calls. Try again in ${wait} seconds.`, { retryAfterSeconds: wait });
+          limit(tool.kind);
           const done = await tool.run(args, call);
           if (held) this.approvals.release(held.id, { spent: true });
           return done;
@@ -330,7 +335,9 @@ export class AgentServer {
     const db = this.ctx.store.db;
     const argsHash = approvalArgsHash(name, args);
     const flight = JSON.stringify([clientId, name, args.idempotencyKey]);
-    await this.inFlight.get(flight)?.catch(() => void 0);
+    // From the last wait to claiming the key below runs without a pause, so two calls that start
+    // together can't both find the key free.
+    for (let running; (running = this.inFlight.get(flight)); ) await running.catch(() => void 0);
     const earlier = rememberedResult(db, clientId, name, args.idempotencyKey);
     if (earlier) {
       if (earlier.argsHash !== null && earlier.argsHash !== argsHash) {
