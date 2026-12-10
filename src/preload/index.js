@@ -159,6 +159,8 @@ const shared = {
   setMainAccount: (accountId) => ipcRenderer.invoke("cockpit:set-main-account", accountId),
   signOutAllAccounts: () => ipcRenderer.invoke("cockpit:sign-out-all"),
   syncAccount: (accountId) => ipcRenderer.invoke("cockpit:sync-account", accountId),
+  syncCalendar: (accountId) => ipcRenderer.invoke("cockpit:sync-calendar", accountId),
+  getSyncProgress: () => ipcRenderer.invoke("cockpit:get-sync-progress"),
   updateAccount: (accountId, patch) => ipcRenderer.invoke("cockpit:update-account", accountId, patch),
   removeAccount: (accountId) => ipcRenderer.invoke("cockpit:remove-account", accountId),
   reorderAccounts: (accountIds) => ipcRenderer.invoke("cockpit:reorder-accounts", accountIds),
@@ -210,6 +212,15 @@ const shared = {
     ipcRenderer.on("cockpit:threads-changed", handler);
     return () => {
       ipcRenderer.removeListener("cockpit:threads-changed", handler);
+    };
+  },
+  onSyncProgress: (listener) => {
+    const handler = (_event, progress) => {
+      listener(progress);
+    };
+    ipcRenderer.on("cockpit:sync-progress", handler);
+    return () => {
+      ipcRenderer.removeListener("cockpit:sync-progress", handler);
     };
   },
   onNotificationClicked: (listener) => {

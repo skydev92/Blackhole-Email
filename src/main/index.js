@@ -14057,6 +14057,14 @@ ${a.id}`);
   listThreadIds(accountId) {
     return this.db.prepare("SELECT id FROM threads WHERE account_id = ?").all(accountId).map((r) => r.id);
   }
+  countThreads(accountId) {
+    return this.db.prepare("SELECT COUNT(*) AS count FROM threads WHERE account_id = ?").get(accountId).count;
+  }
+  countCalendarEvents(accountId) {
+    return this.db.prepare(
+      "SELECT COUNT(*) AS count FROM calendar_events WHERE CASE WHEN json_valid(payload) THEN json_extract(payload, '$.accountId') END = ?"
+    ).get(accountId).count;
+  }
   /**
    * Which of these conversations are stored as the account's: another account's under the same id
    * isn't, so a sync never takes it for its own.
@@ -19701,7 +19709,8 @@ async function syncGoogleAccount(db, account, secret2, scope = {}) {
   const token = await ensureGoogleAccessToken(db, account.id, secret2);
   const headers = { Authorization: `Bearer ${token}` };
   if (!scope.mailOnly) {
-    await syncGoogleCalendar(db, account, headers);
+    await syncCalendarPhase(db, account, () => syncGoogleCalendar(db, account, headers));
+    syncProgress.startPhase(db, account.id, "mail");
     await followGmailFolders(db, account, headers);
   }
   const folderLabels = gmailFolderLabels(db, account.id);
@@ -19946,7 +19955,7 @@ async function syncGoogleCalendar(db, account, headers) {
           pageToken ? `${listing}&pageToken=${encodeURIComponent(pageToken)}` : listing,
           { headers }
         );
-        if (!calRes.ok) return;
+        if (!calRes.ok) return false;
         const calJson = await calRes.json();
         const events = (calJson.items ?? []).flatMap((item) => {
           const evt = readCalendarItem(
@@ -19968,9 +19977,10 @@ async function syncGoogleCalendar(db, account, headers) {
             seen,
             cal?.id
           );
-          return;
+          return true;
         }
       }
+      return true;
     } catch (err) {
       if (!isConnectionFailure(err)) {
         console.warn(
@@ -19978,23 +19988,27 @@ async function syncGoogleCalendar(db, account, headers) {
           describeError(err, "Google calendar sync failed")
         );
       }
+      return false;
     }
   };
   const listed = await fetchGoogleCalendars(account, headers);
   if (!listed) {
     const cachedPrimary = (db.getAccountById(account.id) ?? account).calendars?.find((c) => c.isPrimary);
-    await syncOne(cachedPrimary);
-    return;
+    return syncOne(cachedPrimary);
   }
   const { calendars, complete } = listed;
   db.updateAccount(account.id, { calendars });
-  await forEachWithConcurrency(calendars, CALENDAR_SYNC_CONCURRENCY, (cal) => syncOne(cal));
+  let allRead = true;
+  await forEachWithConcurrency(calendars, CALENDAR_SYNC_CONCURRENCY, async (cal) => {
+    if (!await syncOne(cal)) allRead = false;
+  });
   if (complete) {
     const activeSecondaryPrefixes = new Set(
       calendars.filter((cal) => !cal.isPrimary).map((cal) => syncedEventPrefix("gcal", account.id, cal.id, false))
     );
     db.pruneRemovedCalendars(account.id, "gcal", activeSecondaryPrefixes);
   }
+  return allRead;
 }
 const GMAIL_JSON_SEND_CHARS = 45e5;
 async function gmailReplyTo(db, account, secret2, messageId) {
@@ -20288,6 +20302,7 @@ function applyImapServerState(thread2, serverFlags, junkFolder, folderAt) {
   };
 }
 async function syncImapAccount(db, account, secret2) {
+  syncProgress.startPhase(db, account.id, "mail");
   if (!secret2.imapHost || !secret2.password) {
     throw new PermanentFailure(
       "IMAP server settings are incomplete. Reconnect this account in Settings → Accounts."
@@ -21288,7 +21303,10 @@ async function syncMicrosoftAccount(db, account, secret2, scope = {}) {
   if (scope.mailOnly && !inboxFollowed) return [];
   const token = await ensureMicrosoftAccessToken(db, account.id, secret2);
   const headers = { Authorization: `Bearer ${token}` };
-  if (!scope.mailOnly) await syncMicrosoftCalendar(db, account, headers);
+  if (!scope.mailOnly) {
+    await syncCalendarPhase(db, account, () => syncMicrosoftCalendar(db, account, headers));
+    syncProgress.startPhase(db, account.id, "mail");
+  }
   const mailHeaders = {
     ...headers,
     Prefer: 'IdType="ImmutableId", odata.maxpagesize=50'
@@ -21647,7 +21665,7 @@ async function syncMicrosoftCalendar(db, account, headers) {
         const calRes = await fetchWithTimeout(next, {
           headers: { ...headers, Prefer: 'outlook.body-content-type="text"' }
         });
-        if (!calRes.ok) return;
+        if (!calRes.ok) return false;
         const calJson = await calRes.json();
         const items = calJson.value ?? [];
         const events = items.flatMap((item) => {
@@ -21672,6 +21690,7 @@ async function syncMicrosoftCalendar(db, account, headers) {
           );
         }
       }
+      return true;
     } catch (err) {
       if (!isConnectionFailure(err)) {
         console.warn(
@@ -21679,23 +21698,27 @@ async function syncMicrosoftCalendar(db, account, headers) {
           describeError(err, "Outlook calendar sync failed")
         );
       }
+      return false;
     }
   };
   const listed = await fetchOutlookCalendars(account, headers);
   if (!listed) {
     const cachedPrimary = (db.getAccountById(account.id) ?? account).calendars?.find((c) => c.isPrimary);
-    await syncOne(cachedPrimary);
-    return;
+    return syncOne(cachedPrimary);
   }
   const { calendars, complete } = listed;
   db.updateAccount(account.id, { calendars });
-  await forEachWithConcurrency(calendars, CALENDAR_SYNC_CONCURRENCY, (cal) => syncOne(cal));
+  let allRead = true;
+  await forEachWithConcurrency(calendars, CALENDAR_SYNC_CONCURRENCY, async (cal) => {
+    if (!await syncOne(cal)) allRead = false;
+  });
   if (complete) {
     const activeSecondaryPrefixes = new Set(
       calendars.filter((cal) => !cal.isPrimary).map((cal) => syncedEventPrefix("mscal", account.id, cal.id, false))
     );
     db.pruneRemovedCalendars(account.id, "mscal", activeSecondaryPrefixes);
   }
+  return allRead;
 }
 const GRAPH_SINGLE_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 const GRAPH_UPLOAD_PART_BYTES = 10 * 320 * 1024;
@@ -22305,6 +22328,108 @@ async function withConnectionRetry(run2, attempt = 0) {
     return withConnectionRetry(run2, attempt + 1);
   }
 }
+const SYNC_PROGRESS_POLL_MS = 500;
+const CALENDAR_NOT_READ = "Some calendars couldn’t be read.";
+const CALENDAR_ONLY_PLAN = { mail: false, calendar: true };
+function syncPlanOf(secret2) {
+  return { mail: true, calendar: secret2.kind === "oauth" };
+}
+function createSyncProgress() {
+  const entries = /* @__PURE__ */ new Map();
+  const listeners = /* @__PURE__ */ new Set();
+  const pollers = /* @__PURE__ */ new Map();
+  const countOf = (db, accountId, kind) => kind === "mail" ? db.countThreads(accountId) : db.countCalendarEvents(accountId);
+  const publish = (accountId, next) => {
+    entries.set(accountId, next);
+    for (const listener of listeners) listener(next);
+  };
+  const setPhase = (accountId, kind, patch) => {
+    const entry = entries.get(accountId);
+    const phase = { ...entry[kind], ...patch };
+    if (phase.state === entry[kind].state && phase.count === entry[kind].count) return;
+    publish(accountId, { ...entry, [kind]: phase });
+  };
+  const stopPolling = (accountId, kind) => {
+    clearInterval(pollers.get(`${accountId}\0${kind}`));
+    pollers.delete(`${accountId}\0${kind}`);
+  };
+  const startPolling = (db, accountId, kind) => {
+    stopPolling(accountId, kind);
+    const poller = setInterval(() => {
+      if (entries.get(accountId)?.[kind].state !== "running") return stopPolling(accountId, kind);
+      setPhase(accountId, kind, { count: countOf(db, accountId, kind) });
+    }, SYNC_PROGRESS_POLL_MS);
+    poller.unref?.();
+    pollers.set(`${accountId}\0${kind}`, poller);
+  };
+  const endPhase = (db, accountId, kind, state) => {
+    stopPolling(accountId, kind);
+    if (entries.get(accountId)?.[kind].state === "running") setPhase(accountId, kind, { state, count: countOf(db, accountId, kind) });
+  };
+  const startPhase = (db, accountId, kind) => {
+    const entry = entries.get(accountId);
+    if (entry?.state !== "running" || entry[kind].state === "none") return;
+    setPhase(accountId, kind, { state: "running", count: countOf(db, accountId, kind) });
+    startPolling(db, accountId, kind);
+  };
+  const end = (db, accountId, state, error) => {
+    for (const kind of ["mail", "calendar"]) endPhase(db, accountId, kind, state === "done" ? "done" : "error");
+    const entry = entries.get(accountId);
+    publish(accountId, {
+      ...entry,
+      state,
+      ...error === void 0 ? {} : { error },
+      finishedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  };
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    all: () => [...entries.values()],
+    forget: (accountId) => {
+      stopPolling(accountId, "mail");
+      stopPolling(accountId, "calendar");
+      entries.delete(accountId);
+    },
+    begin: (accountId, plan) => {
+      stopPolling(accountId, "mail");
+      stopPolling(accountId, "calendar");
+      const phase = (included) => ({ state: included ? "waiting" : "none", count: 0 });
+      publish(accountId, {
+        accountId,
+        state: "running",
+        mail: phase(plan.mail),
+        calendar: phase(plan.calendar),
+        startedAt: (/* @__PURE__ */ new Date()).toISOString()
+      });
+    },
+    startPhase,
+    phase: async (db, accountId, kind, run2) => {
+      startPhase(db, accountId, kind);
+      try {
+        const result = await run2();
+        endPhase(db, accountId, kind, result === false ? "error" : "done");
+        return result;
+      } catch (err) {
+        endPhase(db, accountId, kind, "error");
+        throw err;
+      }
+    },
+    finish: (db, accountId) => {
+      const entry = entries.get(accountId);
+      if (!entry) return;
+      for (const kind of ["mail", "calendar"]) if (entry[kind].state === "waiting") setPhase(accountId, kind, { state: "none" });
+      end(db, accountId, "done");
+    },
+    fail: (db, accountId, message) => {
+      if (entries.has(accountId)) end(db, accountId, "error", message);
+    }
+  };
+}
+const syncProgress = createSyncProgress();
+syncProgress.subscribe((progress) => tellWindow("cockpit:sync-progress", progress));
 const accountSyncsInFlight = /* @__PURE__ */ new Map();
 const mailChecksInFlight = /* @__PURE__ */ new Map();
 function syncAccountOnce(accountId, run2) {
@@ -22314,6 +22439,43 @@ function syncAccountOnce(accountId, run2) {
   const started = (checking ? checking.catch(() => void 0) : Promise.resolve()).then(() => withConnectionRetry(run2)).finally(() => accountSyncsInFlight.delete(accountId));
   accountSyncsInFlight.set(accountId, started);
   return started;
+}
+const trackedPlansInFlight = /* @__PURE__ */ new Map();
+function syncAccountTracked(db, accountId, plan, run2) {
+  const running = accountSyncsInFlight.get(accountId);
+  if (running) {
+    if (plan.mail && trackedPlansInFlight.get(accountId)?.mail === false) {
+      return running.then(() => void 0, () => void 0).then(() => syncAccountTracked(db, accountId, plan, run2));
+    }
+    return syncAccountOnce(accountId, run2);
+  }
+  syncProgress.begin(accountId, plan);
+  trackedPlansInFlight.set(accountId, plan);
+  return syncAccountOnce(accountId, run2).then(
+    (result) => {
+      trackedPlansInFlight.delete(accountId);
+      syncProgress.finish(db, accountId);
+      return result;
+    },
+    (err) => {
+      trackedPlansInFlight.delete(accountId);
+      syncProgress.fail(db, accountId, describeError(err, "Sync error"));
+      throw err;
+    }
+  );
+}
+async function syncCalendarPhase(db, account, sync) {
+  try {
+    const allRead = await syncProgress.phase(db, account.id, "calendar", sync);
+    db.updateAccount(
+      account.id,
+      allRead ? { calendarSyncedAt: (/* @__PURE__ */ new Date()).toISOString(), calendarSyncError: void 0 } : { calendarSyncError: CALENDAR_NOT_READ }
+    );
+    return allRead;
+  } catch (err) {
+    db.updateAccount(account.id, { calendarSyncError: describeError(err, CALENDAR_NOT_READ) });
+    throw err;
+  }
 }
 async function checkForNewMail(db, onlyAccountId) {
   const accounts = db.getAllAccounts().filter((a) => a.authMode === "oauth" && !a.needsSignIn && true);
@@ -22335,9 +22497,9 @@ async function checkForNewMail(db, onlyAccountId) {
     })
   );
 }
-async function runFirstSync(db, account, run2) {
+async function runFirstSync(db, account, plan, run2) {
   try {
-    await syncAccountOnce(account.id, run2);
+    await syncAccountTracked(db, account.id, plan, run2);
   } catch (err) {
     db.updateAccount(account.id, {
       syncStatus: "error",
@@ -22392,7 +22554,7 @@ ${email}`,
     password: input.password
   };
   await db.connectAccount(account, secret2);
-  return runFirstSync(db, account, () => syncImapAccount(db, account, secret2));
+  return { account, firstSync: runFirstSync(db, account, syncPlanOf(secret2), () => syncImapAccount(db, account, secret2)) };
 }
 async function updateImapPassword(db, accountId, password) {
   const account = db.getAccountById(accountId);
@@ -22505,7 +22667,10 @@ ${prof.name || email2.split("@")[0]}`,
       clientSecret
     };
     await db.connectAccount(account2, secret22);
-    return runFirstSync(db, account2, () => syncGoogleAccount(db, account2, secret22));
+    return {
+      account: account2,
+      firstSync: runFirstSync(db, account2, syncPlanOf(secret22), () => syncGoogleAccount(db, account2, secret22))
+    };
   }
   const { clientId: msClientId, tenant: msTenant } = await microsoftOAuthClient(db);
   const { code, codeVerifier, redirectUri: redirectUri2 } = await runLoopbackOAuthPkce({
@@ -22582,7 +22747,10 @@ ${me.displayName || email.split("@")[0]}`,
     tenant: msTenant
   };
   await db.connectAccount(account, secret2);
-  return runFirstSync(db, account, () => syncMicrosoftAccount(db, account, secret2));
+  return {
+    account,
+    firstSync: runFirstSync(db, account, syncPlanOf(secret2), () => syncMicrosoftAccount(db, account, secret2))
+  };
 }
 /**
  * Syncs one account or all. Whoever starts it (the window, connecting an account, an agent or the
@@ -22590,6 +22758,53 @@ ${me.displayName || email.split("@")[0]}`,
  */
 function syncAccountsOrchestrator(db, target) {
   return runAs("sync", () => syncAccounts(db, target));
+}
+async function syncOrRenewSignIn(db, accountId, secret2, syncOnce) {
+  try {
+    return await syncOnce();
+  } catch (err) {
+    if (secret2.kind !== "oauth" || !isUnauthorized(err)) throw err;
+    await rejectAccountTokens(db, accountId, secret2);
+    return syncOnce().catch((again) => {
+      throw isUnauthorized(again) ? new SignInExpiredError(signInEndedMessage(secret2.provider === "outlook" ? "Microsoft" : "Google")) : again;
+    });
+  }
+}
+async function syncGoogleCalendarOnly(db, account, secret2) {
+  const token = await ensureGoogleAccessToken(db, account.id, secret2);
+  const allRead = await syncCalendarPhase(db, account, () => syncGoogleCalendar(db, account, { Authorization: `Bearer ${token}` }));
+  if (!allRead) throw new Error(CALENDAR_NOT_READ);
+}
+async function syncMicrosoftCalendarOnly(db, account, secret2) {
+  const token = await ensureMicrosoftAccessToken(db, account.id, secret2);
+  const allRead = await syncCalendarPhase(db, account, () => syncMicrosoftCalendar(db, account, { Authorization: `Bearer ${token}` }));
+  if (!allRead) throw new Error(CALENDAR_NOT_READ);
+}
+function syncCalendarsOrchestrator(db, target) {
+  return runAs("sync", () => syncCalendars(db, target));
+}
+async function syncCalendars(db, target) {
+  const accounts = (target ? [db.getAccountById(target)] : db.getAllAccounts()).filter(
+    (a) => Boolean(a) && a.authMode === "oauth" && !a.needsSignIn
+  );
+  await forEachWithConcurrency(accounts, ACCOUNT_SYNC_CONCURRENCY, async (acc) => {
+    const read = await db.readAccountSecret(acc.id);
+    if (read.state !== "ok" || read.secret.kind !== "oauth") return;
+    const { secret: secret2 } = read;
+    const syncOnce = async () => {
+      await (secret2.provider === "gmail" ? syncGoogleCalendarOnly(db, acc, secret2) : syncMicrosoftCalendarOnly(db, acc, secret2));
+      return [];
+    };
+    try {
+      await accountSyncsInFlight.get(acc.id)?.catch(() => void 0);
+      await syncAccountTracked(db, acc.id, CALENDAR_ONLY_PLAN, () => syncOrRenewSignIn(db, acc.id, secret2, syncOnce));
+    } catch (err) {
+      const message = describeError(err, CALENDAR_NOT_READ);
+      db.updateAccount(acc.id, { calendarSyncError: message });
+      if (err instanceof SignInExpiredError) markSignInNeeded(db, acc.id, message);
+      else console.error(`[sync] ${acc.email}: ${message}`);
+    }
+  });
 }
 async function syncAccounts(db, target) {
   const accounts = target === "all" ? db.getAllAccounts() : [db.getAccountById(target)].filter((a) => Boolean(a));
@@ -22619,19 +22834,15 @@ async function syncAccounts(db, target) {
       return;
     }
     const { secret: secret2 } = read;
-    const syncOnce = () => secret2.kind === "imap" ? syncAccountOnce(acc.id, () => syncImapAccount(db, acc, secret2)) : secret2.provider === "gmail" ? syncAccountOnce(acc.id, () => syncGoogleAccount(db, acc, secret2)) : syncAccountOnce(acc.id, () => syncMicrosoftAccount(db, acc, secret2));
+    const syncOnce = () => secret2.kind === "imap" ? syncImapAccount(db, acc, secret2) : secret2.provider === "gmail" ? syncGoogleAccount(db, acc, secret2) : syncMicrosoftAccount(db, acc, secret2);
     db.updateAccount(acc.id, { syncStatus: "syncing" });
     try {
-      let arrived;
-      try {
-        arrived = await syncOnce();
-      } catch (err) {
-        if (secret2.kind !== "oauth" || !isUnauthorized(err)) throw err;
-        await rejectAccountTokens(db, acc.id, secret2);
-        arrived = await syncOnce().catch((again) => {
-          throw isUnauthorized(again) ? new SignInExpiredError(signInEndedMessage(secret2.provider === "outlook" ? "Microsoft" : "Google")) : again;
-        });
-      }
+      const arrived = await syncAccountTracked(
+        db,
+        acc.id,
+        syncPlanOf(secret2),
+        () => syncOrRenewSignIn(db, acc.id, secret2, syncOnce)
+      );
       allNewArrivals.push(...arrived);
       reached++;
       tellListener(newMailListener, arrived);
@@ -23434,8 +23645,22 @@ function accountServices(db, host) {
       host.kickAiSorting();
       host.eventBriefs()?.soon();
       host.sendChanges();
-    }))
+    })),
+    syncCalendars: (accountId) => runAs("sync", async () => {
+      await syncCalendarsOrchestrator(db, accountId);
+      host.eventBriefs()?.soon();
+      host.sendChanges();
+    })
   };
+}
+function finishFirstSync(host, firstSync) {
+  void firstSync.then(
+    () => {
+      host.kickAiSorting();
+      host.eventBriefs()?.soon();
+    },
+    () => void 0
+  ).finally(() => host.sendChanges());
 }
 function registerAccountHandlers(db, host, accounts = accountServices(db, host)) {
   handleIpc(
@@ -23450,8 +23675,8 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
   });
   handleIpc("cockpit:connect-imap", async (_e, input) => {
     try {
-      const account = await connectImapAccountAndSync(db, input);
-      host.kickAiSorting();
+      const { account, firstSync } = await connectImapAccountAndSync(db, input);
+      finishFirstSync(host, firstSync);
       return account;
     } catch (err) {
       host.sendChanges();
@@ -23460,10 +23685,10 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
   });
   handleIpc("cockpit:connect-oauth", async (_e, input) => {
     try {
-      const account = await connectOAuthAccountAndSync(db, input, {
+      const { account, firstSync } = await connectOAuthAccountAndSync(db, input, {
         onAuthorized: () => host.onBrowserSignInAuthorized()
       });
-      host.kickAiSorting();
+      finishFirstSync(host, firstSync);
       return account;
     } catch (err) {
       host.sendChanges();
@@ -23480,6 +23705,8 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     return db.getWindowSettings();
   });
   handleIpc("cockpit:sync-account", (_e, accountId) => accounts.syncAccount(accountId));
+  handleIpc("cockpit:sync-calendar", (_e, accountId) => accounts.syncCalendars(typeof accountId === "string" ? accountId : null));
+  handleIpc("cockpit:get-sync-progress", () => syncProgress.all());
   handleIpc(
     "cockpit:update-account",
     (_e, accountId, patch) => {
@@ -23536,6 +23763,7 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     }
   );
   handleIpc("cockpit:remove-account", (_e, accountId) => {
+    syncProgress.forget(accountId);
     db.removeAccount(accountId);
     host.deleteRemovedAccountsMail();
   });
@@ -28804,4 +29032,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, syncAccountsOrchestrator };
+export { LocalCockpitDatabase, createServices, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
