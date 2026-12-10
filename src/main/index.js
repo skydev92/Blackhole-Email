@@ -27,6 +27,8 @@ import { formatWithOptions, promisify } from "node:util";
 import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
+import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -22780,6 +22782,128 @@ ${me.displayName || email.split("@")[0]}`,
     firstSync: runFirstSync(db, account, syncPlanOf(secret2), () => syncMicrosoftAccount(db, account, secret2))
   };
 }
+const MICROSOFT_SCOPE_REFUSED = /AADSTS(70011|650053|650051)|invalid_scope/i;
+async function signInForCloudBackup(db, { provider, nonce, loginHint }, hooks = {}) {
+  if (provider === "google") {
+    const { clientId, clientSecret } = await googleOAuthClient(db);
+    const { code, codeVerifier, redirectUri } = await runLoopbackOAuthPkce({
+      redirectHost: "127.0.0.1",
+      callbackPath: "/oauth/callback",
+      onAuthorized: hooks.onAuthorized,
+      buildAuthorizeUrl: (redirect, challenge, state) => {
+        const params = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirect,
+          response_type: "code",
+          prompt: loginHint ? "consent" : "select_account consent",
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          state,
+          nonce,
+          scope: ["openid", "email", "profile", GOOGLE_FOLDER_SCOPE].join(" ")
+        });
+        if (loginHint) params.set("login_hint", loginHint);
+        return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+      }
+    });
+    const res = await withConnectionRetry(
+      () => fetchWithTimeout("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, code, code_verifier: codeVerifier, grant_type: "authorization_code", redirect_uri: redirectUri }).toString()
+      })
+    );
+    if (!res.ok) {
+      const said = await res.clone().json().catch(() => null);
+      if (said?.error === "invalid_client" || said?.error === "unauthorized_client") throw new PermanentFailure(GOOGLE_KEY_REFUSED);
+      throw await apiError("Google sign-in failed", res);
+    }
+    const tokens = await res.json();
+    return { idToken: tokens.id_token, accessToken: tokens.access_token, folderGranted: (tokens.scope ?? "").split(" ").includes(GOOGLE_FOLDER_SCOPE) };
+  }
+  const { clientId, tenant } = await microsoftOAuthClient(db);
+  const attempt = async (scope) => {
+    const { code, codeVerifier, redirectUri } = await runLoopbackOAuthPkce({
+      redirectHost: "localhost",
+      callbackPath: "/",
+      onAuthorized: hooks.onAuthorized,
+      buildAuthorizeUrl: (redirect, challenge, state) => {
+        const params = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirect,
+          response_type: "code",
+          response_mode: "query",
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          state,
+          nonce,
+          scope
+        });
+        if (loginHint) params.set("login_hint", loginHint);
+        else params.set("prompt", "select_account");
+        return `${microsoftAuthority(tenant)}/authorize?${params.toString()}`;
+      }
+    });
+    const res = await withConnectionRetry(
+      () => fetchWithTimeout(`${microsoftAuthority(tenant)}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: clientId, code, code_verifier: codeVerifier, grant_type: "authorization_code", redirect_uri: redirectUri }).toString()
+      })
+    );
+    if (!res.ok) throw await apiError("Microsoft sign-in failed", res);
+    return res.json();
+  };
+  const identity = "openid profile email";
+  let tokens;
+  try {
+    tokens = await attempt(`${identity} ${MICROSOFT_FOLDER_SCOPE}`);
+  } catch (err) {
+    if (!MICROSOFT_SCOPE_REFUSED.test(describeError(err, ""))) throw err;
+    tokens = await attempt(identity);
+  }
+  return {
+    idToken: tokens.id_token,
+    accessToken: tokens.access_token,
+    folderGranted: (tokens.scope ?? "").toLowerCase().includes(MICROSOFT_FOLDER_SCOPE.toLowerCase())
+  };
+}
+const CLOUD_BACKUP_TICK_MS = 60e3;
+function registerCloudBackupHandlers(db, host, accounts) {
+  const backup = createCloudBackup({
+    store: db,
+    seal: (text) => encryptSecret(text),
+    unseal: async (cipher) => (await decryptSecret(cipher)).value,
+    send: fetchWithoutTimeout,
+    vaultBase: vaultUrl(),
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    deviceName: hostname(),
+    mainAccount: () => {
+      const main = resolveMainAccount(db.getAllAccounts(), db.getSettings().mainAccountId);
+      return main ? { email: main.email, provider: main.authMode === "oauth" ? main.provider : "imap" } : null;
+    },
+    hasRealAccounts: () => db.getAllAccounts().some(isRealAccount),
+    signIn: (request) => signInForCloudBackup(db, request, { onAuthorized: () => host.onBrowserSignInAuthorized() }),
+    startFirstSyncs: () => {
+      host.sendChanges();
+      void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
+    },
+    onChange: (status) => tellWindow("cloud-backup:status-changed", status)
+  });
+  handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
+  handleIpc("cloud-backup:enable", () => backup.enable());
+  handleIpc("cloud-backup:backup-now", () => backup.backupNow());
+  handleIpc("cloud-backup:show-recovery-key", () => backup.showRecoveryKey());
+  handleIpc("cloud-backup:resolve-conflict", (_e, choice) => backup.resolveConflict(choice));
+  handleIpc("cloud-backup:disable", (_e, options) => backup.disable({ deleteCloudCopy: options?.deleteCloudCopy === true }));
+  handleIpc("cloud-backup:restore-start", (_e, input) => backup.restoreStart({ provider: input?.provider }));
+  handleIpc("cloud-backup:restore-with-key", (_e, input) => backup.restoreWithKey({ recoveryKey: input?.recoveryKey }));
+  handleIpc("cloud-backup:restore-finish", () => backup.restoreFinish());
+  const timer = setInterval(() => void backup.tick().catch(() => void 0), CLOUD_BACKUP_TICK_MS);
+  timer.unref();
+  return backup;
+}
 /**
  * Syncs one account or all. Whoever starts it (the window, connecting an account, an agent or the
  * timer), what a sync brings in is the sync's doing in the change journal.
@@ -28630,6 +28754,7 @@ function registerIpcHandlers(db, services = createServices(db)) {
   registerMailHandlers(db, hosts.mail, services.mail);
   registerCalendarHandlers(db, hosts.calendar, services.calendar);
   registerAccountHandlers(db, hosts.accounts, services.accounts);
+  registerCloudBackupHandlers(db, hosts.accounts, services.accounts);
   registerProfileHandlers(db, hosts.profiles, services.profiles);
   registerRulesHandlers(db, hosts.rules, services.rules);
   registerSettingsHandlers(db, {

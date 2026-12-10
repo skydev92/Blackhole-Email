@@ -65,6 +65,10 @@ Updates come from the Blackhole Copilot server (JMS), which mirrors the assets o
 
 `npm run dist` builds the same files locally without uploading. Both `publish` entries in `electron-builder.yml` matter: the first (generic) becomes `Contents/Resources/app-update.yml`, so the app checks JMS; the second (github) is where `--publish always` uploads.
 
+## Cloud backup
+
+Cloud backup is off by default. When you turn it on in Settings, Blackhole Email keeps an encrypted copy of your accounts, settings and user data on the Blackhole Copilot server, so you can restore them on another Mac by signing in with your main account. The server stores only ciphertext. The key stays in your main account's app folder (Google Drive app data or a personal OneDrive app folder) and in the recovery key you can show in Settings. Restore starts from an empty Blackhole Email, and one Mac at a time writes the backup. Blackhole Email cannot detect a server that serves an older backup as the latest one.
+
 ## Debugging
 
 ```bash

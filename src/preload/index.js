@@ -158,6 +158,20 @@ const shared = {
   },
   setMainAccount: (accountId) => ipcRenderer.invoke("cockpit:set-main-account", accountId),
   signOutAllAccounts: () => ipcRenderer.invoke("cockpit:sign-out-all"),
+  cloudBackupStatus: () => ipcRenderer.invoke("cloud-backup:status"),
+  cloudBackupEnable: () => ipcRenderer.invoke("cloud-backup:enable"),
+  cloudBackupNow: () => ipcRenderer.invoke("cloud-backup:backup-now"),
+  cloudBackupRecoveryKey: () => ipcRenderer.invoke("cloud-backup:show-recovery-key"),
+  cloudBackupResolveConflict: (choice) => ipcRenderer.invoke("cloud-backup:resolve-conflict", choice),
+  cloudBackupDisable: (options) => ipcRenderer.invoke("cloud-backup:disable", options),
+  cloudBackupRestoreStart: (input) => ipcRenderer.invoke("cloud-backup:restore-start", input),
+  cloudBackupRestoreWithKey: (input) => ipcRenderer.invoke("cloud-backup:restore-with-key", input),
+  cloudBackupRestoreFinish: () => ipcRenderer.invoke("cloud-backup:restore-finish"),
+  onCloudBackupStatus: (listener) => {
+    const handler = (_event, status) => listener(status);
+    ipcRenderer.on("cloud-backup:status-changed", handler);
+    return () => ipcRenderer.removeListener("cloud-backup:status-changed", handler);
+  },
   syncAccount: (accountId) => ipcRenderer.invoke("cockpit:sync-account", accountId),
   syncCalendar: (accountId) => ipcRenderer.invoke("cockpit:sync-calendar", accountId),
   getSyncProgress: () => ipcRenderer.invoke("cockpit:get-sync-progress"),
