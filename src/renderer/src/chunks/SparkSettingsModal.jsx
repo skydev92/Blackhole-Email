@@ -148,7 +148,6 @@ import {
   AddTimeZoneSelect,
   CalendarTimeZoneSelect,
   HolidaySwatch,
-  getEventVerticalPosition,
   AvatarColorCustomButton,
 } from "./CalendarTimeZonePicker.jsx";
 import { WeatherBadge } from "./ProfileWeatherCard.jsx";
@@ -159,7 +158,6 @@ const Dialog = DialogPrimitive.Dialog;
 const DialogPortal = DialogPrimitive.DialogPortal;
 const DialogOverlay = DialogPrimitive.DialogOverlay;
 const DialogContent = DialogPrimitive.Content;
-const calendarStyleIds = ["rounded", "rectangle"];
 const PRIMARY_LINK_CLASS =
     "rounded text-primary hover:underline cursor-pointer disabled:cursor-default disabled:text-muted-foreground disabled:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   COLOR_SWATCH_BUTTON_CLASS =
@@ -955,183 +953,6 @@ function CalendarSettingsPanel() {
         </p>
       </section>
     </div>
-  );
-}
-const calendarStyleInfo = {
-    rounded: {
-      name: "Rounded",
-      description: "Soft rounded corners with breathing room between time slots.",
-    },
-    rectangle: {
-      name: "Rectangle",
-      description: "Crisp rectangular time slots aligned cleanly to the hour grid.",
-    },
-  },
-  previewHours = [9, 10, 11],
-  PREVIEW_HOUR_HEIGHT_PX = 32;
-function CalendarStylePreview({ style }) {
-  const n = getEventVerticalPosition(0, 60, PREVIEW_HOUR_HEIGHT_PX, style),
-    r = getEventVerticalPosition(60, 120, PREVIEW_HOUR_HEIGHT_PX, style),
-    p = getEventVerticalPosition(30, 90, PREVIEW_HOUR_HEIGHT_PX, style),
-    l = getEventVerticalPosition(90, 150, PREVIEW_HOUR_HEIGHT_PX, style),
-    c = style === "rectangle" ? "left-[1px] right-[1px]" : "left-[2px] right-[2px]";
-  return (
-    <div
-      aria-hidden="true"
-      data-calendar-style={style}
-      className="grid h-24 grid-cols-[22px_1fr_1fr] overflow-hidden rounded-xl border border-border bg-card"
-    >
-      <div className="flex flex-col">
-        {previewHours.map((h) => (
-          <div
-            key={h}
-            style={{
-              height: `${PREVIEW_HOUR_HEIGHT_PX}px`,
-            }}
-            className="pr-1.5 pt-0.5 text-right text-[8.5px] font-medium text-muted-foreground tabular-nums"
-          >
-            {h}
-          </div>
-        ))}
-      </div>
-      <div className="relative border-l border-border-faint bg-(--cal-today-col)">
-        {previewHours.map((h) => (
-          <div
-            key={h}
-            style={{
-              height: `${PREVIEW_HOUR_HEIGHT_PX}px`,
-            }}
-            className="border-b border-border-faint last:border-b-0"
-          />
-        ))}
-        <div
-          style={{
-            top: `${n.topPx}px`,
-            height: `${n.heightPx}px`,
-          }}
-          className={N(
-            "absolute flex flex-col justify-center gap-1 overflow-hidden rounded-(--cal-slot-radius) px-1.5",
-            c,
-            toneClassNames.lavender,
-          )}
-        >
-          <span className="h-1 w-3/5 rounded-full bg-current/35" />
-          <span className="h-1.5 w-4/5 rounded-full bg-current/70" />
-        </div>
-        <div
-          style={{
-            top: `${r.topPx}px`,
-            height: `${r.heightPx}px`,
-          }}
-          className={N(
-            "absolute flex flex-col justify-center gap-1 overflow-hidden rounded-(--cal-slot-radius) px-1.5",
-            c,
-            toneClassNames.mint,
-          )}
-        >
-          <span className="h-1 w-1/2 rounded-full bg-current/35" />
-          <span className="h-1.5 w-3/4 rounded-full bg-current/70" />
-        </div>
-        <div
-          style={{
-            top: `${(96 / 60) * PREVIEW_HOUR_HEIGHT_PX}px`,
-          }}
-          className="absolute inset-x-0 z-[1] flex -translate-y-1/2 items-center"
-        >
-          <span className="-ml-[3px] size-1.5 rounded-full bg-(--cal-now)" />
-          <span className="h-px flex-1 bg-(--cal-now)" />
-        </div>
-      </div>
-      <div className="relative border-l border-border-faint">
-        {previewHours.map((h) => (
-          <div
-            key={h}
-            style={{
-              height: `${PREVIEW_HOUR_HEIGHT_PX}px`,
-            }}
-            className="border-b border-border-faint last:border-b-0"
-          />
-        ))}
-        <div
-          style={{
-            top: `${p.topPx}px`,
-            height: `${p.heightPx}px`,
-          }}
-          className={N(
-            "absolute flex flex-col justify-center gap-1 overflow-hidden rounded-(--cal-slot-radius) px-1.5",
-            c,
-            toneClassNames.coral,
-          )}
-        >
-          <span className="h-1 w-1/2 rounded-full bg-current/35" />
-          <span className="h-1.5 w-3/4 rounded-full bg-current/70" />
-        </div>
-        <div
-          style={{
-            top: `${l.topPx}px`,
-            height: `${l.heightPx}px`,
-          }}
-          className={N(
-            "cal-availability absolute flex flex-col justify-center gap-1 overflow-hidden rounded-(--cal-slot-radius) px-1.5",
-            c,
-          )}
-        >
-          <span className="h-1 w-3/5 rounded-full bg-current/45" />
-        </div>
-      </div>
-    </div>
-  );
-}
-function CalendarStyleSection() {
-  const calendarStyle = useAppStore((r) => r.settings.calendarStyle),
-    saveAppSettings = useAppStore((r) => r.saveAppSettings);
-  return (
-    <section aria-labelledby="appearance-calendar-style" className="mt-2 flex flex-col gap-2.5">
-      <div>
-        <h3 id="appearance-calendar-style" className="text-xs font-semibold text-foreground">
-          Calendar Style
-        </h3>
-        <p className="text-[11px] text-muted-foreground">Choose how time slots and events look on the calendar.</p>
-      </div>
-      <div className="grid grid-cols-2 gap-4">
-        {calendarStyleIds.map((r) => {
-          const p = calendarStyleInfo[r],
-            l = calendarStyle === r;
-          return (
-            <button
-              key={r}
-              type="button"
-              aria-pressed={l}
-              onClick={() => {
-                l ||
-                  reportSettingSaveError(
-                    saveAppSettings({
-                      calendarStyle: r,
-                    }),
-                  );
-              }}
-              className={N(
-                "pressable flex flex-col gap-3 rounded-xl border bg-card p-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                l ? "border-primary ring-2 ring-primary/20" : "border-border hover:border-muted-foreground/40",
-              )}
-            >
-              <CalendarStylePreview style={r} />
-              <span className="flex items-start justify-between gap-2 px-0.5">
-                <span className="flex flex-col gap-0.5">
-                  <span className="text-[13px] font-semibold text-foreground">{p.name}</span>
-                  <span className="text-[11px] text-muted-foreground">{p.description}</span>
-                </span>
-                {l && (
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                    <Check aria-hidden="true" className="size-3" strokeWidth={3} />
-                  </span>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 const STEPPER_BUTTON_CLASS =
@@ -4219,7 +4040,6 @@ Thanks for reaching out about {{Role}}…`}
                         );
                       })}
                     </div>
-                    {<CalendarStyleSection />}
                     <div className="mt-1 flex items-center justify-between gap-4 rounded-xl border border-border bg-secondary/25 p-3.5">
                       <div>
                         <p id="appearance-text-size" className="text-xs font-semibold text-foreground">

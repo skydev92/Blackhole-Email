@@ -6366,7 +6366,6 @@ function createDefaultSettings() {
     hideTaggedPostings: false,
     closeAction: "ask",
     textScale: DEFAULT_TEXT_SCALE,
-    calendarStyle: "rounded",
     appIconBadge: true,
     autoUpdate: true,
     jobCardColors: { ...DEFAULT_JOB_CARD_COLORS },
@@ -8021,10 +8020,6 @@ function subCalendarColorsFrom(raw) {
   }
   return count > 0 ? out : void 0;
 }
-const DEFAULT_CALENDAR_STYLE = "rounded";
-function calendarStyleFrom(raw) {
-  return raw === "rectangle" || raw === "rounded" ? raw : DEFAULT_CALENDAR_STYLE;
-}
 const US_TIME_ZONES = [
   { id: "America/New_York", name: "Eastern Time", city: "New York" },
   { id: "America/Chicago", name: "Central Time", city: "Chicago" },
@@ -8536,7 +8531,6 @@ function settingsFromWindow(input) {
     else if (key2 === "jobClean") changes[key2] = jobCleanSettingsFrom(value);
     else if (key2 === "calendarOtherZones") changes[key2] = calendarOtherZonesFrom(value);
     else if (key2 === "calendarColorLevel") changes[key2] = calendarColorLevelFrom(value);
-    else if (key2 === "calendarStyle") changes[key2] = calendarStyleFrom(value);
     else if (key2 === "codeNotificationKinds") changes[key2] = signInKindsFrom(value);
     else if (key2 === "holidayKinds") changes[key2] = holidayKindsFrom(value);
     else if (key2 === "textScale") {
@@ -13819,7 +13813,6 @@ ${a.id}`);
       // On unless it's been turned off.
       calendarShowAvailability: parsed.calendarShowAvailability !== false,
       calendarColorLevel: calendarColorLevelFrom(parsed.calendarColorLevel),
-      calendarStyle: calendarStyleFrom(parsed.calendarStyle),
       autoUpdate: parsed.autoUpdate !== false,
       textScale: normalizeTextScale(parsed.textScale),
       appIconBadge: parsed.appIconBadge !== false,

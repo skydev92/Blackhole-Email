@@ -4278,7 +4278,6 @@ function createDefaultSettings() {
     hideTaggedPostings: false,
     closeAction: "ask",
     textScale: DEFAULT_TEXT_SCALE_PERCENT,
-    calendarStyle: "rounded",
     appIconBadge: true,
     autoUpdate: true,
     jobCardColors: {
@@ -11903,10 +11902,7 @@ const useAppStore = create()((...e) => ({
 }));
 setWindowState(useAppStore);
 useAppStore.subscribe((e, t) => {
-  (e.compose !== t.compose && scheduleAutosave(),
-    typeof document < "u" &&
-      e.settings.calendarStyle !== t.settings.calendarStyle &&
-      (document.documentElement.dataset.calendarStyle = e.settings.calendarStyle));
+  e.compose !== t.compose && scheduleAutosave();
 });
 function reportSettingSaveError(e, t = "Couldn’t save that setting") {
   e.catch((o) => useAppStore.getState().showUndoBanner(getIpcErrorMessage(o, t)));

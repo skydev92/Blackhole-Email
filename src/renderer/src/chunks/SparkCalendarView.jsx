@@ -916,7 +916,7 @@ function startOfWeek(t) {
 function addDays(t, n) {
   return new Date(t.getFullYear(), t.getMonth(), t.getDate() + n, 0, 0, 0, 0);
 }
-function layoutDayItems(t, n, a, r = "rounded") {
+function layoutDayItems(t, n, a) {
   const o = [
       ...n.map((m) => {
         const { startMin, endMin } = getDayMinuteRange(m.startAt, m.endAt, t);
@@ -935,7 +935,7 @@ function layoutDayItems(t, n, a, r = "rounded") {
     l = [],
     i = [];
   for (const { item, column, columns } of layoutOverlappingEvents(o)) {
-    const { topPx, heightPx } = getEventVerticalPosition(item.startMin, item.endMin, GRID_HOUR_HEIGHT_PX, r);
+    const { topPx, heightPx } = getEventVerticalPosition(item.startMin, item.endMin, GRID_HOUR_HEIGHT_PX);
     "block" in item
       ? i.push({
           block: item.block,
@@ -1002,9 +1002,9 @@ function describeHolidayCountries(t) {
         : "Every EU country"
       : normalizeHolidayCountryCodes(t).map(getHolidayCountryName).join(", ");
 }
-function AvailabilityChoosingBlock({ span: t, part, tagged, day, name, free, calendarStyle = "rounded" }) {
+function AvailabilityChoosingBlock({ span: t, part, tagged, day, name, free }) {
   const m = t.endMin - t.startMin,
-    { topPx, heightPx } = getEventVerticalPosition(part.startMin, part.endMin, GRID_HOUR_HEIGHT_PX, calendarStyle),
+    { topPx, heightPx } = getEventVerticalPosition(part.startMin, part.endMin, GRID_HOUR_HEIGHT_PX),
     f = heightPx < COMPACT_EVENT_HEIGHT_PX,
     x = sumEventMinutes(free),
     g = x === 0 ? "taken" : x < m ? "part taken" : "";
@@ -1050,8 +1050,8 @@ function CopyBadge() {
     </span>
   );
 }
-function DragGhostBlock({ title, look, startMin, endMin, startsHere, endsHere, tag, copy, calendarStyle = "rounded" }) {
-  const { topPx, heightPx } = getEventVerticalPosition(startMin, endMin, GRID_HOUR_HEIGHT_PX, calendarStyle);
+function DragGhostBlock({ title, look, startMin, endMin, startsHere, endsHere, tag, copy }) {
+  const { topPx, heightPx } = getEventVerticalPosition(startMin, endMin, GRID_HOUR_HEIGHT_PX);
   return (
     <div
       aria-hidden="true"
@@ -6096,7 +6096,6 @@ function SparkCalendarView({ dialogClose } = {}) {
     setCalendarShowAvailability = useAppStore((s) => s.setCalendarShowAvailability),
     holidayCountries = useAppStore((s) => s.settings.holidayCountries),
     holidayKinds = useAppStore((s) => s.settings.holidayKinds),
-    calendarStyle = useAppStore((s) => s.settings.calendarStyle),
     holidayYears = useAppStore((s) => s.holidayYears),
     loadHolidays = useAppStore((s) => s.loadHolidays),
     [L, V] = React.useState(null),
@@ -7328,8 +7327,8 @@ function SparkCalendarView({ dialogClose } = {}) {
                       className={E(
                         "pointer-events-none min-w-0",
                         item.kind !== "picked" && item.kind !== "moving" && "*:pointer-events-auto",
-                        !I && (calendarStyle === "rectangle" ? "pl-px" : "pl-2"),
-                        !Z && (calendarStyle === "rectangle" ? "pr-px" : "pr-2"),
+                        !I && "pl-px",
+                        !Z && "pr-px",
                       )}
                     >
                       {item.kind === "holiday" ? (
@@ -7446,7 +7445,6 @@ function SparkCalendarView({ dialogClose } = {}) {
                             },
                           ]
                         : I,
-                      calendarStyle,
                     ),
                     ie = blocks.find((W) => W.block.key === PICKED_KEY),
                     dl = ie ? blocks.filter((W) => W !== ie) : blocks,
@@ -7457,7 +7455,7 @@ function SparkCalendarView({ dialogClose } = {}) {
                         : null,
                     Yt = U ? clipSpanToDay(U, u) : null,
                     ln = Yt
-                      ? getEventVerticalPosition(Yt.startMin, Yt.endMin, GRID_HOUR_HEIGHT_PX, calendarStyle)
+                      ? getEventVerticalPosition(Yt.startMin, Yt.endMin, GRID_HOUR_HEIGHT_PX)
                       : null,
                     zs = le ? clipSpanToDay(le.span, u) : null;
                   return (
@@ -7502,7 +7500,6 @@ function SparkCalendarView({ dialogClose } = {}) {
                           day={Sn(le.span.dayIndex)}
                           name={availabilityDraft?.company.trim() || "New availability"}
                           free={il}
-                          calendarStyle={calendarStyle}
                         />
                       )}
                       {$s && De && Ct && Q && (
@@ -7519,7 +7516,6 @@ function SparkCalendarView({ dialogClose } = {}) {
                               : null
                           }
                           copy={Q.copy}
-                          calendarStyle={calendarStyle}
                         />
                       )}
                       {U && Yt && ln && (

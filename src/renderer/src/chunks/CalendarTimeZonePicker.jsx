@@ -65,12 +65,10 @@ const MINUTES_PER_DAY = 1440,
 function clampEventEndMinute(t, n) {
   return Math.min(MINUTES_PER_DAY, Math.max(t + MIN_EVENT_DURATION_MINUTES, n));
 }
-function getEventVerticalPosition(t, n, s, r = "rounded") {
-  const a = r === "rectangle" ? 0 : 1,
-    o = r === "rectangle" ? 1 : 3;
+function getEventVerticalPosition(t, n, s) {
   return {
-    topPx: (t / 60) * s + a,
-    heightPx: ((clampEventEndMinute(t, n) - t) / 60) * s - o,
+    topPx: (t / 60) * s,
+    heightPx: ((clampEventEndMinute(t, n) - t) / 60) * s - 1,
   };
 }
 function layoutOverlappingEvents(t) {
