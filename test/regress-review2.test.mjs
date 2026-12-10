@@ -3,8 +3,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { openApp, waitFor, ALL_SCOPES } from "./support/app.mjs";
+import { endpointUrl } from "../src/agent-bridge/agent-bridge.mjs";
 
 let app, agent, real;
 before(async () => {
@@ -143,6 +146,13 @@ test("change notifications follow the client's current scopes", async () => {
   assert.deepEqual(told, [], "a calendar change isn't announced to a client that can't read the calendar");
   app.addThread({ accountId: real, subject: "Mail it may read" });
   assert.ok(await waitFor(() => told.length > 0, { timeoutMs: 6000 }), "a mail change still is");
+});
+
+test("the bridge ignores an endpoint file whose pid belongs to another user", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  // The app writes this file as the user, so a process this user may not signal isn't the app.
+  const file = join(app.dir, "endpoint-root-pid.json");
+  writeFileSync(file, JSON.stringify({ url: "http://127.0.0.1:1/mcp", pid: 1 }));
+  assert.equal(endpointUrl({ BLACKHOLE_ENDPOINT_FILE: file }), null);
 });
 
 async function rawSession(token) {
