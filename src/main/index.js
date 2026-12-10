@@ -28831,6 +28831,16 @@ function startAgentIntegration(db, services) {
   handleIpc("cockpit:agent-audit", (_e, filters) => integration.auditLog(filters));
   handleIpc("cockpit:agent-skill-text", (_e, name) => integration.skillText(String(name)));
   handleIpc("cockpit:agent-install-skills", (_e, target) => integration.installSkills(String(target)));
+  handleIpc("cockpit:agent-download-skills", async () => {
+    const { names, zip } = await integration.skillsZip();
+    const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : void 0;
+    const res = await dialog.showSaveDialog(window, { defaultPath: join(app.getPath("downloads"), "blackhole-email-skills.zip"), filters: [{ name: "ZIP", extensions: ["zip"] }] });
+    if (res.canceled || !res.filePath) return null;
+    await writeFile(res.filePath, zip);
+    shell.showItemInFolder(res.filePath);
+    return { file: res.filePath, count: names.length };
+  });
+  handleIpc("cockpit:agent-connect-claude-desktop", (_e, token) => integration.connectClaudeDesktop(String(token ?? "")));
   handleIpc("cockpit:agent-export-audit", async () => {
     const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : void 0;
     const res = await dialog.showSaveDialog(window, { defaultPath: `blackhole-agent-audit-${new Date().toISOString().slice(0, 10)}.jsonl`, filters: [{ name: "JSON Lines", extensions: ["jsonl"] }] });
