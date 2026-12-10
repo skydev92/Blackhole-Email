@@ -18126,6 +18126,10 @@ function findAnchorFromNode(e) {
 const linkConfirmStore = create(() => ({
   request: null,
 }));
+/** The AI agent requests the user closed the dialog on; emptied to open it again. */
+const agentRequestsDialog = create(() => ({
+  dismissed: [],
+}));
 function clearLinkConfirmRequest() {
   linkConfirmStore.getState().request &&
     linkConfirmStore.setState({
@@ -22023,7 +22027,7 @@ function AppRoot() {
       () =>
         centralControlApi.onNotificationClicked?.((B) => {
           B.surface === "agent-approvals"
-            ? undefined
+            ? agentRequestsDialog.setState({ dismissed: [] })
             : B.eventId
               ? (setSurface("calendar"), inspectEvent(B.eventId))
               : B.threadId
@@ -22273,6 +22277,8 @@ ReactDOMClient.createRoot(document.getElementById("root")).render(
   </React.StrictMode>,
 );
 export {
+  agentRequestsDialog,
+  formatFileSize,
   useCurrentMinute,
   useAnimatedHeight,
   animateSlideIn,
