@@ -2,9 +2,9 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { openApp, waitFor, ROOT } from "./support/app.mjs";
 
 let app;
@@ -226,6 +226,12 @@ test("the first Add to Claude Desktop over a config that has a blackhole entry w
   assert.ok(!text.includes(before), "the new backup holds no token");
   assert.deepEqual(JSON.parse(text), withoutToken(desktopConfig(before)), "the rest of the old config is kept");
   assert.equal(statSync(out.backupPath).mode & 0o777, 0o600);
+  assert.equal(statSync(out.backupPath).nlink, 1, "the backup is its own file, not a second name for another");
+  assert.deepEqual(readdirSync(claudeDir()).sort(), [basename(configPath()), basename(out.backupPath)].sort(), "no temporary file is left behind");
+
+  // A second connect keeps the first backup as it is.
+  await app.integration.connectClaudeDesktop(desktopToken("Desktop second"));
+  assert.equal(readFileSync(out.backupPath, "utf8"), text);
 });
 
 test("the bridge waits for an app that is slow to answer the challenge, as during a large sync", async () => {

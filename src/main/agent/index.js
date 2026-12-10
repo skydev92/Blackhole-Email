@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AgentAuth, DEFAULT_SCOPES, SCOPES, SCOPE_LABELS } from "./auth.js";
@@ -166,16 +166,23 @@ function withoutDesktopToken(text, config) {
   return `${JSON.stringify({ ...config, mcpServers: { ...config.mcpServers, blackhole } }, null, 2)}\n`;
 }
 
-/** Writes a whole file beside `target` at 0600, then moves it in place. */
-async function replacePrivately(target, text) {
+/**
+ * Writes a whole file beside `target` at 0600, then puts it in place: moved over `target`, or, with
+ * `keep`, linked in only where no file is yet (false when one is). Either way `target` is never
+ * left half written.
+ */
+async function replacePrivately(target, text, { keep = false } = {}) {
   const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
   try {
     await writeFile(temp, text, { mode: 0o600 });
     await chmod(temp, 0o600);
-    await rename(temp, target);
-  } catch (err) {
+    if (!keep) return await rename(temp, target);
+    return await link(temp, target).then(
+      () => true,
+      (err) => (err.code === "EEXIST" ? false : Promise.reject(err))
+    );
+  } finally {
     await rm(temp, { force: true });
-    throw err;
   }
 }
 
@@ -185,10 +192,7 @@ async function replacePrivately(target, text) {
  * link. Returns that token, for the caller to revoke.
  */
 async function keepDesktopBackup(backupPath, old, config) {
-  const made = await writeFile(backupPath, withoutDesktopToken(old, config), { mode: 0o600, flag: "wx" }).then(
-    () => true,
-    (err) => (err.code === "EEXIST" ? false : Promise.reject(err))
-  );
+  const made = await replacePrivately(backupPath, withoutDesktopToken(old, config), { keep: true });
   if (made || !(await lstat(backupPath)).isFile()) return null;
   await chmod(backupPath, 0o600);
   const text = await readFile(backupPath, "utf8");
