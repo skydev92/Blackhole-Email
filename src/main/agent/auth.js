@@ -57,6 +57,9 @@ const CODE_MS = 5 * 6e4;
 const CONSENT_MS = 10 * 6e4;
 export const PERSONAL_TOKEN_DAYS = 90;
 const TOUCH_MS = 6e4;
+/** A registration the user never allowed is dropped after this long. */
+const UNUSED_REGISTRATION_MS = 7 * 864e5;
+const LOOPBACK_NAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export const hashToken = (token) => createHash("sha256").update(token).digest("hex");
 const newToken = (prefix) => `${prefix}_${randomBytes(32).toString("base64url")}`;
@@ -74,6 +77,13 @@ export class AgentAuth {
     this.consents = new Map();
     this.codes = new Map();
     this.touched = new Map();
+    this.revokeListeners = new Set();
+  }
+
+  /** Calls `listener(clientId)` whenever a client is revoked. Returns the function that stops it. */
+  onRevoke(listener) {
+    this.revokeListeners.add(listener);
+    return () => this.revokeListeners.delete(listener);
   }
 
   // Clients
@@ -113,6 +123,7 @@ export class AgentAuth {
     if (!client) return false;
     this.db.prepare("DELETE FROM agent_tokens WHERE client_id = ?").run(id);
     this.writeClient({ ...client, status: "revoked", revokedAt: new Date().toISOString() });
+    for (const listener of this.revokeListeners) listener(id);
     return true;
   }
 
@@ -124,15 +135,26 @@ export class AgentAuth {
     if (fresh) this.writeClient({ ...fresh, lastUsedAt: new Date().toISOString() });
   }
 
-  // Tokens
+  /** Drops registrations the user never allowed, once they are a week old. */
+  pruneRegistrations(now = Date.now()) {
+    const cut = new Date(now - UNUSED_REGISTRATION_MS).toISOString();
+    const stale = this.db.prepare("SELECT id, payload FROM agent_clients").all().filter((r) => {
+      const client = JSON.parse(r.payload);
+      return client.status === "registered" && String(client.createdAt) < cut;
+    });
+    for (const { id } of stale) this.db.prepare("DELETE FROM agent_clients WHERE id = ?").run(id);
+  }
 
-  issue(clientId, kind, scopes, resource, seconds) {
+  // Tokens. A token carries no scopes of its own: the client's current scopes rule every call, so
+  // an edit in Settings reaches every token the client holds at once.
+
+  issue(clientId, kind, resource, seconds) {
     const token = newToken(kind === "refresh" ? "bhr" : kind === "personal" ? "bhp" : "bha");
     this.db.prepare("INSERT INTO agent_tokens (hash, client_id, kind, scopes, resource, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
       hashToken(token),
       clientId,
       kind,
-      JSON.stringify(scopes),
+      "null",
       resource ?? null,
       Date.now() + seconds * 1e3,
       new Date().toISOString()
@@ -149,22 +171,24 @@ export class AgentAuth {
     if (row.resource && !this.isOurResource(row.resource)) return { error: "audience" };
     const client = this.readClient(row.client_id);
     if (!client || client.status !== "active") return { error: "revoked" };
-    const tokenScopes = JSON.parse(row.scopes);
-    const scopes = tokenScopes.filter((s) => client.scopes.includes(s));
-    return { client, scopes, expiresAt: Math.floor(row.expires_at / 1e3), resource: row.resource };
+    return { client, scopes: client.scopes, expiresAt: Math.floor(row.expires_at / 1e3), resource: row.resource };
   }
 
-  /** Tokens are bound to this server's MCP endpoint: any loopback origin, path /mcp. */
+  /** Tokens are bound to this server's MCP endpoint: its own port, by any loopback name, path /mcp. */
   isOurResource(resource) {
     try {
       const url = new URL(resource);
-      return (url.hostname === "127.0.0.1" || url.hostname === "localhost") && url.pathname.replace(/\/$/, "") === "/mcp";
+      const ours = new URL(this.resourceUrl());
+      return url.protocol === "http:" && LOOPBACK_NAMES.has(url.hostname) && url.port === ours.port && url.pathname.replace(/\/$/, "") === "/mcp";
     } catch {
       return false;
     }
   }
 
-  createPersonalToken({ name, scopes, accountIds, days = PERSONAL_TOKEN_DAYS }) {
+  createPersonalToken({ name, scopes, accountIds, days }) {
+    const wanted = Number(days ?? PERSONAL_TOKEN_DAYS);
+    if (!Number.isFinite(wanted)) throw new Error("A token lasts a number of days, from 1 to 365.");
+    const lifetime = Math.min(Math.max(wanted, 1), 365);
     const client = this.writeClient({
       id: `agc-${randomUUID()}`,
       name: String(name || "Agent").trim().slice(0, 80),
@@ -176,26 +200,36 @@ export class AgentAuth {
       createdAt: new Date().toISOString(),
       lastUsedAt: null
     });
-    const lifetime = Math.min(Math.max(Number(days) || PERSONAL_TOKEN_DAYS, 1), 365);
-    const token = this.issue(client.id, "personal", client.scopes, null, lifetime * 86400);
+    const token = this.issue(client.id, "personal", null, lifetime * 86400);
     return { client, token, expiresAt: new Date(Date.now() + lifetime * 864e5).toISOString() };
   }
 
   // OAuth consent: asked in the app window, never in a browser login.
 
+  /** Forgets consents and codes past their time. Runs whenever either is used. */
+  sweep(now = Date.now()) {
+    for (const [id, consent] of this.consents) if (consent.expiresAt < now) this.consents.delete(id);
+    for (const [code, grant] of this.codes) if (grant.expiresAt < now) this.codes.delete(code);
+  }
+
   pendingConsents() {
+    this.sweep();
     const now = Date.now();
     return [...this.consents.values()].filter((c) => c.status === "pending" && c.expiresAt > now).map(publicConsent);
   }
 
+  /** What the waiting page polls. Once it has the redirect, the consent is done and forgotten. */
   consentStatus(id) {
+    this.sweep();
     const consent = this.consents.get(id);
-    if (!consent || consent.expiresAt < Date.now()) return { status: "expired" };
+    if (!consent) return { status: "expired" };
+    if (consent.redirect) this.consents.delete(id);
     return { status: consent.status, ...consent.redirect ? { redirect: consent.redirect } : {} };
   }
 
   /** The user's answer from the consent screen: the scopes and accounts they ticked. */
   decideConsent(id, { approve, scopes, accountIds, name }) {
+    this.sweep();
     const consent = this.consents.get(id);
     if (!consent || consent.status !== "pending" || consent.expiresAt < Date.now()) throw new Error("That request has expired. Connect the agent again.");
     const redirect = new URL(consent.redirectUri);
@@ -221,7 +255,6 @@ export class AgentAuth {
     const code = randomBytes(24).toString("base64url");
     this.codes.set(code, {
       clientId: consent.clientId,
-      scopes: granted,
       codeChallenge: consent.codeChallenge,
       redirectUri: consent.redirectUri,
       resource: consent.resource,
@@ -244,6 +277,7 @@ export class AgentAuth {
           return { ...client.registration, client_id: client.id, ...secret ? { client_secret: secret } : {} };
         },
         async registerClient(metadata) {
+          auth.pruneRegistrations();
           const { client_secret, ...registration } = metadata;
           const id = registration.client_id ?? `agc-${randomUUID()}`;
           auth.writeClient({
@@ -263,16 +297,27 @@ export class AgentAuth {
         }
       },
       async authorize(client, params, res) {
-        const requested = (params.scopes?.length ? params.scopes : DEFAULT_SCOPES).filter((s) => SCOPES.includes(s));
+        auth.sweep();
+        const request = {
+          scopes: (params.scopes?.length ? params.scopes : DEFAULT_SCOPES).filter((s) => SCOPES.includes(s)),
+          redirectUri: params.redirectUri,
+          codeChallenge: params.codeChallenge,
+          state: params.state,
+          resource: params.resource?.href ?? auth.resourceUrl()
+        };
+        // The agent asked again before the user answered: the card already waiting answers the
+        // newest request, with no second card, notification or window focus.
+        const waiting = [...auth.consents.values()].find((c) => c.clientId === client.client_id && c.status === "pending");
+        if (waiting) {
+          Object.assign(waiting, request);
+          res.status(200).type("html").send(waitingPage(waiting));
+          return;
+        }
         const consent = {
           id: randomUUID(),
           clientId: client.client_id,
           clientName: client.client_name || "AI agent",
-          scopes: requested,
-          redirectUri: params.redirectUri,
-          codeChallenge: params.codeChallenge,
-          state: params.state,
-          resource: params.resource?.href ?? auth.resourceUrl(),
+          ...request,
           status: "pending",
           createdAt: Date.now(),
           expiresAt: Date.now() + CONSENT_MS
@@ -282,6 +327,7 @@ export class AgentAuth {
         res.status(200).type("html").send(waitingPage(consent));
       },
       async challengeForAuthorizationCode(client, code) {
+        auth.sweep();
         const grant = auth.codes.get(code);
         if (!grant || grant.clientId !== client.client_id || grant.expiresAt < Date.now()) throw new InvalidGrantError("The code is not valid.");
         return grant.codeChallenge;
@@ -293,17 +339,17 @@ export class AgentAuth {
         if (redirectUri && redirectUri !== grant.redirectUri) throw new InvalidGrantError("The redirect URI doesn’t match.");
         const audience = resource?.href ?? grant.resource;
         if (!auth.isOurResource(audience)) throw new InvalidGrantError("Tokens can only be issued for this app’s MCP endpoint.");
-        return auth.tokenPair(client.client_id, grant.scopes, audience);
+        return auth.tokenPair(client.client_id, audience);
       },
-      async exchangeRefreshToken(client, refreshToken, scopes, resource) {
+      async exchangeRefreshToken(client, refreshToken, _scopes, resource) {
         const row = auth.db.prepare("SELECT * FROM agent_tokens WHERE hash = ? AND kind = 'refresh'").get(hashToken(refreshToken));
         if (!row || row.client_id !== client.client_id || row.expires_at <= Date.now()) throw new InvalidGrantError("The refresh token is not valid.");
         const current = auth.readClient(client.client_id);
         if (!current || current.status !== "active") throw new InvalidGrantError("This client was disconnected.");
+        const audience = resource?.href ?? row.resource;
+        if (!auth.isOurResource(audience)) throw new InvalidGrantError("Tokens can only be issued for this app’s MCP endpoint.");
         auth.db.prepare("DELETE FROM agent_tokens WHERE hash = ?").run(row.hash);
-        const allowed = JSON.parse(row.scopes).filter((s) => current.scopes.includes(s));
-        const wanted = scopes?.length ? scopes.filter((s) => allowed.includes(s)) : allowed;
-        return auth.tokenPair(client.client_id, wanted, resource?.href ?? row.resource);
+        return auth.tokenPair(client.client_id, audience);
       },
       async verifyAccessToken(token) {
         const found = auth.authenticate(token);
@@ -323,13 +369,14 @@ export class AgentAuth {
     };
   }
 
-  tokenPair(clientId, scopes, resource) {
+  /** A refresh asking for fewer scopes still gets the client's own: the reply's `scope` says which. */
+  tokenPair(clientId, resource) {
     return {
-      access_token: this.issue(clientId, "access", scopes, resource, ACCESS_TOKEN_SECONDS),
+      access_token: this.issue(clientId, "access", resource, ACCESS_TOKEN_SECONDS),
       token_type: "bearer",
       expires_in: ACCESS_TOKEN_SECONDS,
-      refresh_token: this.issue(clientId, "refresh", scopes, resource, REFRESH_TOKEN_DAYS * 86400),
-      scope: scopes.join(" ")
+      refresh_token: this.issue(clientId, "refresh", resource, REFRESH_TOKEN_DAYS * 86400),
+      scope: this.readClient(clientId).scopes.join(" ")
     };
   }
 }

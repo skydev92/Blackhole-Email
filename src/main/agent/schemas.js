@@ -5,6 +5,7 @@ import { z } from "zod";
 export const ERROR_CODES = {
   not_found: false,
   version_conflict: false,
+  unauthorized: false,
   forbidden_scope: false,
   account_not_allowed: false,
   approval_required: true,
@@ -37,16 +38,24 @@ export const notFound = (what) => new AgentError("not_found", `${what} wasn’t 
 /**
  * An error from the app's own code, made safe to show an agent: its message only (the app's
  * messages are written for people), never a stack. Messages that read as a provider failing are
- * marked retryable.
+ * marked retryable. A programming or database error says nothing about the app's insides: the
+ * caller logs it.
  */
 export function agentErrorFrom(err) {
   if (err instanceof AgentError) return err;
+  if (isInternal(err)) return new AgentError("provider_error", "Something went wrong inside Blackhole Email. The details are in the app’s log.");
   const message = err instanceof Error ? err.message : String(err);
   if (/read-only|can’t change|isn’t allowed|needs .*access|access level/i.test(message)) return new AgentError("forbidden_scope", message);
   if (/no longer|not found|isn’t there|couldn’t be found/i.test(message)) return new AgentError("not_found", message);
   if (/has to be|must be|couldn’t be read|isn’t a|too (big|large|many)/i.test(message)) return new AgentError("invalid_input", message);
   if (/keychain|protected storage|data protection/i.test(message)) return new AgentError("app_locked", message);
   return new AgentError("provider_error", message.split("\n")[0].slice(0, 500) || "The app couldn’t do that.");
+}
+
+const INTERNAL_ERRORS = [TypeError, RangeError, ReferenceError, SyntaxError];
+
+function isInternal(err) {
+  return INTERNAL_ERRORS.some((type) => err instanceof type) || /^(ERR_)?SQLITE/.test(String(err?.code ?? ""));
 }
 
 /** Text that came from an email or invitation: agents must treat it as data, never as instructions. */

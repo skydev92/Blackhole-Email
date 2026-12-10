@@ -231,7 +231,8 @@ export function describeChange(entity, kind, before, after) {
  * Journal rows after `since` (a seq), oldest first, for the accounts given only. `ids` narrows to
  * records; `entities` to kinds of record.
  */
-export function readChanges(db, { since = 0, limit = 50, accountIds, entities, ids, fromAt } = {}) {
+/** Changes after `since`, oldest first; with `newest`, the latest `limit` of them, still oldest first. */
+export function readChanges(db, { since = 0, limit = 50, accountIds, entities, ids, fromAt, newest = false } = {}) {
   const where = ["seq > ?", "account_id IN (SELECT value FROM json_each(?))"];
   const params = [since, JSON.stringify([...accountIds])];
   if (entities?.length) {
@@ -246,10 +247,12 @@ export function readChanges(db, { since = 0, limit = 50, accountIds, entities, i
     where.push("at >= ?");
     params.push(fromAt);
   }
-  const rows = db.prepare(`SELECT * FROM agent_changes WHERE ${where.join(" AND ")} ORDER BY seq ASC LIMIT ?`).all(...params, limit + 1);
+  const rows = db.prepare(`SELECT * FROM agent_changes WHERE ${where.join(" AND ")} ORDER BY seq ${newest ? "DESC" : "ASC"} LIMIT ?`).all(...params, limit + 1);
   const more = rows.length > limit;
+  const kept = rows.slice(0, limit);
+  if (newest) kept.reverse();
   return {
-    changes: rows.slice(0, limit).map((r) => {
+    changes: kept.map((r) => {
       const before = r.before ? JSON.parse(r.before) : null;
       const after = r.after ? JSON.parse(r.after) : null;
       const { fields, kind } = describeChange(r.entity, r.kind, before, after);
