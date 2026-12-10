@@ -3,7 +3,8 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { openApp, ALL_SCOPES } from "./support/app.mjs";
+import { ResourceUpdatedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+import { openApp, waitFor, ALL_SCOPES } from "./support/app.mjs";
 
 let app, agent, real;
 before(async () => {
@@ -129,6 +130,19 @@ test("an approval to cancel a meeting no longer counts once its attendees change
   const retried = await agent.fails("calendar_cancel_event", { eventId: "evt-review-cancel", approvalId: asked.details.approvalId });
   assert.equal(retried?.code, "approval_required", "the user approved telling one guest, not two");
   assert.ok(app.db.getCalendarEvent("evt-review-cancel"), "the meeting is still there");
+});
+
+test("change notifications follow the client's current scopes", async () => {
+  const watcher = await app.connect({ scopes: ["mail:read", "calendar:read"], accountIds: [real], name: "Watcher" });
+  const told = [];
+  watcher.client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => told.push(n.params.uri));
+  await watcher.client.subscribeResource({ uri: "blackhole://changes" });
+  app.integration.updateClient(watcher.id, { scopes: ["mail:read"] });
+  await agent.call("calendar_create_event", { accountId: real, title: "Private dentist", start: "2035-09-03T09:00:00Z" });
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.deepEqual(told, [], "a calendar change isn't announced to a client that can't read the calendar");
+  app.addThread({ accountId: real, subject: "Mail it may read" });
+  assert.ok(await waitFor(() => told.length > 0, { timeoutMs: 6000 }), "a mail change still is");
 });
 
 async function rawSession(token) {
