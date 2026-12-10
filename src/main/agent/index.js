@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { AgentAuth, DEFAULT_SCOPES, SCOPES, SCOPE_LABELS } from "./auth.js";
@@ -370,7 +370,8 @@ export function createAgentIntegration(ctx) {
     const backupPath = old === null ? null : `${configPath}.blackhole-backup`;
     if (backupPath) {
       await writeFile(backupPath, old, { mode: 0o600, flag: "wx" }).catch((err) => (err.code === "EEXIST" ? void 0 : Promise.reject(err)));
-      await chmod(backupPath, 0o600);
+      // An older build's backup may be readable by others: tighten it, but never through a link.
+      if ((await lstat(backupPath)).isFile()) await chmod(backupPath, 0o600);
     }
     const target = await realpath(configPath).catch(() => configPath);
     const temp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
