@@ -28234,6 +28234,20 @@ let whenResumeStyleChanged = null;
 let chromeUserAgent = "";
 let cockpitDb = null;
 let agents = null;
+let agentsStopping = null;
+let agentsStopped = false;
+/**
+ * Stops the agent server once, before the database closes: it waits for calls in flight, at most
+ * 10 seconds, and removes the endpoint file the bridge reads.
+ */
+function stopAgents() {
+  agentsStopping ??= Promise.race([agents?.stop(), new Promise((resolve) => setTimeout(resolve, 1e4))])
+    .catch(() => void 0)
+    .then(() => {
+      agentsStopped = true;
+    });
+  return agentsStopping;
+}
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
@@ -28787,9 +28801,11 @@ Your mail and settings are safe in ${app.getPath("userData")}. Please open ${EDI
   logSlowGarbageCollection();
   logLine("info", `[main] ${EDITION.name} ${app.getVersion()} started (Electron ${process.versions.electron})`);
   app.on("second-instance", showMainWindow);
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
     quitting = true;
-    void agents?.stop().catch(() => void 0);
+    if (!agents || agentsStopped) return;
+    event.preventDefault();
+    void stopAgents().then(() => app.quit());
   });
 }
 /** Where the files that ship beside the app are: the repository in development, Resources when packaged. */
@@ -29073,6 +29089,7 @@ app.on("window-all-closed", () => {
   const waitAtMost = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const backup = maintenance.currentBackup();
   void Promise.all([
+    stopAgents(),
     Promise.race([sending, waitAtMost(15e3)]),
     backup ? Promise.race([backup, waitAtMost(6e4)]) : void 0
   ]).catch(() => void 0).then(() => databaseThread?.stop()).finally(() => {

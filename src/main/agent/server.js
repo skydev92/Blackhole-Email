@@ -52,6 +52,7 @@ export class AgentServer {
     this.port = port;
     this.limits = new RateLimiter(limits);
     this.sessions = new Map();
+    this.calls = new Set();
     this.http = null;
     this.watchTimer = null;
     this.lastSeq = 0;
@@ -123,6 +124,8 @@ export class AgentServer {
       http.closeAllConnections?.();
       await new Promise((resolve) => http.close(() => resolve()));
     }
+    // Calls already running finish their writes before the caller closes the database.
+    await Promise.allSettled([...this.calls]);
   }
 
   /**
@@ -174,7 +177,11 @@ export class AgentServer {
       { capabilities: { tools: { listChanged: false }, resources: { subscribe: true, listChanged: false }, prompts: { listChanged: false } }, instructions: INSTRUCTIONS }
     );
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...this.tools.values()].map(toolListing) }));
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => this.callTool(request.params.name, request.params.arguments ?? {}, extra.authInfo));
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      const call = this.callTool(request.params.name, request.params.arguments ?? {}, extra.authInfo);
+      this.calls.add(call);
+      return call.finally(() => this.calls.delete(call));
+    });
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({
       resources: [{ uri: "blackhole://changes", name: "changes", title: "Recent changes", description: "The latest 100 changes to mail and calendar the client may see.", mimeType: "application/json" }]
     }));

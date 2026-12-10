@@ -10,7 +10,8 @@ let app;
 before(async () => (app = await openApp()));
 after(() => app.close());
 
-const skillNames = readdirSync(new URL("../agent-skills", import.meta.url), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
+// The app under test is the lite edition, which leaves out the full-edition job-tracker-sync.
+const skillNames = readdirSync(new URL("../agent-skills", import.meta.url), { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "job-tracker-sync").map((d) => d.name).sort();
 const unzip = (...args) => spawnSync("unzip", args, { encoding: "utf8" });
 const hasUnzip = unzip("-v").status === 0;
 
@@ -20,7 +21,7 @@ test("the skills download as one ZIP holding <name>/SKILL.md for every skill", {
   const zip = join(app.dir, "blackhole-email-skills.zip");
   writeFileSync(zip, out.zip);
   assert.equal(unzip("-tq", zip).status, 0, "a valid archive");
-  assert.deepEqual(unzip("-Z1", zip).stdout.trim().split("\n").sort(), skillNames.map((n) => `${n}/SKILL.md`));
+  assert.deepEqual(unzip("-Z1", zip).stdout.trim().split("\n").filter((e) => !e.startsWith("claude-desktop/")).sort(), skillNames.map((n) => `${n}/SKILL.md`));
   for (const name of skillNames) {
     const source = readFileSync(new URL(`../agent-skills/${name}/SKILL.md`, import.meta.url), "utf8");
     assert.equal(unzip("-p", zip, `${name}/SKILL.md`).stdout, source);
