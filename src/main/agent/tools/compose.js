@@ -147,7 +147,9 @@ async function outgoingFrom(args, call) {
       bcc: parseAddresses(addressesIn(draft.bcc)),
       subject: draft.subject ?? "",
       body: draft.body ?? "",
-      attachments: call.store.withKeptFiles?.([{ ...thread, messages: [{ id: "__draft", attachments: draft.attachments ?? [] }] }])?.[0]?.messages[0].attachments ?? draft.attachments ?? [],
+      attachments: await call.ctx.services.mail.filesToSend(draft.attachments ?? [], thread.id, accountId).catch((err) => {
+        throw refusal(err);
+      }),
       includeSignature: draft.includeSignature,
       replyToThreadId: thread.id,
       replyToMessageId: draft.replyToMessageId,
@@ -375,7 +377,7 @@ export function composeTools() {
         }
         const accountId = draft.accountId ?? thread.accountId;
         call.requireAccount(accountId, "The draft’s sender");
-        const kept = (call.store.withKeptFiles?.([{ ...thread, messages: [{ id: "__draft", attachments: draft.attachments ?? [] }] }])?.[0]?.messages[0].attachments ?? draft.attachments ?? []);
+        const kept = call.store.draftFiles(thread);
         const attachments = args.attachments ? [...kept.filter((a) => args.keepAttachmentIds?.includes(a.id)), ...await filesFor(args.attachments, call)] : draft.attachments ?? [];
         const saved = await call.ctx.services.mail.saveDraft({
           threadId: thread.id,

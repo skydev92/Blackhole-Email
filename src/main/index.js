@@ -13751,6 +13751,10 @@ ${a.id}`);
       } : thread2
     );
   }
+  /** A draft's files, each with its content when it is kept on this PC. */
+  draftFiles(thread) {
+    return this.withKeptFiles([{ ...thread, messages: [{ id: DRAFT_FILES, attachments: thread.draft?.attachments ?? [] }] }])[0].messages[0].attachments;
+  }
   /** The stored text of these threads' messages, by thread id and then message id. */
   storedMessageText(threadIds) {
     const rows = threadIds.length === 1 ? this.db.prepare("SELECT thread_id, message_id, paragraphs FROM message_text WHERE thread_id = ?").all(threadIds[0]) : this.db.prepare(
@@ -26277,6 +26281,8 @@ function mailServices(db, host) {
         return message;
       });
     },
+    /** The files with the bytes a send would attach, read now: what an approval shows is what goes. */
+    filesToSend: (attachments, draftThreadId, accountId) => attachmentsToSend(db, attachments, draftThreadId, accountId),
     /** A file's bytes, base64: kept on this PC, or downloaded from the provider as Save does. */
     async attachmentContent(threadId, messageId, attachment) {
       const kept = db.keptFileContent(attachment.id, { threadId, messageId });
