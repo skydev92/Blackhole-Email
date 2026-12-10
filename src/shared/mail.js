@@ -9,6 +9,11 @@
 const QUOTED_NAME = /"(?:[^"\\]|\\.)*"/g;
 const ADDRESS = /<([^<>\s]+@[^<>\s]+)>|[^\s<>",;()[\]]+@[^\s<>",;()[\]]+/g;
 
+/** The parts of a header's text that hold no address, such as a name typed without one. */
+export function partsWithoutAddress(text) {
+  return (text ?? "").replace(QUOTED_NAME, '""').split(/[,;]/).map((part) => part.trim()).filter((part) => part && !part.match(ADDRESS));
+}
+
 /** The addresses in a header's text, once each, in order; display names (commas and all) left out. */
 export function addressesIn(text) {
   const seen = new Set();

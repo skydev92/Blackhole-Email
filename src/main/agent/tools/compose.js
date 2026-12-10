@@ -6,7 +6,7 @@ import { tool, UNTRUSTED_HINT } from "./define.js";
 import { AgentError, agentErrorFrom, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
 import { draftOf, outgoingOf } from "../present.js";
 import { parseAddresses, sendAllowedByPolicy } from "../approvals.js";
-import { addressesIn, checkReply, isDeliveryReport, messageToAnswer, replyAddresses, writtenByMailbox } from "../../../shared/mail.js";
+import { addressesIn, checkReply, isDeliveryReport, messageToAnswer, partsWithoutAddress, replyAddresses, writtenByMailbox } from "../../../shared/mail.js";
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MIME = { pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", txt: "text/plain", csv: "text/csv", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", zip: "application/zip", ics: "text/calendar", md: "text/markdown", html: "text/html", json: "application/json" };
@@ -129,6 +129,13 @@ async function replyGoesWhereAsked(call, thread, mail, toTyped) {
   return check.found === "fine";
 }
 
+/** A draft's recipients as typed in the window. A part that isn't an address is refused, never dropped. */
+function draftRecipients(text) {
+  const unreadable = partsWithoutAddress(text);
+  if (unreadable.length) throw new AgentError("invalid_input", `The draft’s recipients include text that isn’t an email address: ${unreadable.slice(0, 5).join(", ")}. Fix the draft first.`);
+  return parseAddresses(addressesIn(text));
+}
+
 /** The mail an approval shows and a send carries, worked out once from the arguments. */
 async function outgoingFrom(args, call) {
   if (args.draftThreadId) {
@@ -142,9 +149,9 @@ async function outgoingFrom(args, call) {
     call.requireAccount(accountId, "The draft’s sender");
     const mail = {
       accountId,
-      to: parseAddresses(addressesIn(draft.to)),
-      cc: parseAddresses(addressesIn(draft.cc)),
-      bcc: parseAddresses(addressesIn(draft.bcc)),
+      to: draftRecipients(draft.to),
+      cc: draftRecipients(draft.cc),
+      bcc: draftRecipients(draft.bcc),
       subject: draft.subject ?? "",
       body: draft.body ?? "",
       attachments: await call.ctx.services.mail.filesToSend(draft.attachments ?? [], thread.id, accountId).catch((err) => {
