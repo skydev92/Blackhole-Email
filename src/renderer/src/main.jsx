@@ -17562,7 +17562,12 @@ function AddAccountPanel({
     </section>
   );
 }
+const LazyCloudRestore = createLazyLoader(() => import("./chunks/CloudRestore.jsx").then((e) => e.CloudRestore));
+function CloudRestoreLoader(e) {
+  return <LazyComponentHost what={LazyCloudRestore} props={e} />;
+}
 function WelcomeView() {
+  const [restoring, setRestoring] = React.useState(false);
   return (
     <main
       id="main-workspace"
@@ -17600,11 +17605,27 @@ function WelcomeView() {
             }}
             className="home-rise w-full max-w-lg"
           >
-            <AddAccountPanel
-              title="Let’s add your email"
-              subtitle="The first account you add becomes your main account. Everything stays on this PC."
-              className="home-glass rounded-[26px] p-6"
-            />
+            {restoring ? (
+              <CloudRestoreLoader onBack={() => setRestoring(false)} />
+            ) : (
+              <>
+                <AddAccountPanel
+                  title="Let’s add your email"
+                  subtitle="The first account you add becomes your main account. Everything stays on this PC."
+                  className="home-glass rounded-[26px] p-6"
+                />
+                <p className="mt-3 text-center text-[11px] text-foreground/70">
+                  {"Used Blackhole Email on another Mac? "}
+                  <button
+                    type="button"
+                    onClick={() => setRestoring(true)}
+                    className="rounded-sm font-semibold text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Restore from Blackhole cloud
+                  </button>
+                </p>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -22312,6 +22333,8 @@ ReactDOMClient.createRoot(document.getElementById("root")).render(
   </React.StrictMode>,
 );
 export {
+  GoogleLogo,
+  MicrosoftLogo,
   agentRequestsDialog,
   formatFileSize,
   formatRelativeTime,
