@@ -9045,14 +9045,14 @@ class ContactsStore {
   unqueueEmail(email) {
     this.db.prepare("DELETE FROM mail_queue WHERE email = ? AND sent_at IS NULL").run(email.trim().toLowerCase());
   }
-  /**
-   * Takes an address out of the queue for its email to be sent. False when it isn't waiting there,
-   * so that two sends at once can't both go to it.
-   */
   /** Whether the address is waiting in the queue, its email still to go. */
   isWaitingInMailQueue(email) {
     return Boolean(this.db.prepare("SELECT 1 FROM mail_queue WHERE email = ? AND sent_at IS NULL").get(email));
   }
+  /**
+   * Takes an address out of the queue for its email to be sent. False when it isn't waiting there,
+   * so that two sends at once can't both go to it.
+   */
   takeFromMailQueue(email) {
     const { changes } = this.db.prepare("UPDATE mail_queue SET sent_at = ?, listed = 1 WHERE email = ? AND sent_at IS NULL").run((/* @__PURE__ */ new Date()).toISOString(), email);
     return Number(changes) > 0;
@@ -16082,10 +16082,6 @@ class AccountsStore extends CalendarStore {
     if (Object.keys(patch).length > 0) this.updateSettings(patch);
   }
   /**
-   * Called whenever an account finishes connecting. The first real account replaces the sample
-   * data and becomes the main account; later ones leave the main account alone.
-   */
-  /**
    * Adds a mailbox, or connects one again: the account and its sign-in are written together, once
    * the sign-in is encrypted, which is what can fail (no protected storage). A refused one leaves
    * nothing behind: no account without a sign-in, and an account connected before as it was.
@@ -16099,6 +16095,10 @@ class AccountsStore extends CalendarStore {
       return saved;
     });
   }
+  /**
+   * Called whenever an account finishes connecting. The first real account replaces the sample
+   * data and becomes the main account; later ones leave the main account alone.
+   */
   registerConnectedAccount(accountId) {
     const isFirstRealAccount = !this.getAllAccounts().some(
       (a) => isRealAccount(a) && a.id !== accountId
@@ -16764,7 +16764,6 @@ class MailStore extends AccountsStore {
     const { deleted, needsReconnect, heldByAccess } = this.deleteThreadsForeverUntil(threadIds, Infinity);
     return { deleted, needsReconnect, heldByAccess };
   }
-  /** How each conversation stands, its newest mail and its folder, to tell which have changed since. */
   /** The account a stored conversation is of; null when none is stored under that id. */
   threadAccountId(threadId) {
     const row = this.db.prepare("SELECT account_id FROM threads WHERE id = ?").get(threadId);
@@ -16796,6 +16795,7 @@ ${m.id}`);
       })
     }));
   }
+  /** How each conversation stands, its newest mail and its folder, to tell which have changed since. */
   threadStates(threadIds) {
     const rows = this.db.prepare(
       "SELECT id, last_message_at || '|' || coalesce(mailbox, '') AS state FROM threads WHERE id IN (SELECT value FROM json_each(?))"
@@ -28754,7 +28754,6 @@ Your mail and settings are safe in ${app.getPath("userData")}. Please open ${EDI
     void stopAgents().then(() => app.quit());
   });
 }
-/** Where the files that ship beside the app are: the repository in development, Resources when packaged. */
 /** A file shipped beside the app: in Resources when packaged, else in the project, two folders above the built main. */
 function shippedPath(...parts) {
   return app.isPackaged ? join(process.resourcesPath, ...parts) : join(__dirname, "..", "..", ...parts);
