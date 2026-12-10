@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
 import { AgentError, approvalIdSchema, cursorSchema, expectedVersion, idempotencyKey, limitSchema, listOutput, notFound, page, shapes, untrusted } from "../schemas.js";
-import { eventOf, hasOtherAttendees, interviewFieldsOf, invitationOf, looksLikeInterview, myResponseOf, offerOf, seriesOf, threadSummary } from "../present.js";
-import { readChanges, versionsOf } from "../changes.js";
-import { allDayStored, dateInZone, freeSlots, isZone, isoInZone, mergeIntervals, overlaps, parseDate, parseInstant, spanOf } from "../time.js";
+import { eventOf, hasOtherAttendees, interviewFieldsOf, invitationOf, looksLikeInterview, myResponseOf, offerOf, providerSeriesOf, seriesOf, threadSummary } from "../present.js";
+import { readChanges, versionOf, versionsOf } from "../changes.js";
+import { addDays, allDayDates, allDayStored, dateInZone, formatDate, freeSlots, isZone, isoInZone, mergeIntervals, overlaps, parseDate, parseHourMinute, parseInstant, spanOf, wallToInstant } from "../time.js";
+import { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay } from "../../index.js";
 
 const DAY_MS = 864e5;
 const MAX_RANGE_DAYS = 366;
@@ -13,9 +14,10 @@ const LOOKBACK_MS = 31 * DAY_MS;
 const scopeSchema = z.enum(["this_occurrence", "this_and_following", "whole_series"]).default("this_occurrence")
   .describe("For a time of a repeating event: this one, this and later ones, or every one. Ignored for a single event.");
 const timeText = z.string().min(10).max(40);
+const TO_DATE_RULE = "A date (YYYY-MM-DD) is exclusive, like endDate: from 2027-04-13 to 2027-04-14 is the 13th only, and a to on the same date as from covers that one day.";
 const range = {
   from: timeText.describe("Start of the range: ISO 8601 with offset, or a date (YYYY-MM-DD) read in the calendar's time zone."),
-  to: timeText.describe("End of the range, as from. At most 366 days after from.")
+  to: timeText.describe(`End of the range: ISO 8601 with offset, or a date read in the calendar's time zone. ${TO_DATE_RULE} At most 366 days after from.`)
 };
 const recurrenceSchema = z.object({
   freq: z.enum(["daily", "weekly", "monthly", "yearly"]),
@@ -28,8 +30,8 @@ const recurrenceSchema = z.object({
 const attendeeList = z.array(z.email()).max(100);
 const workingHoursSchema = z.object({
   days: z.array(z.number().int().min(0).max(6)).min(1).max(7).describe("0 Sunday to 6 Saturday."),
-  start: z.string().regex(/^\d{2}:\d{2}$/),
-  end: z.string().regex(/^\d{2}:\d{2}$/)
+  start: z.string().regex(/^\d{2}:\d{2}$/).describe("HH:MM, 00:00 to 24:00."),
+  end: z.string().regex(/^\d{2}:\d{2}$/).describe("HH:MM, after start.")
 }).strict();
 const RESPONSES = { accepted: "accepted", tentative: "tentative", declined: "declined" };
 
@@ -45,12 +47,15 @@ function instant(text, zone, what) {
   return ms;
 }
 
-/** A from/to pair as epoch ms; a date-only `to` covers that whole day. */
-function rangeOf(args, call, defaults) {
-  const zone = call.zone;
+/**
+ * A from/to pair as epoch ms, read in `zone`. A date-only `to` is the start of that day, so it is
+ * exclusive; on the same day as `from` it is the start of the next, so the range is that day.
+ */
+function rangeOf(args, call, defaults, zone = call.zone) {
   const fromMs = args.from ? instant(args.from, zone, "from") : defaults.fromMs;
   let toMs = args.to ? instant(args.to, zone, "to") : defaults.toMs;
-  if (args.to && parseDate(args.to)) toMs = instant(args.to, zone, "to") + DAY_MS;
+  const toDate = parseDate(args.to);
+  if (toDate && args.to === dateInZone(fromMs, zone)) toMs = wallToInstant(addDays(toDate, 1), zone);
   if (toMs <= fromMs) throw new AgentError("invalid_input", "to has to be after from.");
   if (toMs - fromMs > MAX_RANGE_DAYS * DAY_MS + 2 * 36e5) throw new AgentError("invalid_input", `A range can be at most ${MAX_RANGE_DAYS} days.`);
   return { fromMs, toMs };
@@ -62,12 +67,20 @@ function accountFilter(call, accountIds) {
   return new Set(accountIds);
 }
 
-/** The allowed events overlapping [fromMs, toMs), earliest first. */
-function eventsBetween(call, fromMs, toMs, { accountIds, calendarId } = {}) {
-  const accounts = accountIds ?? call.accountIds;
+/**
+ * The allowed events overlapping [fromMs, toMs), earliest first. `calendarId` "primary" is each
+ * account's primary calendar, as in the window; `shownOnly` leaves out calendars the user hid.
+ */
+function eventsBetween(call, fromMs, toMs, { accountIds, calendarId, shownOnly = false } = {}) {
+  const allowed = accountIds ?? call.accountIds;
+  const accounts = new Map(call.accounts.filter((a) => allowed.has(a.id)).map((a) => [a.id, a]));
+  const inCalendar = (e) => {
+    const primary = primaryCalendarIdOf(accounts.get(e.accountId));
+    return normalizeCalendarScope(e.calendarId, primary) === normalizeCalendarScope(calendarId, primary);
+  };
   return call.store
     .listCalendarEventsStarting(new Date(fromMs - LOOKBACK_MS).toISOString(), new Date(toMs).toISOString())
-    .filter((e) => accounts.has(e.accountId) && (!calendarId || (e.calendarId ?? "primary") === calendarId))
+    .filter((e) => accounts.has(e.accountId) && (!calendarId || inCalendar(e)) && !(shownOnly && isEventHiddenByAccount(e, accounts.get(e.accountId))))
     .filter((e) => {
       const [s, end] = spanOf(e);
       return s < toMs && end > fromMs;
@@ -86,6 +99,23 @@ function presentEvents(call, events) {
 }
 
 const presentEvent = (call, event) => presentEvents(call, [event])[0];
+
+/**
+ * A repeating event the client may see, presented: one made here, or one synced from a provider and
+ * not taken on here, known by its times. `time` is one of its times, when the caller has it.
+ */
+function visibleSeries(call, seriesId, time) {
+  if (call.store.getCalendarSeries(seriesId)) {
+    const series = call.series(seriesId);
+    return { presented: seriesOf(series, { version: call.version("series", series.id), zone: call.zone }), title: series.event?.title };
+  }
+  const anchor = time ?? call.sql
+    .prepare("SELECT payload FROM calendar_events WHERE json_extract(payload, '$.series.id') = ? AND json_extract(payload, '$.accountId') IN (SELECT value FROM json_each(?)) ORDER BY start_at LIMIT 1")
+    .all(seriesId, JSON.stringify([...call.accountIds]))
+    .map((r) => JSON.parse(r.payload))[0];
+  if (!anchor) throw notFound("That series");
+  return { presented: providerSeriesOf(seriesId, anchor, { zone: call.zone }), title: anchor.title };
+}
 
 function noteOf(call, eventId) {
   const found = call.store.eventBriefsByEvent().get(eventId);
@@ -112,10 +142,13 @@ function timesFrom(args, call, current) {
   if (allDay) {
     if (args.start !== void 0 || args.end !== void 0) throw new AgentError("invalid_input", "An all-day event takes startDate and endDate (YYYY-MM-DD), not start and end.");
     if (args.startDate === void 0 && args.endDate === void 0 && current?.isAllDay && args.isAllDay === void 0) return {};
-    const startDate = args.startDate ?? (current?.isAllDay ? dateInZone(Date.parse(current.startAt), zone) : null);
+    // All-day dates are kept in the computer's own zone, as the window keeps them, whatever the calendar's zone.
+    const was = current?.isAllDay ? allDayDates(current) : null;
+    const startDate = args.startDate ?? was?.startDate ?? null;
     if (!startDate || !parseDate(startDate)) throw new AgentError("invalid_input", "An all-day event needs startDate as YYYY-MM-DD.");
-    if (args.endDate !== void 0 && (!parseDate(args.endDate) || args.endDate <= startDate)) throw new AgentError("invalid_input", "endDate is the day after the last day, after startDate.");
-    return { isAllDay: true, ...allDayStored(startDate, args.endDate) };
+    const endDate = args.endDate ?? formatDate(addDays(parseDate(startDate), was ? daysBetween(was.startDate, was.endDate) : 1));
+    if (!parseDate(endDate) || endDate <= startDate) throw new AgentError("invalid_input", "endDate is the day after the last day, after startDate.");
+    return { isAllDay: true, ...allDayStored(startDate, endDate) };
   }
   if (args.startDate !== void 0 || args.endDate !== void 0) throw new AgentError("invalid_input", "startDate and endDate are for all-day events; use start and end, or set isAllDay.");
   if (current && args.start === void 0 && args.end === void 0 && args.isAllDay === void 0) return {};
@@ -128,8 +161,13 @@ function timesFrom(args, call, current) {
   return { isAllDay: false, startAt: new Date(startMs).toISOString(), endAt: new Date(endMs).toISOString() };
 }
 
+function daysBetween(startDate, endDate) {
+  const [a, b] = [parseDate(startDate), parseDate(endDate)];
+  return Math.round((Date.UTC(b.year, b.month - 1, b.day) - Date.UTC(a.year, a.month - 1, a.day)) / DAY_MS);
+}
+
 function whenText(event, call) {
-  return event.isAllDay ? `${dateInZone(Date.parse(event.startAt), call.zone)} (all day)` : isoInZone(Date.parse(event.startAt), call.zone);
+  return event.isAllDay ? `${allDayDates(event).startDate} (all day)` : isoInZone(Date.parse(event.startAt), call.zone);
 }
 
 function describeWhen(event, call) {
@@ -137,10 +175,22 @@ function describeWhen(event, call) {
 }
 
 const others = (event, call) => hasOtherAttendees(event, call.accountEmail(event.accountId));
-const timesMoved = (patch, event) => ["startAt", "endAt", "isAllDay"].some((k) => k in patch && String(patch[k]) !== String(event[k]));
+const timesMoved = (patch, event) =>
+  ["startAt", "endAt"].some((k) => k in patch && Date.parse(patch[k]) !== Date.parse(event[k])) || ("isAllDay" in patch && Boolean(patch.isAllDay) !== Boolean(event.isAllDay));
 
-function isRepeating(call, event) {
-  return Boolean(event.series?.id) || call.store.needsProviderSeries(event.id);
+const isRepeating = (event) => Boolean(event.series?.id);
+
+/** An event as an approval names it, with the times of a repeating one the change reaches. */
+function named(event, scope) {
+  const title = `“${event.title}”`;
+  if (scope === "this_occurrence" || !isRepeating(event)) return title;
+  return `${scope === "whole_series" ? "every occurrence" : "this and later occurrences"} of ${title}`;
+}
+
+/** What an undo put back; one that put nothing back fails, and its token stays to be tried again. */
+function restored(value) {
+  if (!value) throw new AgentError("not_found", "Nothing was put back: the change has already gone to the calendar provider, or what it changed is gone.");
+  return value;
 }
 
 function requireEditable(call, event) {
@@ -155,15 +205,22 @@ function requireEditable(call, event) {
  */
 async function changeEvent(call, event, patch, scope, label) {
   const calendar = call.ctx.services.calendar;
-  if (scope !== "this_occurrence" && isRepeating(call, event)) {
+  if (scope !== "this_occurrence" && isRepeating(event)) {
     const change = await calendar.changeSeries({ id: event.id, patch, scope: scope === "this_and_following" ? "following" : "all" });
-    const undoToken = call.ctx.undo.add(call.client.id, label, () => calendar.undoSeriesChange(change.changeId), "calendar");
+    const undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
     const after = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(change.eventId ?? event.id));
     return { event: after, undoToken, removed: change.removed.length, added: change.added.length };
   }
   const before = Object.fromEntries(Object.keys(patch).map((k) => [k, event[k] ?? null]));
   const updated = calendar.updateEvent({ id: event.id, patch });
-  const undoToken = call.ctx.undo.add(call.client.id, label, () => calendar.updateEvent({ id: event.id, patch: before }), "calendar");
+  const versionNow = () => versionOf(call.sql, "event", call.store.calendarEventNowKnownAs(event.id));
+  const changedTo = versionNow();
+  const undoToken = call.ctx.undo.add(call.client.id, label, () => {
+    if (versionNow() !== changedTo) {
+      throw new AgentError("version_conflict", "The event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: event.id, currentVersion: versionNow() });
+    }
+    restored(calendar.updateEvent({ id: event.id, patch: before }));
+  }, "calendar");
   return { event: updated ?? call.store.getCalendarEvent(event.id), undoToken };
 }
 
@@ -181,7 +238,7 @@ const eventFields = {
   start: timeText.optional().describe("ISO 8601 with offset, or a local date-time read in timeZone."),
   end: timeText.optional().describe("As start. Left out, an update keeps the length; a new event lasts 30 minutes."),
   startDate: z.string().optional().describe("All-day events: first day, YYYY-MM-DD."),
-  endDate: z.string().optional().describe("All-day events: the day after the last day, YYYY-MM-DD. Default: one day."),
+  endDate: z.string().optional().describe("All-day events: the day after the last day, YYYY-MM-DD. Left out, a change keeps the number of days and a new event lasts one day."),
   isAllDay: z.boolean().optional(),
   timeZone: z.string().max(64).optional().describe("IANA zone for local times. Default: the calendar's."),
   location: z.string().max(2000).optional(),
@@ -198,6 +255,15 @@ function patchFrom(args, call, current) {
   if (args.meetingUrl !== void 0) patch.meetingUrl = args.meetingUrl;
   if (args.alertMinutes !== void 0) patch.alertMinutes = args.alertMinutes;
   return patch;
+}
+
+/** A create input's times as the app stores them; a repeat that never falls on a day is refused. */
+function createTimes(args, call) {
+  const times = timesFrom(args, call, null);
+  if (args.recurrence && !repeatFallsOnADay({ ...times, repeat: args.recurrence, timeZone: zoneOf(call, args.timeZone) })) {
+    throw new AgentError("invalid_input", "That repeat never falls on a day, so nothing was created.", { field: "recurrence" });
+  }
+  return times;
 }
 
 function sameEvent(a, b) {
@@ -270,13 +336,13 @@ export function calendarReadTools() {
       output: { event: shapes.event, note: z.looseObject({}).nullable(), series: shapes.series.nullable(), invitationThreadId: z.string().nullable() },
       run(args, call) {
         const event = call.event(args.eventId);
-        const series = event.series?.id ? call.store.getCalendarSeries(event.series.id) : null;
+        const series = event.series?.id ? visibleSeries(call, event.series.id, event) : null;
         const invite = call.store.inviteThreadOf(event);
         return {
           result: {
             event: presentEvent(call, event),
             note: noteOf(call, event.id),
-            series: series ? seriesOf(series, { version: call.version("series", series.id), zone: call.zone }) : null,
+            series: series?.presented ?? null,
             invitationThreadId: invite && call.accountIds.has(invite.accountId) ? invite.id : null
           },
           summary: event.title ?? "Event",
@@ -287,24 +353,23 @@ export function calendarReadTools() {
     tool({
       name: "calendar_get_series",
       title: "Get a repeating event",
-      description: "A repeating event's rule, time zone, cancelled times, and its next times. Give seriesId, or eventId of one of its times.",
+      description: "A repeating event's rule, time zone, cancelled times, and its next times. Give seriesId, or eventId of one of its times. A series synced from Google or Outlook that hasn't been changed here has rule null: the app knows only its synced times.",
       scope: "calendar:read",
       input: { seriesId: z.string().optional(), eventId: z.string().optional(), upcoming: z.number().int().min(0).max(50).default(10) },
       output: { series: shapes.series, upcoming: z.array(shapes.event) },
       run(args, call) {
-        const seriesId = args.seriesId ?? (args.eventId ? call.event(args.eventId).series?.id : null);
+        const event = !args.seriesId && args.eventId ? call.event(args.eventId) : null;
+        const seriesId = args.seriesId ?? event?.series?.id;
         if (!seriesId) throw new AgentError("invalid_input", args.eventId ? "That event doesn’t repeat." : "Give seriesId or eventId.");
-        const series = call.series(seriesId);
-        const now = new Date().toISOString();
+        const { presented, title } = visibleSeries(call, seriesId, event);
         const times = call.sql
-          .prepare("SELECT payload FROM calendar_events WHERE json_extract(payload, '$.series.id') = ? AND start_at >= ? ORDER BY start_at LIMIT ?")
-          .all(series.id, now, args.upcoming)
-          .map((r) => JSON.parse(r.payload))
-          .filter((e) => call.accountIds.has(e.accountId));
+          .prepare("SELECT payload FROM calendar_events WHERE json_extract(payload, '$.series.id') = ? AND json_extract(payload, '$.accountId') = ? AND start_at >= ? ORDER BY start_at LIMIT ?")
+          .all(seriesId, presented.accountId, new Date().toISOString(), args.upcoming)
+          .map((r) => JSON.parse(r.payload));
         return {
-          result: { series: seriesOf(series, { version: call.version("series", series.id), zone: call.zone }), upcoming: presentEvents(call, times) },
-          summary: series.event?.title ?? "Repeating event",
-          targets: [series.id]
+          result: { series: presented, upcoming: presentEvents(call, times) },
+          summary: title ?? "Repeating event",
+          targets: [seriesId]
         };
       }
     }),
@@ -406,7 +471,7 @@ export function calendarReadTools() {
           event: presented[i],
           fields: untrusted(f.fields),
           linkedThread: f.linked ? threadSummary(f.linked, call.version("thread", f.linked.id), call.zone) : null,
-          reschedules: readChanges(call.sql, { ids: [f.event.id], entities: ["event"], accountIds: call.accountIds, limit: 20 }).changes.filter((c) => c.kind === "rescheduled")
+          reschedules: readChanges(call.sql, { ids: [f.event.id], entities: ["event"], accountIds: call.accountIds, limit: 100, newest: true }).changes.filter((c) => c.kind === "rescheduled").slice(-20)
         }));
         return { result: { interviews }, summary: `${interviews.length} interviews.` };
       }
@@ -449,7 +514,7 @@ export function availabilityTools(ctx) {
         const endMs = instant(args.end, call.zone, "end");
         if (endMs <= startMs) throw new AgentError("invalid_input", "end has to be after start.");
         if (endMs - startMs > 31 * DAY_MS) throw new AgentError("invalid_input", "Check at most 31 days at once.");
-        const conflicts = eventsBetween(call, startMs, endMs, { accountIds: accountFilter(call, args.accountIds) }).filter((e) => !e.isAllDay && busyOf(e, args.includeTentative));
+        const conflicts = eventsBetween(call, startMs, endMs, { accountIds: accountFilter(call, args.accountIds), shownOnly: true }).filter((e) => !e.isAllDay && busyOf(e, args.includeTentative));
         return { result: { free: conflicts.length === 0, conflicts: presentEvents(call, conflicts) }, summary: conflicts.length ? `Busy: ${conflicts.length} events.` : "Free." };
       }
     }),
@@ -459,11 +524,12 @@ export function availabilityTools(ctx) {
       description: "Free times of durationMinutes in a range, inside working hours (Settings → AI Agent Integrations, or workingHours here), keeping bufferMinutes clear around busy time. All-day events don't block time unless allDayBlocks.",
       scope: "calendar:availability",
       input: {
-        ...range,
+        from: timeText.describe("Start of the range: ISO 8601 with offset, or a date (YYYY-MM-DD) read in timeZone."),
+        to: timeText.describe(`End of the range: ISO 8601 with offset, or a date read in timeZone. ${TO_DATE_RULE} At most 366 days after from.`),
         durationMinutes: z.number().int().min(5).max(24 * 60),
         bufferMinutes: z.number().int().min(0).max(240).default(0),
         workingHours: workingHoursSchema.optional(),
-        timeZone: z.string().max(64).optional().describe("Zone the working hours are in. Default: the calendar's."),
+        timeZone: z.string().max(64).optional().describe("Zone the working hours and a date-only from or to are in. Default: the calendar's."),
         accountIds: z.array(z.string()).max(50).optional(),
         includeTentative: z.boolean().default(true),
         allDayBlocks: z.boolean().default(false),
@@ -471,12 +537,17 @@ export function availabilityTools(ctx) {
       },
       output: { slots: z.array(shapes.slot), timeZone: z.string(), workingHours: z.looseObject({}) },
       run(args, call) {
-        const zone = zoneOf(call, args.timeZone ?? workingHours(args).timeZone);
-        const range = rangeOf(args, call, {});
+        const zone = zoneOf(call, args.timeZone);
+        const hours = workingHours(args);
+        if (!parseHourMinute(hours.start) || !parseHourMinute(hours.end) || hours.end <= hours.start) {
+          throw new AgentError("invalid_input", "workingHours need start and end as HH:MM from 00:00 to 24:00, with end after start.", { field: "workingHours" });
+        }
+        const range = rangeOf(args, call, {}, zone);
         const fromMs = Math.max(range.fromMs, Date.now());
         const toMs = range.toMs;
-        const hours = workingHours(args);
-        const busy = eventsBetween(call, fromMs, toMs, { accountIds: accountFilter(call, args.accountIds) })
+        // Busy time just outside the range still needs its buffer kept clear inside it.
+        const bufferMs = args.bufferMinutes * 6e4;
+        const busy = eventsBetween(call, fromMs - bufferMs, toMs + bufferMs, { accountIds: accountFilter(call, args.accountIds), shownOnly: true })
           .filter((e) => busyOf(e, args.includeTentative) && (args.allDayBlocks || !e.isAllDay))
           .map((e) => spanOf(e));
         const slots = freeSlots({ busy, fromMs, toMs, zone, durationMinutes: args.durationMinutes, bufferMinutes: args.bufferMinutes, workingHours: hours, limit: args.limit });
@@ -495,13 +566,18 @@ export function availabilityTools(ctx) {
       output: { conflicts: z.array(z.looseObject({ first: shapes.event, second: shapes.event, overlapMinutes: z.number() })), busyMinutesByDay: z.record(z.string(), z.number()) },
       run(args, call) {
         const { fromMs, toMs } = rangeOf(args, call, {});
-        const events = eventsBetween(call, fromMs, toMs, { accountIds: accountFilter(call, args.accountIds) }).filter((e) => !e.isAllDay && busyOf(e, args.includeTentative));
+        const events = eventsBetween(call, fromMs, toMs, { accountIds: accountFilter(call, args.accountIds), shownOnly: true }).filter((e) => !e.isAllDay && busyOf(e, args.includeTentative));
         const shown = new Map(presentEvents(call, events).map((p) => [p.id, p]));
         const pairs = overlaps(events.map((e) => ({ event: e, span: spanOf(e) })));
         const busyMinutesByDay = {};
         for (const [s, e] of mergeIntervals(events.map((e) => spanOf(e)))) {
-          const day = dateInZone(s, call.zone);
-          busyMinutesByDay[day] = (busyMinutesByDay[day] ?? 0) + Math.round((Math.min(e, toMs) - Math.max(s, fromMs)) / 6e4);
+          const end = Math.min(e, toMs);
+          for (let at = Math.max(s, fromMs); at < end; ) {
+            const day = dateInZone(at, call.zone);
+            const dayEnd = Math.min(end, wallToInstant(addDays(parseDate(day), 1), call.zone));
+            busyMinutesByDay[day] = (busyMinutesByDay[day] ?? 0) + Math.round((dayEnd - at) / 6e4);
+            at = dayEnd;
+          }
         }
         return {
           result: {
@@ -594,8 +670,7 @@ export function calendarWriteTools() {
       approval(args, call) {
         const event = call.event(args.eventId);
         if (!others(event, call)) return null;
-        const reach = args.scope === "this_occurrence" || !isRepeating(call, event) ? "" : args.scope === "whole_series" ? " (every time)" : " (this and later times)";
-        return { summary: `${title} “${event.title}” ${describeWhen(event, call)}${reach}; the other attendees are told.`, targets: [event.id] };
+        return { summary: `${title} ${named(event, args.scope)} ${describeWhen(event, call)}; the other attendees are told.`, targets: [event.id] };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -606,24 +681,26 @@ export function calendarWriteTools() {
           throw new AgentError("invalid_input", "Someone else organizes this meeting, so it can’t be cancelled from here. Decline it with calendar_respond_to_invitation, or take it off the calendar with calendar_delete_event.");
         }
         const calendar = call.ctx.services.calendar;
-        const repeating = isRepeating(call, event);
+        const repeating = isRepeating(event);
         let undoToken;
         let removed = [event.id];
         const label = `${title} “${event.title}”`;
         if (!repeating || args.scope === "this_occurrence") {
           calendar.deleteEvent(event.id);
-          undoToken = call.ctx.undo.add(call.client.id, label, () => calendar.undoDeleteEvent(event.id, event), "calendar");
+          undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoDeleteEvent(event.id, event)), "calendar");
         } else if (args.scope === "this_and_following") {
           const change = await calendar.deleteSeriesFrom(event.id);
           removed = change.removed;
-          undoToken = call.ctx.undo.add(call.client.id, label, () => calendar.undoSeriesChange(change.changeId), "calendar");
+          undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
         } else {
-          const ids = event.series?.id
-            ? call.sql.prepare("SELECT id FROM calendar_events WHERE json_extract(payload, '$.series.id') = ?").all(event.series.id).map((r) => r.id)
-            : [event.id];
+          // The app deletes the times on this event's account, so those it took off are the ones reported.
+          const ids = call.sql
+            .prepare("SELECT id FROM calendar_events WHERE json_extract(payload, '$.series.id') = ? AND json_extract(payload, '$.accountId') = ?")
+            .all(event.series.id, event.accountId)
+            .map((r) => r.id);
           const seriesId = calendar.deleteSeries(event.id);
-          removed = ids;
-          undoToken = call.ctx.undo.add(call.client.id, label, () => calendar.undoDeleteSeries(seriesId), "calendar");
+          removed = ids.filter((id) => !call.store.getCalendarEvent(id));
+          undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoDeleteSeries(seriesId)), "calendar");
         }
         return {
           result: { removed, undoToken },
@@ -646,7 +723,7 @@ export function calendarWriteTools() {
       output: { event: shapes.event.nullable(), undoToken: z.string() },
       approval(args, call) {
         const event = call.event(args.eventId);
-        return { summary: `${adding ? "Invite" : "Remove"} ${args.emails.join(", ")} ${adding ? "to" : "from"} “${event.title}” ${describeWhen(event, call)}.`, targets: [event.id] };
+        return { summary: `${adding ? "Invite" : "Remove"} ${args.emails.join(", ")} ${adding ? "to" : "from"} ${named(event, args.scope)} ${describeWhen(event, call)}.`, targets: [event.id] };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -661,12 +738,47 @@ export function calendarWriteTools() {
       }
     });
 
+  /** Creates still running, by client and idempotency key. */
+  const creating = new Map();
+  async function createEvent(args, call) {
+    const account = call.requireAccount(args.accountId);
+    const times = createTimes(args, call);
+    if (args.calendarId && account.calendars?.length && !account.calendars.some((c) => c.id === args.calendarId)) throw notFound("That calendar");
+    if (!args.allowDuplicate) {
+      const near = Date.parse(times.startAt);
+      const twin = call.store.listCalendarEventsStarting(new Date(near - 6e4).toISOString(), new Date(near + 6e4).toISOString())
+        .find((e) => e.accountId === account.id && sameEvent(e, { title: args.title, startAt: times.startAt }));
+      if (twin) {
+        throw new AgentError("invalid_input", `“${args.title}” is already on the calendar at that time. Pass allowDuplicate: true to add another.`, { duplicateEventId: twin.id });
+      }
+    }
+    const created = await call.ctx.services.calendar.createEvent({
+      accountId: account.id,
+      ...args.calendarId ? { calendarId: args.calendarId } : {},
+      title: args.title,
+      ...times,
+      location: args.location,
+      notes: args.description,
+      meetingUrl: args.meetingUrl,
+      alertMinutes: args.alertMinutes,
+      attendees: args.attendees?.length ? ["you", ...args.attendees] : void 0,
+      ...args.recurrence ? { repeat: args.recurrence, timeZone: zoneOf(call, args.timeZone) } : {}
+    });
+    const event = call.store.getCalendarEvent(created.id) ?? created;
+    return {
+      result: { event: presentEvent(call, event) },
+      summary: `Created “${args.title}” ${describeWhen(event, call)}.`,
+      targets: [event.id],
+      activity: { message: `Created “${args.title}”` }
+    };
+  }
+
   return [
     tool({
       name: "calendar_create_event",
       kind: "write",
       title: "Create an event",
-      description: "Creates an event, or a repeating one with recurrence. With attendees it needs the calendar:invite scope and the user's approval, since the provider emails them. An event with the same title and start on the account is refused as a duplicate unless allowDuplicate.",
+      description: "Creates an event, or a repeating one with recurrence; a recurrence that never falls on a day is refused. With attendees it needs the calendar:invite scope and the user's approval, since the provider emails them. An event with the same title and start on the account is refused as a duplicate unless allowDuplicate; a call repeated with the same idempotencyKey returns the event the first one made.",
       scope: "calendar:write",
       idempotent: true,
       annotations: { openWorldHint: true },
@@ -686,44 +798,21 @@ export function calendarWriteTools() {
       approval(args, call) {
         if (!args.attendees?.length) return null;
         call.requireAccount(args.accountId);
-        const times = timesFrom(args, call, null);
+        const times = createTimes(args, call);
         return {
           summary: `Create “${args.title}” ${describeWhen(times, call)}${args.recurrence ? `, repeating ${args.recurrence.freq}` : ""}, inviting ${args.attendees.join(", ")}.`,
           details: { title: args.title, attendees: args.attendees }
         };
       },
       async run(args, call) {
-        const account = call.requireAccount(args.accountId);
-        const times = timesFrom(args, call, null);
-        if (args.calendarId && account.calendars?.length && !account.calendars.some((c) => c.id === args.calendarId)) throw notFound("That calendar");
-        if (!args.allowDuplicate) {
-          const near = Date.parse(times.startAt);
-          const twin = call.store.listCalendarEventsStarting(new Date(near - 6e4).toISOString(), new Date(near + 6e4).toISOString())
-            .find((e) => e.accountId === account.id && sameEvent(e, { title: args.title, startAt: times.startAt }));
-          if (twin) {
-            throw new AgentError("invalid_input", `“${args.title}” is already on the calendar at that time. Pass allowDuplicate: true to add another.`, { duplicateEventId: twin.id });
-          }
-        }
-        const created = await call.ctx.services.calendar.createEvent({
-          accountId: account.id,
-          ...args.calendarId ? { calendarId: args.calendarId } : {},
-          title: args.title,
-          ...times,
-          location: args.location,
-          notes: args.description,
-          meetingUrl: args.meetingUrl,
-          alertMinutes: args.alertMinutes,
-          attendees: args.attendees?.length ? ["you", ...args.attendees] : void 0,
-          ...args.recurrence ? { repeat: args.recurrence, timeZone: zoneOf(call, args.timeZone) } : {}
-        });
-        if (!created) throw new AgentError("invalid_input", "That repeat never falls on a day, so nothing was created.");
-        const event = call.store.getCalendarEvent(created.id) ?? created;
-        return {
-          result: { event: presentEvent(call, event) },
-          summary: `Created “${args.title}” ${describeWhen(event, call)}.`,
-          targets: [event.id],
-          activity: { message: `Created “${args.title}”` }
-        };
+        if (!args.idempotencyKey) return createEvent(args, call);
+        // A repeat of a call still running, as when the client gave up waiting on the provider, gets its event.
+        const key = `${call.client.id}\0${args.idempotencyKey}`;
+        const running = creating.get(key);
+        if (running) return { ...await running, replayed: true };
+        const work = createEvent(args, call).finally(() => creating.delete(key));
+        creating.set(key, work);
+        return work;
       }
     }),
     tool({
@@ -739,7 +828,7 @@ export function calendarWriteTools() {
         const event = call.event(args.eventId);
         const patch = patchFrom(args, call, event);
         if (!others(event, call) || !timesMoved(patch, event)) return null;
-        return { summary: `Move “${event.title}” from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
+        return { summary: `Move ${named(event, args.scope)} from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
       },
       async run(args, call) {
         const event = call.event(args.eventId);
@@ -774,7 +863,7 @@ export function calendarWriteTools() {
         const event = call.event(args.eventId);
         if (!others(event, call)) return null;
         const patch = timesFrom(args, call, event);
-        return { summary: `Move “${event.title}” from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
+        return { summary: `Move ${named(event, args.scope)} from ${whenText(event, call)} to ${whenText({ ...event, ...patch }, call)}; the other attendees are told.`, targets: [event.id] };
       },
       async run(args, call) {
         if (args.start === void 0 && args.startDate === void 0) throw new AgentError("invalid_input", "Give start, or startDate for an all-day event.");
@@ -802,7 +891,7 @@ export function calendarWriteTools() {
       name: "calendar_undo",
       kind: "write",
       title: "Undo a calendar change",
-      description: "Undoes a calendar change made by this client, with the undoToken it returned. Tokens last 10 minutes.",
+      description: "Undoes a calendar change made by this client, with the undoToken it returned. Tokens last 10 minutes and work once. An undo that puts nothing back fails, with not_found once the change has gone to the calendar provider, or version_conflict when the event changed again since; a failed undo leaves its token to be tried again.",
       scope: "calendar:write",
       annotations: { openWorldHint: true },
       input: { undoToken: z.string().max(100) },

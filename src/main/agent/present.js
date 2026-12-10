@@ -246,6 +246,25 @@ export function seriesOf(series, { version = 0, zone } = {}) {
   };
 }
 
+/**
+ * A repeating event synced from Google or Outlook that the app hasn't taken on: it knows only the
+ * times it synced, so the rule is null. `event` is one of those times.
+ */
+export function providerSeriesOf(seriesId, event, { zone } = {}) {
+  return {
+    id: seriesId,
+    accountId: event.accountId,
+    calendarId: event.calendarId ?? "primary",
+    version: 0,
+    timeZone: zone,
+    rule: null,
+    exceptions: [],
+    madeThrough: null,
+    template: null,
+    providerRef: { externalEventId: seriesId }
+  };
+}
+
 export function invitationOf(thread, zone) {
   const inv = thread.calendarInvite;
   if (!inv) return null;

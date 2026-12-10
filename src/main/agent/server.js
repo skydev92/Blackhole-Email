@@ -335,7 +335,7 @@ export class AgentServer {
       for (const row of rows) {
         if (!allowed.has(row.account_id)) continue;
         if (session.subscriptions.has("blackhole://changes")) uris.add("blackhole://changes");
-        const uri = `blackhole://${row.entity === "thread" ? "thread" : "event"}/${encodeURIComponent(row.entity_id)}`;
+        const uri = row.entity === "series" ? null : `blackhole://${row.entity}/${encodeURIComponent(row.entity_id)}`;
         if (session.subscriptions.has(uri)) uris.add(uri);
       }
       for (const uri of uris) void session.server.sendResourceUpdated({ uri }).catch(() => void 0);
