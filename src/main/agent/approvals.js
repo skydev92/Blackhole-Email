@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { AgentError, hashOf } from "./schemas.js";
 
 export const APPROVAL_MS = 15 * 6e4;
+/** Requests one client may have waiting for the user at once. */
+export const MAX_WAITING = 5;
 
 /** The arguments an approval is bound to: everything but the approval id and idempotency key. */
 export function approvalArgsHash(tool, args) {
@@ -47,14 +49,29 @@ export class Approvals {
     };
   }
 
+  /**
+   * Records a request, or returns the one already waiting for the same call and content. A client
+   * may have at most MAX_WAITING requests waiting; past that it gets rate_limited until one is
+   * answered or expires, so an agent can't flood the user with requests.
+   */
   request({ client, tool, args, summary, details, fingerprint }) {
-    const id = `apr-${randomUUID()}`;
     const now = Date.now();
+    const waiting = this.db
+      .prepare("SELECT * FROM agent_approvals WHERE client_id = ? AND status = 'pending' AND expires_at > ? ORDER BY expires_at ASC")
+      .all(client.id, new Date(now).toISOString());
+    const argsHash = approvalArgsHash(tool, args);
+    const same = waiting.find((r) => r.tool === tool && r.args_hash === argsHash && (JSON.parse(r.payload).fingerprint ?? null) === (fingerprint ?? null));
+    if (same) return this.present(same);
+    if (waiting.length >= MAX_WAITING) {
+      const wait = Math.max(1, Math.ceil((Date.parse(waiting[0].expires_at) - now) / 1e3));
+      throw new AgentError("rate_limited", `${MAX_WAITING} requests are already waiting for the user’s answer. Wait for an answer before asking for more.`, { retryAfterSeconds: wait });
+    }
+    const id = `apr-${randomUUID()}`;
     this.db.prepare("INSERT INTO agent_approvals (id, client_id, tool, args_hash, payload, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)").run(
       id,
       client.id,
       tool,
-      approvalArgsHash(tool, args),
+      argsHash,
       JSON.stringify({ clientName: client.name, summary, details, fingerprint: fingerprint ?? null }),
       new Date(now).toISOString(),
       new Date(now + APPROVAL_MS).toISOString()
