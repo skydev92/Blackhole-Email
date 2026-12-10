@@ -112,3 +112,27 @@ test("undo of a one-event change survives a sync that only reorders its attendee
 function insertEventPayload(event) {
   app.db.db.prepare("UPDATE calendar_events SET payload = ? WHERE id = ?").run(JSON.stringify(event), event.id);
 }
+
+test("undo of a series change is refused when the user deleted one of its times since", async () => {
+  const list = async () => (await agent.call("calendar_list_events", { from: "2036-09-01", to: "2036-10-10", limit: 50 })).events.filter((e) => /Retro/.test(e.content.title));
+  await agent.call("calendar_create_event", { accountId, title: "Retro", start: "2036-09-01T10:00:00Z", recurrence: { freq: "weekly", count: 4 } });
+  const [, second] = await list();
+  const changed = await agent.call("calendar_update_event", { eventId: second.id, scope: "whole_series", title: "Retro (online)" });
+  app.services.calendar.deleteEvent((await list())[2].id);
+
+  const refused = await agent.fails("calendar_undo", { undoToken: changed.undoToken });
+  assert.equal(refused?.code, "version_conflict", JSON.stringify(refused));
+  assert.equal((await list()).length, 3, "the time the user deleted stays deleted");
+});
+
+test("undo of a series change is refused when the user changed the series from a later time on", async () => {
+  const list = async () => (await agent.call("calendar_list_events", { from: "2036-11-01", to: "2036-12-10", limit: 50 })).events.filter((e) => /Planning/.test(e.content.title));
+  await agent.call("calendar_create_event", { accountId, title: "Planning", start: "2036-11-03T10:00:00Z", recurrence: { freq: "weekly", count: 4 } });
+  const [first] = await list();
+  const changed = await agent.call("calendar_update_event", { eventId: first.id, scope: "whole_series", title: "Planning (agent)" });
+  await app.services.calendar.changeSeries({ id: (await list())[2].id, patch: { title: "Planning (mine)" }, scope: "following" });
+
+  const refused = await agent.fails("calendar_undo", { undoToken: changed.undoToken });
+  assert.equal(refused?.code, "version_conflict", JSON.stringify(refused));
+  assert.equal((await list()).length, 4, "still four times, none doubled");
+});
