@@ -3081,7 +3081,9 @@ function SparkHomeView() {
           <Plus aria-hidden="true" className="size-3.5" />
           <span>Add mailbox</span>
         </button>
-        <TitleBarActions />
+        <div className="home-glass rounded-full" style={{ padding: "0 2px" }}>
+          <TitleBarActions />
+        </div>
       </header>
       <div
         onWheel={(g) => smoothScrollOnWheel(D.current, C, g)}
