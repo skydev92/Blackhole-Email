@@ -14628,13 +14628,9 @@ class OutboxStore extends CoreStore {
     };
   }
   /**
-   * Takes back an email still in its undo window: its outbox row and the message both go. False
-   * once the window is over, when the outbox may already be sending it.
-   */
-  /**
    * Takes back an email still waiting out its undo time: its outbox row and its copy go. The files
    * it was to go with come back, with their contents, for the composer it returns to: a draft's
-   * are kept apart from the window, and its copy's go with it.
+   * are kept apart from the window, and its copy's go with it. Null once the undo time is over.
    */
   cancelHeldSend(threadId, messageId) {
     const held = this.db.prepare(HELD_SENDS_SQL).all((/* @__PURE__ */ new Date()).toISOString()).find(
