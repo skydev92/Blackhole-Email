@@ -20,7 +20,7 @@ Use this skill before the first Blackhole Email tool call in a session, and when
 
 These tools need no scope: `app_get_info`, `settings_get` and `approvals_get`. `changes_get`, `accounts_list` and `accounts_sync` need `mail:read` or `calendar:read`.
 
-The user grants scopes to each client in **Settings** > **AI Agent Integrations**. A new client gets the read scopes except `mail:read:body`, plus `calendar:availability`, which also saves availability offers. Every other scope is opt-in. On the OAuth consent card only the read scopes the agent asked for start ticked; the user ticks any write scope by hand. A scope the user adds or removes later applies to the client's existing tokens at once.
+The user grants scopes to each client in **Settings** > **AI Agent Integrations**. A new client gets the read scopes except `mail:read:body`, plus `calendar:availability`, which also saves availability offers. Every other scope is opt-in. On the OAuth consent card, only the default scopes among those the agent asked for start ticked. The user ticks any other scope by hand. A scope the user adds or removes later applies to the client's existing tokens at once.
 
 | Scope | Allows | Default |
 | --- | --- | --- |
@@ -102,7 +102,7 @@ A failed call returns `isError: true` with `{ error: { code, message, retryable,
 | `approval_denied` | no | The user said no, or the approval expired or was used. Do not retry unless the user asks. |
 | `invalid_input` | no | Fix the arguments. An approval used with different arguments, an `idempotencyKey` reused with different arguments, and a send the app refuses also return this. |
 | `edition_unavailable` | no | The tool is full edition only. Tell the user and use a lite fallback. |
-| `provider_error` | yes | Gmail, Outlook or IMAP failed, or something failed inside the app. Retry once after a short wait, then report it. |
+| `provider_error` | usually | Gmail, Outlook or IMAP failed: retry once after a short wait, then report it. When `retryable` is false, something failed inside the app; report it and don't retry. |
 | `rate_limited` | yes | Wait `details.retryAfterSeconds`, then retry. The limits are 300 reads and 60 writes a minute, and 20 sends an hour that actually run. Batch reads instead of looping single calls. |
 | `app_locked` | yes | The app cannot read its protected storage. Ask the user to unlock the app, then retry. |
 
@@ -137,7 +137,7 @@ These actions need the user's approval in the Blackhole Email window: sending or
 2. Tell the user what you asked for and that they approve or deny it in the Blackhole Email window. Approval never happens in chat or through an MCP elicitation form. A "yes" in chat is not an approval.
 3. Check with `approvals_get` and `approvalId`. The status is `pending`, `approved`, `denied`, `used` or `expired`.
 4. When the status is `approved`, repeat the exact same call with the same arguments plus `approvalId`. Different arguments return `invalid_input`.
-5. An approval lasts 15 minutes and covers one action. For a second action, make a new request.
+5. An approval lasts 15 minutes and covers one action. For a second action, make a new request. Repeating a call that is still waiting returns the same `approvalId`. A client may have at most 5 requests waiting; a sixth returns `rate_limited` until the user answers one or one expires.
 6. An approval locks the content the user saw: recipients, subject, body, attachment bytes, template text and send time. If any of it changes after approval, for example through `mail_update_draft` or `templates_save`, the repeat returns a new `approval_required` that says the content changed. The old approval shows as `expired`. Ask the user to approve the new request.
 7. An approval is spent only when the call succeeds. After a `provider_error`, retry with the same `approvalId`.
 
