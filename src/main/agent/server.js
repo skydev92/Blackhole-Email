@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import express from "express";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -62,6 +62,7 @@ export class AgentServer {
     this.watchTimer = null;
     this.stopWatchingRevokes = null;
     this.lastSeq = 0;
+    this.instance = null;
   }
 
   get url() {
@@ -74,6 +75,7 @@ export class AgentServer {
 
   async start() {
     if (this.http) return this.url;
+    this.instance = randomBytes(32).toString("base64url");
     const app = express();
     app.disable("x-powered-by");
     app.set("trust proxy", false);
@@ -105,6 +107,11 @@ export class AgentServer {
         resourceName: "Blackhole Email"
       })
     );
+    app.get("/.well-known/blackhole-instance", (req, res) => {
+      const { nonce } = req.query;
+      if (typeof nonce !== "string" || nonce.length < 16 || nonce.length > 128) return res.status(400).json({ error: "bad_request" });
+      res.json({ proof: instanceProof(this.instance, nonce) });
+    });
     app.get("/oauth/consent/:id", (req, res) => res.json(this.auth.consentStatus(req.params.id)));
     const bearer = requireBearerAuth({ verifier: this.auth.provider(), resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource) });
     app.all("/mcp", express.json({ limit: MAX_BODY }), bearer, (req, res) => this.handleMcp(req, res));
@@ -414,6 +421,14 @@ export class AgentServer {
 }
 
 const RESOURCE_NOT_FOUND = -32002;
+
+/**
+ * The answer to the bridge's challenge: an HMAC of its nonce keyed by this run's instance, which
+ * only the endpoint file holds. The bridge computes the same in agent-bridge.mjs.
+ */
+export function instanceProof(instance, nonce) {
+  return createHmac("sha256", instance).update(nonce).digest("base64url");
+}
 
 /** What a resource URI names: the changes feed, or one thread or event with the scope it needs. */
 function resourceTarget(uri) {

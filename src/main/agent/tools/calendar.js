@@ -5,7 +5,7 @@ import { AgentError, approvalIdSchema, canonicalJson, cursorSchema, expectedVers
 import { eventOf, hasOtherAttendees, interviewFieldsOf, invitationOf, looksLikeInterview, myResponseOf, offerOf, providerSeriesOf, seriesOf, threadSummary } from "../present.js";
 import { readChanges, versionOf, versionsOf } from "../changes.js";
 import { addDays, allDayDates, allDayStored, dateInZone, formatDate, freeSlots, isZone, isoInZone, mergeIntervals, overlaps, parseDate, parseHourMinute, parseInstant, spanOf, wallToInstant } from "../time.js";
-import { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay } from "../../index.js";
+import { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay } from "../../../shared/calendar.js";
 
 const DAY_MS = 864e5;
 const MAX_RANGE_DAYS = 366;
@@ -229,6 +229,39 @@ function requireEditable(call, event) {
   if (cal?.canEdit === false) throw new AgentError("forbidden_scope", "That event is on a read-only calendar.");
 }
 
+const UNDO_FIELDS = ["title", "startAt", "endAt", "isAllDay", "location", "notes", "meetingUrl", "alertMinutes", "attendees"];
+
+/**
+ * The part of an event the user sees and the agent sets. Undo compares it, not the version: a sync,
+ * a provider refusal or the provider's id rewrite the event without the user changing it.
+ */
+function seenByUser(event) {
+  return JSON.stringify(UNDO_FIELDS.map((field) => {
+    if (field === "startAt" || field === "endAt") return Date.parse(event[field]);
+    if (field === "isAllDay") return Boolean(event[field]);
+    if (field === "attendees") return (event.attendees ?? []).map((a) => String(a).toLowerCase()).sort();
+    return event[field] || null;
+  }));
+}
+
+/**
+ * The undo of a change to repeating times. The app's own undo puts back what it changed; this
+ * refuses first when the user changed one of the times the change left, so that edit isn't lost.
+ */
+function seriesUndo(call, change) {
+  const left = change.added.map((time) => [time.id, seenByUser(time)]);
+  return () => {
+    for (const [id, seen] of left) {
+      // A time that is gone was deleted or split off since: putting the old ones back would undo that too.
+      const now = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(id));
+      if (!now || seenByUser(now) !== seen) {
+        throw new AgentError("version_conflict", "A time of this repeating event changed or was removed after this change, so undoing it would overwrite that. Nothing was put back.", { id: now?.id ?? id, currentVersion: now ? versionOf(call.sql, "event", now.id) : null });
+      }
+    }
+    return restored(call.ctx.services.calendar.undoSeriesChange(change.changeId));
+  };
+}
+
 /**
  * Applies a patch to one event, this and later ones, or the whole series, and returns the event
  * the change left plus an undo token for the window and calendar_undo.
@@ -237,17 +270,17 @@ async function changeEvent(call, event, patch, scope, label) {
   const calendar = call.ctx.services.calendar;
   if (scope !== "this_occurrence" && isRepeating(event)) {
     const change = await calendar.changeSeries({ id: event.id, patch, scope: scope === "this_and_following" ? "following" : "all" });
-    const undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
+    const undoToken = call.ctx.undo.add(call.client.id, label, seriesUndo(call, change), "calendar");
     const after = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(change.eventId ?? event.id));
     return { event: after, undoToken, removed: change.removed.length, added: change.added.length };
   }
   const before = Object.fromEntries(Object.keys(patch).map((k) => [k, event[k] ?? null]));
   const updated = calendar.updateEvent({ id: event.id, patch });
-  const versionNow = () => versionOf(call.sql, "event", call.store.calendarEventNowKnownAs(event.id));
-  const changedTo = versionNow();
+  const leftAs = updated && seenByUser(updated);
   const undoToken = call.ctx.undo.add(call.client.id, label, () => {
-    if (versionNow() !== changedTo) {
-      throw new AgentError("version_conflict", "The event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: event.id, currentVersion: versionNow() });
+    const now = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(event.id));
+    if (now && seenByUser(now) !== leftAs) {
+      throw new AgentError("version_conflict", "The event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: now.id, currentVersion: versionOf(call.sql, "event", now.id) });
     }
     restored(calendar.updateEvent({ id: event.id, patch: before }));
   }, "calendar");
@@ -721,7 +754,7 @@ export function calendarWriteTools() {
         } else if (args.scope === "this_and_following") {
           const change = await calendar.deleteSeriesFrom(event.id);
           removed = change.removed;
-          undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
+          undoToken = call.ctx.undo.add(call.client.id, label, seriesUndo(call, change), "calendar");
         } else {
           // The app deletes the times on this event's account, so those it took off are the ones reported.
           const ids = call.sql

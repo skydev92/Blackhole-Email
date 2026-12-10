@@ -113,15 +113,16 @@ Settings shows this block with the right paths for your computer. Restart Claude
 To skip the editing, pick **Claude Desktop** under **Set up** after making a token, and select **Add to Claude Desktop**. The button shows a spinner while it works. The app:
 
 - adds the `blackhole` server to Claude Desktop's config and keeps every other server in it;
-- the first time it changes the file, saves the old one next to it as `claude_desktop_config.json.blackhole-backup`, readable only by you, and never overwrites that backup later;
+- the first time it changes the file, saves the old one next to it as `claude_desktop_config.json.blackhole-backup`, readable only by you, and never overwrites that backup later. The backup never holds a Blackhole token: the old `blackhole` entry is kept without its `BLACKHOLE_MCP_TOKEN`;
+- if a backup from an older version holds a token, removes the token from it and revokes it, unless it is the token you are connecting now;
 - writes the new config whole and then moves it in place, readable only by you;
-- revokes the token in the `blackhole` entry it replaces, so an old token left in the backup no longer works.
+- revokes the token in the `blackhole` entry it replaces.
 
 Then quit and reopen Claude Desktop.
 
 Claude Desktop chats don't read a skills folder, so you upload the skills there. See [Downloading the skills](#downloading-the-skills).
 
-The bridge finds the server address in `agent-endpoint.json` in the app's data folder (on a Mac, `~/Library/Application Support/central-control/`). To point it elsewhere, set `BLACKHOLE_ENDPOINT_FILE` to another endpoint file, or `BLACKHOLE_MCP_URL` to the address. If the app isn't running or the switch is off, the bridge answers with an error that says so, instead of hanging. An endpoint file left behind by an app that is no longer running counts as not running. When the app restarts, the bridge connects again and keeps its subscriptions.
+The bridge finds the server address in `agent-endpoint.json` in the app's data folder (on a Mac, `~/Library/Application Support/central-control/`). To point it elsewhere, set `BLACKHOLE_ENDPOINT_FILE` to another endpoint file, or `BLACKHOLE_MCP_URL` to the address. If the app isn't running or the switch is off, the bridge answers with an error that says so, instead of hanging. An endpoint file left behind by an app that is no longer running counts as not running. Before it sends your token, the bridge checks that the server at that address is the app that wrote the file. A server that fails the check counts as not running too. The bridge doesn't check an address you set in `BLACKHOLE_MCP_URL`, so set it only to an address you trust. When the app restarts, the bridge connects again and keeps its subscriptions.
 
 You can run the bridge with Node.js too:
 

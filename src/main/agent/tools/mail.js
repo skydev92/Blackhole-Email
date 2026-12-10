@@ -63,6 +63,35 @@ const VIEW_SQL = {
   drafts: "(mailbox = 'drafts' OR json_extract(payload, '$.draft') IS NOT NULL)"
 };
 
+const mailboxKey = (accountId, mailbox, folderId = "") => `${accountId}\n${mailbox}\n${folderId}`;
+
+/**
+ * Total and unread conversations in each mailbox and folder of these accounts, by the window's own
+ * view rule. SQLite parses each payload once for the fields that rule reads, and one pass places
+ * each thread in all its mailboxes.
+ */
+function mailboxCounts(sql, accountIds) {
+  const rows = sql
+    .prepare(
+      `SELECT account_id AS accountId, json_extract(payload, '$.mailbox', '$.folderId', '$.isPinned', '$.isSetAside', '$.reminderAt', '$.draft', '$.isUnread') AS fields
+       FROM threads WHERE account_id IN (SELECT value FROM json_each(?))`
+    )
+    .all(JSON.stringify(accountIds));
+  const counts = new Map();
+  const add = (key, unread) => {
+    const count = counts.get(key) ?? counts.set(key, { total: 0, unread: 0 }).get(key);
+    count.total += 1;
+    if (unread) count.unread += 1;
+  };
+  for (const { accountId, fields } of rows) {
+    const [mailbox, folderId, isPinned, isSetAside, reminderAt, draft, isUnread] = JSON.parse(fields);
+    const thread = { mailbox, folderId, isPinned, isSetAside, reminderAt, draft };
+    for (const name of BUILTIN) if (inMailboxView(thread, name)) add(mailboxKey(accountId, name), isUnread);
+    if (inMailboxView(thread, "folder", folderId)) add(mailboxKey(accountId, "folder", folderId), isUnread);
+  }
+  return counts;
+}
+
 /** Summaries of stored threads, page by page, newest first, filtered in SQL and by the window's mailbox views. */
 function listThreads(call, filters, { limit, cursor }) {
   const where = ["account_id IN (SELECT value FROM json_each(?))"];
@@ -159,33 +188,21 @@ export function mailReadTools(ctx) {
       run(args, call) {
         const ids = [...call.accountIds].filter((id) => !args.accountId || id === args.accountId);
         if (args.accountId && ids.length === 0) throw new AgentError("account_not_allowed", "That account isn’t one this client may use.");
-        // Each thread's place in the sidebar, counted by the window's own view rule.
-        const placed = call.sql
-          .prepare(
-            `SELECT account_id AS accountId, mailbox, json_extract(payload, '$.folderId') AS folderId, json_extract(payload, '$.isPinned') AS isPinned,
-               json_extract(payload, '$.isSetAside') AS isSetAside, reminder_at AS reminderAt, json_extract(payload, '$.draft') IS NOT NULL AS hasDraft,
-               coalesce(json_extract(payload, '$.isUnread'), 0) AS isUnread
-             FROM threads WHERE account_id IN (SELECT value FROM json_each(?))`
-          )
-          .all(JSON.stringify(ids))
-          .map((t) => ({ ...t, draft: t.hasDraft ? {} : null }));
+        const counts = mailboxCounts(call.sql, ids);
+        const countOf = (...key) => counts.get(mailboxKey(...key)) ?? { total: 0, unread: 0 };
         const folders = call.store.listMailFolders().filter((f) => ids.includes(f.accountId));
-        const mailboxes = ids.flatMap((accountId) => {
-          const mine = placed.filter((t) => t.accountId === accountId);
-          const count = (mailbox, folderId) => mine.filter((t) => inMailboxView(t, mailbox, folderId)).reduce((a, t) => ({ total: a.total + 1, unread: a.unread + (t.isUnread ? 1 : 0) }), { total: 0, unread: 0 });
-          return [
-            ...BUILTIN.map((name) => ({ accountId, id: name, kind: "builtin", name, ...count(name) })),
-            ...folders.filter((f) => f.accountId === accountId).map((f) => ({
-              accountId,
-              id: f.id,
-              kind: "folder",
-              name: f.name,
-              parentId: f.parentId ?? null,
-              providerRef: { externalId: f.externalId ?? null },
-              ...count("folder", f.id)
-            }))
-          ];
-        });
+        const mailboxes = ids.flatMap((accountId) => [
+          ...BUILTIN.map((name) => ({ accountId, id: name, kind: "builtin", name, ...countOf(accountId, name) })),
+          ...folders.filter((f) => f.accountId === accountId).map((f) => ({
+            accountId,
+            id: f.id,
+            kind: "folder",
+            name: f.name,
+            parentId: f.parentId ?? null,
+            providerRef: { externalId: f.externalId ?? null },
+            ...countOf(accountId, "folder", f.id)
+          }))
+        ]);
         return { result: { mailboxes }, summary: `${mailboxes.length} mailboxes.` };
       }
     }),

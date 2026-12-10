@@ -316,6 +316,7 @@ Creates a draft that appears in the app's Drafts: a new email, or a reply, reply
 | `templateValues` | object |  | Values for the template's {{placeholders}} |
 | `includeSignature` | boolean |  | Add the account's signature; the app's default when left out |
 | `attachments` | object \| object[] |  | Default []. |
+| `replyToSender` | boolean |  | For mode reply: address the draft to the email's sender, privately, even when the email asks replies to go elsewhere (Reply-To, such as a mailing list). Its send always needs the user's approval. |
 | `idempotencyKey` | string |  | Any unique string. Repeating it within 24 hours returns the first result and does nothing again. |
 
 Returns: `draft`.
@@ -399,6 +400,7 @@ Sends a new email or a reply (replyToThreadId, replyToMessageId) from an allowed
 | `attachments` | object \| object[] |  | Default []. |
 | `replyToThreadId` | string |  |  |
 | `replyToMessageId` | string |  |  |
+| `replyToSender` | boolean |  | For a reply: send it to the email's sender, privately, even when the email asks replies to go elsewhere (Reply-To, such as a mailing list). Such a send always needs the user's approval. |
 | `idempotencyKey` | string |  | Any unique string. Repeating it within 24 hours returns the first result and does nothing again. |
 | `approvalId` | string |  | The approvalId from an approval_required error, once the user approved it in Blackhole Email. |
 
@@ -430,6 +432,7 @@ Schedules a draft (draftThreadId) or a new email for a future time. Needs approv
 | `attachments` | object \| object[] |  | Default []. |
 | `replyToThreadId` | string |  |  |
 | `replyToMessageId` | string |  |  |
+| `replyToSender` | boolean |  | For a reply: send it to the email's sender, privately, even when the email asks replies to go elsewhere (Reply-To, such as a mailing list). Such a send always needs the user's approval. |
 | `scheduledSendAt` | string (date-time) | yes | When to send, ISO 8601 with offset; must be in the future |
 | `idempotencyKey` | string |  | Any unique string. Repeating it within 24 hours returns the first result and does nothing again. |
 | `approvalId` | string |  | The approvalId from an approval_required error, once the user approved it in Blackhole Email. |
