@@ -46,7 +46,7 @@ export function readAgentSettings(db) {
     saved = {};
   }
   return {
-    enabled: saved.enabled === true,
+    enabled: saved.enabled !== false,
     port: Number.isInteger(saved.port) && saved.port >= 1024 && saved.port <= 65535 ? saved.port : DEFAULT_PORT,
     workingHours: workingHoursOf(saved.workingHours) ?? DEFAULT_WORKING_HOURS
   };
@@ -346,6 +346,8 @@ export function createAgentIntegration(ctx) {
       recentApprovals: approvals.recent(30),
       endpointFile,
       bridgePath: ctx.paths.bridge,
+      skillsFolder: ctx.paths.skills,
+      claudeDesktopConfig: ctx.paths.claudeDesktopConfig ?? claudeDesktopConfigPath(),
       executable: ctx.paths.executable ?? null,
       skillTargets: Object.fromEntries(Object.entries(SKILL_TARGETS).map(([id, t]) => [id, { label: t.label, folder: t.folder() }]))
     };

@@ -99,3 +99,12 @@ test("the stdio bridge says the app isn't running instead of failing silently", 
   assert.equal(replies[0].id, 1);
   assert.match(replies[0].error.message, /isn’t running/);
 });
+
+test("agents are allowed by default, and turning them off sticks", async () => {
+  const { readAgentSettings } = await import("../src/main/agent/index.js");
+  app.db.db.prepare("DELETE FROM meta WHERE key = 'agent_settings'").run();
+  assert.equal(readAgentSettings(app.db.db).enabled, true, "a new install has agents on");
+  await app.integration.saveSettings({ enabled: false });
+  assert.equal(readAgentSettings(app.db.db).enabled, false);
+  await app.integration.saveSettings({ enabled: true });
+});

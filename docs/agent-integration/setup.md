@@ -8,7 +8,7 @@ Settings → AI Agent Integrations shows the commands below with your address an
 
 1. Open Blackhole Email.
 2. Open **Settings → AI Agent Integrations**.
-3. Turn on **Allow AI agents**. The page shows the server address, normally `http://127.0.0.1:47821/mcp`. If that port is taken, the app picks another and the page shows it.
+3. Check that **Allow AI agents** is on. It's on by default. The page shows the server address, normally `http://127.0.0.1:47821/mcp`. If that port is taken, the app picks another and the page shows it.
 
 The server runs only while the app is open and the switch is on. It accepts connections from this computer only.
 
@@ -17,7 +17,19 @@ The server runs only while the app is open and the switch is on. It accepts conn
 - **OAuth** (Claude Code, Cursor): the agent opens a browser page, and you approve it in the Blackhole Email window. You pick its accounts and permissions there. Nothing to copy.
 - **Personal token** (Codex, Claude Desktop, scripts, or any agent): in Settings, open **Make an access token**, enter a name, pick accounts and permissions, and select **Make token**. The token is shown once. Copy it straight into the agent's setup. It lasts 90 days.
 
-Permissions to read are ticked by default. Every permission to change something is off until you tick it. Read [security.md](security.md) for what each one allows.
+All your accounts and the permissions to read are ticked by default. Every permission to change something is off until you tick it. Read [security.md](security.md) for what each one allows.
+
+## Any agent: the setup prompt
+
+The quickest setup works in Codex, Claude Desktop, Claude Code and most other agents:
+
+1. Make a token as described above.
+2. Under **Set up**, pick **Any agent (setup prompt)** and select **Copy**.
+3. Paste the prompt into the agent.
+
+The prompt gives the agent the server address, your token, and the bridge command. It asks the agent to add the server to its own configuration, copy the skills into its skills folder, and then call `app_get_info` to show what it can reach. An agent that can't write files, such as a Claude Desktop chat, tells you which step to do yourself. The prompt holds your token, so paste it only into an agent you trust.
+
+The sections below set up each agent by hand.
 
 ## Claude Code
 

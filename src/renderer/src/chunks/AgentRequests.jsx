@@ -55,7 +55,7 @@ export function GrantPicker({ scopes, accounts, chosenScopes, chosenAccounts, on
 
 function ConsentCard({ consent, catalog }) {
   const [scopes, setScopes] = React.useState(consent.scopes),
-    [accounts, setAccounts] = React.useState([]),
+    [accounts, setAccounts] = React.useState(() => catalog?.accounts.map((a) => a.id) ?? []),
     [busy, setBusy] = React.useState(false),
     [error, setError] = React.useState(null),
     decide = async (approve) => {
@@ -68,7 +68,13 @@ function ConsentCard({ consent, catalog }) {
       } finally {
         setBusy(false);
       }
-    };
+    },
+    filled = React.useRef(Boolean(catalog));
+  React.useEffect(() => {
+    if (!catalog || filled.current) return;
+    filled.current = true;
+    setAccounts(catalog.accounts.map((a) => a.id));
+  }, [catalog]);
   return (
     <div className={CARD_CLASS}>
       <div className="flex items-start gap-2">
