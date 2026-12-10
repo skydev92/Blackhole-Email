@@ -2,6 +2,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { openApp, ALL_SCOPES } from "./support/app.mjs";
+import { addDays, freeWeek, instant, zoned } from "./support/dates.mjs";
 
 let app, agent, accountId;
 before(async () => {
@@ -9,7 +10,7 @@ before(async () => {
   accountId = app.accounts()[0].id;
   agent = await app.connect({ scopes: ALL_SCOPES });
 });
-after(() => app.close());
+after(() => app?.close());
 
 test("filters and pagination walk the whole list once", async () => {
   const all = (await agent.call("mail_list_threads", { limit: 200 })).threads.map((t) => t.id);
@@ -72,14 +73,15 @@ test("attachments are listed with the message and fetched separately under a cap
 test("organize actions change the thread the same way the window's action does", async () => {
   const viaAgent = app.addThread({ accountId, subject: "Agent copy" });
   const viaWindow = app.addThread({ accountId, subject: "Window copy" });
+  const snoozeDay = freeWeek();
   const pairs = [
     ["mail_archive", {}, { mailbox: "archive" }],
     ["mail_move_to_inbox", {}, { mailbox: "inbox", folderId: null }],
     ["mail_pin", {}, { isPinned: true }],
     ["mail_mark_read", {}, { isUnread: false }],
     ["mail_set_aside", {}, { isSetAside: true }],
-    ["mail_snooze", { until: "2027-01-04T09:00:00-05:00" }, { mailbox: "snoozed", snoozedUntil: "2027-01-04T14:00:00.000Z" }],
-    ["mail_set_reminder", { at: "2027-01-05T09:00:00-05:00" }, { reminderAt: "2027-01-05T14:00:00.000Z" }],
+    ["mail_snooze", { until: zoned(snoozeDay, "09:00") }, { mailbox: "snoozed", snoozedUntil: new Date(instant(snoozeDay, "09:00")).toISOString() }],
+    ["mail_set_reminder", { at: zoned(addDays(snoozeDay, 1), "09:00") }, { reminderAt: new Date(instant(addDays(snoozeDay, 1), "09:00")).toISOString() }],
     ["mail_set_labels", { labels: ["Recruiting"] }, { labels: ["Recruiting"] }]
   ];
   const fields = ["mailbox", "isPinned", "isUnread", "isSetAside", "snoozedUntil", "reminderAt", "labels", "folderId"];
@@ -137,4 +139,14 @@ test("deleting forever and deleting folders wait for approval", async () => {
   app.integration.decideApproval(err.details.approvalId, true);
   await agent.call("mail_delete_forever", { threadIds: [thread.id], approvalId: err.details.approvalId });
   assert.equal(app.db.getThreadById(thread.id), null);
+
+  const folders = async () => (await agent.call("mail_list_mailboxes")).mailboxes.filter((m) => m.accountId === accountId).map((m) => m.folderId ?? m.id);
+  const { folder } = await agent.call("mail_create_folder", { accountId, name: "Old projects" });
+  assert.ok((await folders()).includes(folder.id));
+  const asked = await agent.fails("mail_delete_folder", { folderId: folder.id });
+  assert.equal(asked.code, "approval_required");
+  assert.ok((await folders()).includes(folder.id), "nothing deleted before approval");
+  app.integration.decideApproval(asked.details.approvalId, true);
+  await agent.call("mail_delete_folder", { folderId: folder.id, approvalId: asked.details.approvalId });
+  assert.equal((await folders()).includes(folder.id), false);
 });

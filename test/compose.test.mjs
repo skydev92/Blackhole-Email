@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { openApp, ALL_SCOPES } from "./support/app.mjs";
 
@@ -6,9 +6,12 @@ let app, agent, real;
 before(async () => {
   app = await openApp();
   real = await app.addRealAccount();
+});
+// Sends are rate-limited per client and hour, so each test sends as its own client.
+beforeEach(async () => {
   agent = await app.connect({ scopes: ALL_SCOPES });
 });
-after(() => app.close());
+after(() => app?.close());
 
 const sentCount = () => app.db.db.prepare("SELECT count(*) n FROM threads WHERE mailbox = 'sent' OR json_extract(payload, '$.messages[#-1].deliveryStatus') IS NOT NULL").get().n;
 const mail = (extra = {}) => ({ accountId: real, to: ["recruiter@vuesol.test"], subject: "Interested", body: "Hi, I’m interested.", ...extra });

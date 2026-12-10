@@ -8,7 +8,7 @@ import { hashToken } from "../src/main/agent/auth.js";
 
 let app;
 before(async () => (app = await openApp()));
-after(() => app.close());
+after(() => app?.close());
 
 const initBody = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } } };
 const post = (headers = {}, body = initBody) =>
@@ -35,7 +35,7 @@ test("revoking a client ends its open session at once", async () => {
   const agent = await app.connect({ scopes: ["mail:read"] });
   await agent.call("app_get_info");
   app.integration.revokeClient(agent.id);
-  await assert.rejects(agent.client.callTool({ name: "app_get_info", arguments: {} }));
+  await assert.rejects(agent.client.callTool({ name: "app_get_info", arguments: {} }), (err) => err.code === 401 && /invalid_token/.test(err.message));
 });
 
 test("a token for another audience is refused", async () => {
