@@ -1,6 +1,6 @@
 # Blackhole Email
 
-Source recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (Central Control Lite 3.4.1), then renamed to Blackhole Email with a new icon (`build/icon.svg`, rendered to `build/icon.icns` by `tools/render-icon.cjs`) and a red primary color (`#cb4c3b`; the primary family was recolored with `tools/retint.py`). The bundle id `com.centralcontrol.desktop`, the data folder `central-control` and the keychain entry are unchanged, so existing mail and sign-ins carry over. Builds are universal (arm64 and x86_64), ad-hoc signed, and update from GitHub `chainworld007/Central-Control-Releases` on the `lite` channel.
+Source recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (Central Control Lite 3.4.1), then renamed to Blackhole Email with a new icon (`build/icon.svg`, rendered to `build/icon.icns` by `tools/render-icon.cjs`) and a red primary color (`#cb4c3b`; the primary family was recolored with `tools/retint.py`). The bundle id `com.centralcontrol.desktop`, the data folder `central-control` and the keychain entry are unchanged, so existing mail and sign-ins carry over. Builds are universal (arm64 and x86_64), signed with the "Blackhole Copilot Signing" certificate, and update from `https://blackholecopilot.com/api/v1/email/update/` (see Releasing).
 
 An installed Central Control 3.4.1 cannot update itself to a Blackhole Email build: its updater looks for `Central Control.app` inside the zip. Install the DMG once by hand; later updates work.
 
@@ -38,10 +38,32 @@ npm run dist
 ```
 
 - `npm run build` builds main, preload and renderer into `out-lite/`.
-- `npm run dist` packages `release/mac-universal/Blackhole Email.app`, plus `release/Blackhole-Email-<version>-universal.dmg`, `.zip` and `lite-mac.yml`.
-- `npm run release` also publishes to the GitHub releases repo. It needs `GH_TOKEN`.
+- `npm run dist` packages `release/mac-universal/Blackhole Email.app`, plus `release/Blackhole-Email-<version>-universal.dmg`, `.zip` and `latest-mac.yml`.
+- `npm run release` also uploads them to a draft release on GitHub `skydev92/B-mail-Blackhole`. It needs `GH_TOKEN`.
 
 Running the built app (`npm start` or the packaged app) uses the app's data folder, `~/Library/Application Support/blackhole-email`, and syncs and sends from your real mailboxes. While the installed app is open, a second copy quits at once.
+
+## Releasing
+
+Updates come from the Blackhole Copilot server (JMS), which mirrors the assets of a published GitHub release. The app accepts only an update whose code signature matches `UPDATE_SIGNER` in `src/main/index.js`: bundle id `com.blackhole.email` and the leaf certificate "Blackhole Copilot Signing" (SHA-1 `e82cf6c4c81b8910bcaaedd648c84057f5b73f55`).
+
+1. Trust the signing identity for code signing, once per Mac. Without it electron-builder cannot find a valid identity, and `forceCodeSigning: true` fails the build instead of shipping an unsigned app.
+
+   ```bash
+   security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db <path to blackhole-copilot-signing.cer>
+   ```
+
+2. Set the version in `package.json` and `package-lock.json`.
+3. Build and upload, with `GH_TOKEN` set to a token that can write releases on `skydev92/B-mail-Blackhole`:
+
+   ```bash
+   GH_TOKEN=<token> npm run release
+   ```
+
+   electron-builder creates a draft release `v<version>` with `Blackhole-Email-<version>-universal.zip`, the `.dmg`, the blockmaps and `latest-mac.yml`.
+4. Publish the draft on GitHub. This fires the webhook to JMS, which mirrors the zip and dmg and serves `latest-mac.yml` and the files from `/api/v1/email/update/`. Installed apps pick it up on their next check.
+
+`npm run dist` builds the same files locally without uploading. Both `publish` entries in `electron-builder.yml` matter: the first (generic) becomes `Contents/Resources/app-update.yml`, so the app checks JMS; the second (github) is where `--publish always` uploads.
 
 ## Debugging
 
