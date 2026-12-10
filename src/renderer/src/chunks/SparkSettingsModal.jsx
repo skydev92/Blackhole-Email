@@ -11,7 +11,6 @@ import {
   ExternalLink,
   Search,
   Copy,
-  Briefcase,
   Pencil,
   Trash,
   Mail,
@@ -1941,7 +1940,7 @@ function ProfileCardTransition({ tone, view, reveal, children }) {
     )
   );
 }
-function ProfileCard({ profile, accountMap, onEdit, onDetails, onDelete, onJobSearch, onCopyAddress, onOpenAccount }) {
+function ProfileCard({ profile, accountMap, onEdit, onDetails, onDelete, onCopyAddress, onOpenAccount }) {
   const v = profile.accountIds.flatMap((f) => {
     const g = accountMap.get(f);
     return g ? [g] : [];
@@ -2003,13 +2002,6 @@ function ProfileCard({ profile, accountMap, onEdit, onDetails, onDelete, onJobSe
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            {null}
-            {
-              <AppButton type="button" size="sm" variant="outline" onClick={onJobSearch}>
-                <Briefcase aria-hidden="true" className="size-3.5 text-primary" />
-                <span>Job search</span>
-              </AppButton>
-            }
             <AppTooltip>
               <AppTooltipTrigger asChild={true}>
                 <button
@@ -2114,7 +2106,6 @@ function ProfilesSettingsPanel() {
     deleteCandidateProfile = useAppStore((a) => a.deleteCandidateProfile),
     confirmProfileAddress = useAppStore((a) => a.confirmProfileAddress),
     saveAppSettings = useAppStore((a) => a.saveAppSettings),
-    focusJobSearchProfile = useAppStore((a) => a.focusJobSearchProfile),
     setActiveAccount = useAppStore((a) => a.setActiveAccount),
     openSettings = useAppStore((a) => a.openSettings),
     closeSettings = useAppStore((a) => a.closeSettings),
@@ -2418,7 +2409,6 @@ function ProfilesSettingsPanel() {
                     onDelete={() => {
                       deleteCandidateProfile(a.id);
                     }}
-                    onJobSearch={() => focusJobSearchProfile(a.id)}
                     onCopyAddress={() => {
                       re(a);
                     }}
