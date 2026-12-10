@@ -15,6 +15,7 @@ const RESTORE_HOLD_MS = 15 * 60_000;
 const FAMILY = { gmail: "google", outlook: "microsoft" };
 const NEEDS_MAIN = "Cloud backup needs a Google or Microsoft account as your main account. Choose one in Settings, then try again.";
 const FOREIGN_BACKUP = "A cloud backup made on another Mac already exists for this account. Keep this Mac’s data to replace it, or stop cloud backup on this Mac.";
+const SKIPPED_LABEL = { proxy: "proxy password", "applicant password": "applicant password", "employer sign-in": "employer sign-in", setting: "saved key" };
 const NOT_EMPTY = "A restore starts from an empty Blackhole Email. Remove your accounts first, or use this Mac as it is.";
 
 const initialState = () => ({
@@ -105,6 +106,27 @@ export function createCloudBackup(deps) {
 
   async function deviceClient(state) {
     return createVaultClient({ baseUrl: vaultBase, send, deviceToken: await unseal(state.deviceToken) });
+  }
+
+  function accountName(id) {
+    const row = db.prepare("SELECT payload FROM accounts WHERE id = ?").get(id);
+    try {
+      return JSON.parse(row.payload).email ?? id;
+    } catch {
+      return id;
+    }
+  }
+
+  function refuseUnreadableAccounts(skipped) {
+    const accounts = [...new Set(skipped.filter((item) => item.kind === "account").map((item) => accountName(item.id)))];
+    if (!accounts.length) return;
+    const those = accounts.length > 1 ? "those accounts" : "that account";
+    throw new Error(`Cloud backup stopped because the sign-in for ${accounts.join(", ")} can’t be read on this Mac. Sign in to ${those} again in Settings, then back up again.`);
+  }
+
+  function warningFor(skipped) {
+    const labels = [...new Set(skipped.map((item) => SKIPPED_LABEL[item.kind] ?? item.kind))];
+    return labels.length ? `Backed up, but some saved items couldn’t be read on this Mac and aren’t in the backup (${labels.join(", ")}).` : null;
   }
 
   const deviceInfo = (state) => ({ clientDeviceId: state.clientDeviceId, name: deviceName, platform, appVersion });
@@ -214,12 +236,13 @@ export function createCloudBackup(deps) {
       if (!key) throw new Error("This Mac no longer has the backup key. Turn cloud backup off and on again.");
       const client = await deviceClient(state);
       const before = fingerprint(db);
-      const { payload } = await exportPayload(db, { unseal, appVersion, now });
+      const { payload, skipped } = await exportPayload(db, { unseal, appVersion, now });
+      refuseUnreadableAccounts(skipped);
       const version = state.lastVersion + 1;
       const file = sealSnapshot({ payload, backupKey: key, vaultId: state.vaultId, snapshotVersion: version, createdAt: payload.createdAt });
       const made = await client.upload(file, state.lastVersion);
       if (made.version !== version) throw new Error("Blackhole cloud numbered the backup differently than expected, so it can’t be opened later. Try again.");
-      saveState({ state: "on", lastVersion: version, lastBackupAt: payload.createdAt, lastSizeBytes: file.length, lastError: null, lastErrorStatus: null, lastAttemptAt: attempted, lastFingerprint: before });
+      saveState({ state: "on", lastVersion: version, lastBackupAt: payload.createdAt, lastSizeBytes: file.length, lastError: warningFor(skipped), lastErrorStatus: null, lastAttemptAt: attempted, lastFingerprint: before });
     } catch (err) {
       const conflict = err instanceof VaultConflict;
       saveState({
