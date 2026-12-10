@@ -458,3 +458,46 @@ test("without mail:read:body: no snippet, no brief, and search doesn't match bod
   assert.equal((await agent.call("mail_search", { query: "zanzibarword" })).threads.some((x) => x.id === thr.id), true, "with the scope it matches");
   assert.ok((await agent.call("mail_list_threads", { limit: 200 })).threads.find((x) => x.id === thr.id).content.snippet);
 });
+
+// Rules and profiles show and change only what the client's accounts cover.
+
+test("rules_list and rules_get show rules scoped to an allowed account, listing only those accounts", async () => {
+  const other = await app.addRealAccount("acc-rules-other", "rules-other@real.test");
+  const limited = await app.connect({ scopes: ALL_SCOPES, accountIds: [real], name: "One account" });
+  const mine = app.db.createRule({ name: "Mine", triggerSummary: "x", accountScope: [real] });
+  const shared = app.db.createRule({ name: "Shared", triggerSummary: "x", accountScope: [real, other] });
+  const theirs = app.db.createRule({ name: "Theirs", triggerSummary: "x", accountScope: [other] });
+  const listed = (await limited.call("rules_list")).rules;
+  const ids = listed.map((r) => r.id);
+  assert.ok(ids.includes(mine.id), "a rule scoped to the allowed account is listed");
+  assert.ok(ids.includes(shared.id), "a rule scoped to it and another is listed");
+  assert.ok(!ids.includes(theirs.id), "a rule scoped only to another account is not");
+  assert.deepEqual(listed.find((r) => r.id === shared.id).accountScope, [real]);
+  assert.equal((await limited.call("rules_get", { ruleId: mine.id })).rule.id, mine.id);
+  assert.equal((await limited.fails("rules_get", { ruleId: theirs.id }))?.code, "not_found");
+});
+
+test("a client allowed one account can't change a rule that covers others", async () => {
+  const other = app.accounts().find((a) => a.id !== real).id;
+  const limited = await app.connect({ scopes: ALL_SCOPES, accountIds: [real], name: "One account" });
+  const everyone = app.db.createRule({ name: "Everyone", triggerSummary: "x", accountScope: "all", enabled: true });
+  const shared = app.db.createRule({ name: "Shared two", triggerSummary: "x", accountScope: [real, other] });
+  const mine = app.db.createRule({ name: "Mine two", triggerSummary: "x", accountScope: [real], enabled: true });
+  assert.equal((await limited.fails("rules_toggle", { ruleId: everyone.id, enabled: false }))?.code, "account_not_allowed");
+  assert.equal(app.db.listRules().find((r) => r.id === everyone.id).enabled, true, "the all-accounts rule is still on");
+  assert.equal((await limited.fails("rules_toggle", { ruleId: shared.id, enabled: false }))?.code, "account_not_allowed");
+  assert.equal((await limited.fails("rules_delete", { ruleId: shared.id }))?.code, "account_not_allowed");
+  assert.equal((await limited.fails("rules_update", { ruleId: everyone.id, expectedVersion: 0, name: "Renamed" }))?.code, "account_not_allowed");
+  assert.equal((await limited.fails("rules_create", { name: "New for all", trigger: "x", accountScope: "all", idempotencyKey: "rule-all-1" }))?.code, "account_not_allowed");
+  assert.equal((await limited.call("rules_toggle", { ruleId: mine.id, enabled: false })).rule.enabled, false, "its own account's rule still turns off");
+});
+
+test("profiles_save returns only the accounts this client may use", async () => {
+  const other = app.accounts().find((a) => a.id !== real).id;
+  const saved = app.db.saveProfile({ name: "Both", accountIds: [real, other], address: { formattedAddress: "1 Main St", placeId: "place-1", latitude: 1, longitude: 2 } });
+  const limited = await app.connect({ scopes: ALL_SCOPES, accountIds: [real], name: "One account" });
+  const { profile: before } = await limited.call("profiles_get", { profileId: saved.id });
+  const { profile } = await limited.call("profiles_save", { profileId: saved.id, expectedVersion: before.version, name: "Both renamed" });
+  assert.deepEqual(profile.accountIds, [real]);
+  assert.deepEqual([...app.db.getProfileById(saved.id).accountIds].sort(), [real, other].sort(), "the other account stays in the profile");
+});
