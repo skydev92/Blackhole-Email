@@ -5,7 +5,7 @@ import { AgentError, approvalIdSchema, canonicalJson, cursorSchema, expectedVers
 import { eventOf, hasOtherAttendees, interviewFieldsOf, invitationOf, looksLikeInterview, myResponseOf, offerOf, providerSeriesOf, seriesOf, threadSummary } from "../present.js";
 import { readChanges, versionOf, versionsOf } from "../changes.js";
 import { addDays, allDayDates, allDayStored, dateInZone, formatDate, freeSlots, isZone, isoInZone, mergeIntervals, overlaps, parseDate, parseHourMinute, parseInstant, spanOf, wallToInstant } from "../time.js";
-import { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay } from "../../index.js";
+import { isEventHiddenByAccount, normalizeCalendarScope, primaryCalendarIdOf, repeatFallsOnADay } from "../../../shared/calendar.js";
 
 const DAY_MS = 864e5;
 const MAX_RANGE_DAYS = 366;
