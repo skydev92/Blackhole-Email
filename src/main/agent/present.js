@@ -1,5 +1,6 @@
 import { untrusted } from "./schemas.js";
 import { allDayDates, isoInZone, isZone, systemZone, wallClock, wallToInstant } from "./time.js";
+import { findScheduledMessage } from "../../shared/mail.js";
 
 /**
  * Turns stored records into the shapes agents get (implementation-plan.md §4). Text that came
@@ -43,7 +44,7 @@ export function waitingOnMe(thread) {
 
 export function deliveryOf(thread, message) {
   if (message?.deliveryStatus === "sending" || message?.deliveryStatus === "queued" || message?.deliveryStatus === "failed") return message.deliveryStatus;
-  if (thread.mailbox === "scheduled" && thread.scheduledSendAt) return "scheduled";
+  if (thread.mailbox === "scheduled" && message && findScheduledMessage(thread)?.id === message.id) return "scheduled";
   return "sent";
 }
 

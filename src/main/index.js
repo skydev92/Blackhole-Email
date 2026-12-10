@@ -27,6 +27,7 @@ import { formatWithOptions, promisify } from "node:util";
 import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
+import { findScheduledMessage } from "../shared/mail.js";
 const MOST_SKILLS = 25;
 const MOST_PASSWORD = 128;
 const MOST_LANGUAGES = 10;
@@ -8573,12 +8574,6 @@ function settingsFromWindow(input) {
   }
   return changes;
 }
-function findScheduledMessage(thread2) {
-  if (!thread2.scheduledSendAt) return void 0;
-  return thread2.messages.find(
-    (m) => m.isMe && !m.externalId && m.sentAt === thread2.scheduledSendAt
-  );
-}
 function extractPlaceholders(text2) {
   const matches = text2.matchAll(/\{\{\s*([a-zA-Z0-9_ -]+)\s*\}\}/g);
   const set = /* @__PURE__ */ new Set();
@@ -14364,11 +14359,17 @@ ${a.id}`);
       this.deleteThreads([threadId]);
       return;
     }
+    // A scheduled reply taken back: the conversation leaves Scheduled for where it is on the server.
+    const wasScheduled = findScheduledMessage(thread2)?.id === messageId;
     this.insertThreadWithFts({
       ...thread2,
       messages: remaining,
       snippet: mailPreview(last.bodyParagraphs.join("\n\n")) || thread2.snippet,
-      lastMessageAt: last.sentAt
+      lastMessageAt: last.sentAt,
+      ...wasScheduled ? {
+        scheduledSendAt: null,
+        mailbox: thread2.mailbox === "scheduled" ? thread2.serverState?.mailbox ?? (remaining.some((m) => !m.isMe) ? "inbox" : "sent") : thread2.mailbox
+      } : {}
     });
   }
   getAccountById(accountId) {
@@ -23726,13 +23727,14 @@ function handleIpc(channel, listener) {
 /** Account work agents may ask for: a sync now. Adding, removing and signing in stay with the window. */
 function accountServices(db, host) {
   return {
-    syncAccount: (accountId) => host.inSyncTurn(async () => {
+    // Whoever asked, what a sync brings in is the sync's doing in the change journal.
+    syncAccount: (accountId) => host.inSyncTurn(() => runAs("sync", async () => {
       await host.flushBeforeSync();
       await syncAccountsOrchestrator(db, accountId);
       host.kickAiSorting();
       host.eventBriefs()?.soon();
       host.sendChanges();
-    })
+    }))
   };
 }
 function registerAccountHandlers(db, host, accounts = accountServices(db, host)) {
@@ -23744,7 +23746,7 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     await updateImapPassword(db, accountId, password);
     host.sendChanges();
     host.flushOutbox();
-    void host.inSyncTurn(() => syncAccountsOrchestrator(db, accountId)).then(() => host.sendChanges()).catch(() => void 0);
+    void host.inSyncTurn(() => runAs("sync", () => syncAccountsOrchestrator(db, accountId))).then(() => host.sendChanges()).catch(() => void 0);
   });
   handleIpc("cockpit:connect-imap", async (_e, input) => {
     try {
@@ -26312,15 +26314,16 @@ function mailServices(db, host) {
       return updated;
     },
     /**
-     * Takes back an email scheduled for later, before it goes; returns the message it removed, so
-     * its words can be kept as a draft, or null when it isn't waiting any more.
+     * Takes back the email scheduled for later in a conversation, before it goes; returns the
+     * message it removed, so its words can be kept as a draft, or null when none is waiting. A
+     * `messageId` that isn't the scheduled email's takes back nothing.
      */
     cancelScheduled(threadId, messageId) {
       return changeThreadsInTurn(() => {
         const thread2 = db.getThreadById(threadId);
-        const message = thread2?.messages.find((m) => m.id === messageId);
-        if (!thread2 || thread2.mailbox !== "scheduled" || !message || !(thread2.scheduledSendAt > (/* @__PURE__ */ new Date()).toISOString())) return null;
-        db.inTransaction(() => db.removeOutboundMessage(threadId, messageId));
+        const message = thread2 ? findScheduledMessage(thread2) : void 0;
+        if (!thread2 || thread2.mailbox !== "scheduled" || !message || messageId && message.id !== messageId || !(thread2.scheduledSendAt > (/* @__PURE__ */ new Date()).toISOString())) return null;
+        db.inTransaction(() => db.removeOutboundMessage(threadId, message.id));
         return message;
       });
     },

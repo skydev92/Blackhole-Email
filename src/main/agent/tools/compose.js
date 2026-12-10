@@ -3,7 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, extname, sep } from "node:path";
 import { z } from "zod";
 import { tool, UNTRUSTED_HINT } from "./define.js";
-import { AgentError, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
+import { AgentError, agentErrorFrom, approvalIdSchema, canonicalJson, idempotencyKey, notFound, expectedVersion, shapes } from "../schemas.js";
 import { draftOf, outgoingOf } from "../present.js";
 import { parseAddresses, sendAllowedByPolicy } from "../approvals.js";
 
@@ -130,6 +130,8 @@ async function outgoingFrom(args, call) {
     includeSignature: args.includeSignature,
     replyToThreadId,
     replyToMessageId: args.replyToMessageId,
+    // Not sent from a draft: a draft the user is writing on the conversation stays as it is.
+    fromDraft: null,
     template
   };
 }
@@ -186,6 +188,12 @@ function sendApproval(args, call, mail, when) {
   };
 }
 
+/** The app refusing a send: retrying the same call can't change its answer. */
+function refusal(err) {
+  const error = agentErrorFrom(err);
+  return error.code === "provider_error" ? new AgentError("invalid_input", error.message) : error;
+}
+
 async function send(mail, call, scheduledSendAt) {
   const thread = await call.ctx.services.mail.sendMail({
     accountId: mail.accountId,
@@ -202,6 +210,8 @@ async function send(mail, call, scheduledSendAt) {
     ...mail.fromDraft !== void 0 ? { fromDraft: mail.fromDraft } : {},
     toConfirmed: true,
     scheduledSendAt: scheduledSendAt ?? null
+  }).catch((err) => {
+    throw refusal(err);
   });
   const message = thread.messages.at(-1);
   const out = outgoingOf(thread, message, call.zone);
@@ -442,17 +452,16 @@ export function composeTools() {
       name: "mail_cancel_scheduled",
       kind: "write",
       title: "Cancel a scheduled email",
-      description: "Takes back an email scheduled for later before it goes. Its words are kept as a draft.",
+      description: "Takes back the email scheduled for later in a conversation before it goes. Its words are kept as a draft. messageId, when given, must be the scheduled email's.",
       scope: "mail:send",
-      input: { threadId: z.string(), messageId: z.string().optional() },
+      input: { threadId: z.string(), messageId: z.string().optional().describe("The scheduled email's id; the conversation's scheduled email if left out") },
       output: { cancelled: z.boolean(), threadId: z.string(), draftThreadId: z.string().nullable() },
       async run(args, call) {
         const thread = call.thread(args.threadId);
-        const messageId = args.messageId ?? thread.messages.at(-1)?.id;
-        const words = call.store.getThreadText(thread.id)[messageId];
-        const removed = await call.ctx.services.mail.cancelScheduled(thread.id, messageId);
+        const texts = call.store.getThreadText(thread.id);
+        const removed = await call.ctx.services.mail.cancelScheduled(thread.id, args.messageId);
         if (!removed) return { result: { cancelled: false, threadId: thread.id, draftThreadId: null }, summary: "Nothing scheduled there now.", targets: [thread.id] };
-        const draftThreadId = await keepAsDraft(call, thread, removed, words, call.store.withKeptFiles?.([{ ...thread, messages: [removed] }])?.[0]?.messages[0].attachments ?? removed.attachments);
+        const draftThreadId = await keepAsDraft(call, thread, removed, texts[removed.id], call.store.withKeptFiles?.([{ ...thread, messages: [removed] }])?.[0]?.messages[0].attachments ?? removed.attachments);
         return { result: { cancelled: true, threadId: thread.id, draftThreadId }, summary: "Cancelled; kept as a draft.", targets: [thread.id], activity: { message: "Cancelled a scheduled email" } };
       }
     }),
@@ -468,7 +477,7 @@ export function composeTools() {
         const thread = call.thread(args.threadId);
         const message = thread.messages.find((m) => m.id === args.messageId);
         if (!message) throw notFound("That message");
-        if (message.deliveryStatus !== "failed" && message.deliveryStatus !== "queued") throw new AgentError("invalid_input", "That email hasn’t failed.");
+        if (message.deliveryStatus !== "failed") throw new AgentError("invalid_input", "That email hasn’t failed.");
         const updated = await call.ctx.services.mail.retrySend(thread.id, message.id);
         const now = updated ?? call.store.getThreadById(thread.id);
         const out = outgoingOf(now, now.messages.find((m) => m.id === message.id), call.zone);
@@ -477,22 +486,24 @@ export function composeTools() {
     }),
     tool({
       name: "mail_ai_assist",
-      kind: "read",
+      // Changes nothing here, but spends the user's AI provider: limited as a write, not a read.
+      kind: "write",
       title: "AI writing help",
-      description: `Runs the app's own compose assist (the user's AI provider) on text and returns the result without changing any draft. mode names the job, such as "improve", "shorten", "formal", "friendly", "reply" or "summarize_thread"; prompt gives free instructions.${UNTRUSTED_HINT}`,
+      description: `Runs the app's own compose assist (the user's AI provider) on text and returns the result without changing any draft. mode names the job, such as "improve", "shorten", "formal", "friendly", "reply" or "summarize_thread"; prompt gives free instructions. With threadId the conversation's messages go to the AI, so that needs mail:read:body.${UNTRUSTED_HINT}`,
       scope: "mail:draft",
-      annotations: { openWorldHint: true, idempotentHint: false },
+      annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: false },
       input: {
         text: z.string().max(50000).default(""),
         mode: z.string().max(40).optional(),
         prompt: z.string().max(4000).optional(),
-        threadId: z.string().optional().describe("A conversation to answer, for context"),
-        accountId: z.string().optional()
+        threadId: z.string().optional().describe("A conversation to answer, for context; needs mail:read:body")
       },
       output: { text: z.string() },
       async run(args, call) {
-        if (args.threadId) call.thread(args.threadId);
-        if (args.accountId) call.requireAccount(args.accountId);
+        if (args.threadId) {
+          call.requireScope("mail:read:body");
+          call.thread(args.threadId);
+        }
         const result = await call.ctx.services.ai.composeAssist({
           threadId: args.threadId,
           draftBody: args.text,
@@ -507,7 +518,6 @@ export function composeTools() {
   ];
 }
 
-/** Puts a taken-back email's words in a draft, so nothing the user approved is lost. */
 /** Undoes a send still held for undo, keeping its words as a draft on the conversation. */
 async function takeBack(call, threadId, messageId) {
   const thread = call.store.getThreadById(threadId);
@@ -518,6 +528,7 @@ async function takeBack(call, threadId, messageId) {
   return res;
 }
 
+/** Puts a taken-back email's words in a draft, so nothing the user approved is lost. */
 async function keepAsDraft(call, thread, message, words, attachments) {
   const after = call.store.getThreadById(thread.id);
   const saved = await call.ctx.services.mail.saveDraft({
@@ -530,7 +541,8 @@ async function keepAsDraft(call, thread, message, words, attachments) {
     subject: message.subject ?? thread.subject ?? "",
     body: (words ?? message.bodyParagraphs ?? []).join("\n\n"),
     attachments: attachments ?? [],
-    includeSignature: false
+    // The words come back without the signature; it goes on again when the draft is sent.
+    includeSignature: Boolean(message.signatureLines?.length)
   });
   return saved?.id ?? null;
 }

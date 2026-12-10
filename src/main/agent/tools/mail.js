@@ -33,7 +33,8 @@ function listThreads(call, filters, { limit, cursor }) {
   for (const [key, path] of [["unread", "isUnread"], ["pinned", "isPinned"], ["priority", "isPriority"]]) {
     if (filters[key] !== void 0) add(`coalesce(json_extract(payload, '$.${path}'), 0) = ?`, filters[key] ? 1 : 0);
   }
-  if (filters.hasAttachments !== void 0) add(`(payload LIKE '%"attachments":[{%') = ?`, filters.hasAttachments ? 1 : 0);
+  // A message's files, not a draft's.
+  if (filters.hasAttachments !== void 0) add("EXISTS (SELECT 1 FROM json_each(payload, '$.messages') m WHERE json_array_length(m.value, '$.attachments') > 0) = ?", filters.hasAttachments ? 1 : 0);
   if (filters.from) add("(lower(sender_email) LIKE ? OR lower(json_extract(payload, '$.senderName')) LIKE ?)", `%${filters.from.toLowerCase()}%`, `%${filters.from.toLowerCase()}%`);
   if (filters.to) add("EXISTS (SELECT 1 FROM json_each(payload, '$.messages') WHERE lower(json_extract(value, '$.recipientEmail')) LIKE ?)", `%${filters.to.toLowerCase()}%`);
   if (filters.after) add("last_message_at >= ?", new Date(filters.after).toISOString());
@@ -301,8 +302,9 @@ export function mailReadTools(ctx) {
       async run(args, call) {
         const thread = call.thread(args.threadId);
         const written = await call.ctx.services.ai.threadBrief(thread.id);
-        const brief = written?.aiBrief ?? written ?? call.store.getThreadById(thread.id)?.aiBrief ?? null;
-        return { result: { threadId: thread.id, brief: briefOf(brief) }, summary: "Brief written.", targets: [thread.id] };
+        if (written?.error) throw new AgentError("provider_error", written.error);
+        if (!written?.thread) throw new AgentError("provider_error", "The AI didn’t write this brief: it was busy with others. Try again in a moment.");
+        return { result: { threadId: thread.id, brief: briefOf(written.thread.aiBrief) }, summary: "Brief written.", targets: [thread.id] };
       }
     }),
     tool({
@@ -316,14 +318,15 @@ export function mailReadTools(ctx) {
         const rows = call.sql
           .prepare(
             `SELECT id, payload FROM threads WHERE account_id IN (SELECT value FROM json_each(?))
-               AND (mailbox = 'scheduled' OR json_extract(payload, '$.messages[#-1].deliveryStatus') IN ('sending','queued','failed'))
-             ORDER BY last_message_at DESC`
+               AND (mailbox = 'scheduled' OR EXISTS (SELECT 1 FROM json_each(payload, '$.messages') m WHERE json_extract(m.value, '$.deliveryStatus') IN ('sending','queued','failed')))
+             ORDER BY last_message_at DESC, id`
           )
           .all(JSON.stringify([...call.accountIds]));
+        // Every outgoing message, not only each conversation's last: a newer one doesn't hide a failure.
         const items = rows
-          .map((r) => {
+          .flatMap((r) => {
             const thread = { ...JSON.parse(r.payload), id: r.id };
-            return outgoingOf(thread, thread.messages.at(-1), call.zone);
+            return thread.messages.map((m) => outgoingOf(thread, m, call.zone));
           })
           .filter((o) => (args.status ? o.deliveryStatus === args.status : o.deliveryStatus !== "sent"));
         const filters = { status: args.status };
@@ -389,7 +392,7 @@ export function mailOrganizeTools(ctx) {
     organize("mail_set_aside", "Set aside", "Sets conversations aside, or brings them back with setAside false.", (a) => ({ isSetAside: a.setAside }), { setAside: z.boolean().default(true) }, "Set aside"),
     organize("mail_archive", "Archive", "Archives conversations (marks them done).", () => ({ mailbox: "archive" }), {}, "Archived"),
     organize("mail_move_to_inbox", "Move to inbox", "Moves conversations back to the inbox.", () => ({ mailbox: "inbox", folderId: null }), {}, "Moved to inbox"),
-    organize("mail_move_to_trash", "Move to trash", "Moves conversations to the trash. They can be brought back until the trash is emptied.", () => ({ mailbox: "trash" }), {}, "Moved to trash"),
+    organize("mail_move_to_trash", "Move to trash", "Moves conversations to the trash and unpins them, as the window does. They can be brought back until the trash is emptied.", () => ({ mailbox: "trash", isPinned: false }), {}, "Moved to trash"),
     organize("mail_mark_spam", "Mark as spam", "Moves conversations to spam.", () => ({ mailbox: "spam" }), {}, "Marked as spam"),
     organize("mail_move_to_folder", "Move to folder", "Moves conversations into a custom folder of their account (see mail_list_mailboxes).", (a, call) => {
       const folder = call.store.listMailFolders().find((f) => f.id === a.folderId && call.accountIds.has(f.accountId));
@@ -483,8 +486,10 @@ export function mailOrganizeTools(ctx) {
       async run(args, call) {
         const folder = call.store.listMailFolders().find((f) => f.id === args.folderId && call.accountIds.has(f.accountId));
         if (!folder) throw notFound("That folder");
-        await call.ctx.services.mail.renameFolder(folder.id, args.name);
-        return { result: { folder: { id: folder.id, name: args.name } }, summary: "Folder renamed.", targets: [folder.id], activity: { message: `Renamed a folder to ${args.name}` } };
+        // An IMAP folder's id follows its path, so a rename gives it a new one.
+        const renamed = await call.ctx.services.mail.renameFolder(folder.id, args.name);
+        const id = renamed?.id ?? folder.id;
+        return { result: { folder: { id, name: renamed?.name ?? args.name } }, summary: "Folder renamed.", targets: [id], activity: { message: `Renamed a folder to ${args.name}` } };
       }
     }),
     tool({
