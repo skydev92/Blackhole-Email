@@ -1101,6 +1101,12 @@ class AiRefusalError extends Error {
     this.name = "AiRefusalError";
   }
 }
+class AiCutOffError extends AiRefusalError {
+  constructor(label, hint = "") {
+    super(`${label} stopped before finishing its answer: it reached its length limit.${hint}`);
+    this.name = "AiCutOffError";
+  }
+}
 const DEFAULT_TIMEOUT_MS = 3e4;
 const RETRYABLE_HTTP_STATUSES = /* @__PURE__ */ new Set([408, 425, 429]);
 class HttpStatusError extends Error {
@@ -3150,6 +3156,7 @@ async function callAiApi(opts) {
     if (data2.choices?.[0]?.finish_reason === "content_filter") {
       throw new AiRefusalError("OpenRouter's model withheld its answer.");
     }
+    if (data2.choices?.[0]?.finish_reason === "length") throw new AiCutOffError("OpenRouter's model");
     return data2.choices?.[0]?.message?.content?.trim() ?? "";
   }
   if (opts.provider === "deepseek") {
@@ -3177,6 +3184,7 @@ async function callAiApi(opts) {
     opts.noteTokens?.(completionTokens(data2.usage));
     const choice = data2.choices?.[0];
     if (choice?.finish_reason === "content_filter") throw new AiRefusalError("DeepSeek withheld its answer.");
+    if (choice?.finish_reason === "length") throw new AiCutOffError("DeepSeek");
     if (choice?.finish_reason === "insufficient_system_resource") {
       throw new Error("DeepSeek was too busy to finish its answer. Try again in a moment.");
     }
@@ -3209,6 +3217,7 @@ async function callAiApi(opts) {
     if (choice?.finish_reason === "content_filter" || choice?.message?.refusal) {
       throw new AiRefusalError("OpenAI withheld its answer.");
     }
+    if (choice?.finish_reason === "length") throw new AiCutOffError("OpenAI");
     return choice?.message?.content?.trim() ?? "";
   }
   if (opts.provider === "anthropic") {
@@ -3224,7 +3233,7 @@ async function callAiApi(opts) {
         },
         body: JSON.stringify({
           model: opts.model,
-          max_tokens: 2e3,
+          max_tokens: 8192,
           system: opts.systemPrompt,
           messages: [{ role: "user", content: opts.userPrompt }]
         })
@@ -3239,6 +3248,7 @@ async function callAiApi(opts) {
       output: tokenCount(usage?.output_tokens)
     });
     if (data2.stop_reason === "refusal") throw new AiRefusalError("Anthropic withheld its answer.");
+    if (data2.stop_reason === "max_tokens") throw new AiCutOffError("Anthropic");
     return data2.content?.find((block) => block.type === "text")?.text?.trim() ?? "";
   }
   const res = await fetchWithTimeout(
@@ -3263,6 +3273,7 @@ async function callAiApi(opts) {
   });
   const blocked = data.promptFeedback?.blockReason ?? GEMINI_WITHHELD.find((r) => r === data.candidates?.[0]?.finishReason);
   if (blocked) throw new AiRefusalError(`Gemini withheld its answer (${blocked}).`);
+  if (data.candidates?.[0]?.finishReason === "MAX_TOKENS") throw new AiCutOffError("Gemini");
   return (data.candidates?.[0]?.content?.parts ?? []).filter((part) => !part.thought).map((part) => part.text ?? "").join("").trim();
 }
 const GEMINI_WITHHELD = ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"];
@@ -3428,6 +3439,7 @@ async function ollamaChat(settings, model, prompt, signal) {
   );
   if (!res.ok) throw await apiFailure("Ollama", res);
   const data = await res.json();
+  if (data.done_reason === "length") throw new AiCutOffError(model, maxTokens ? " Raise Max tokens in Settings → AI, or clear it." : "");
   const answer = (data.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
   if (!answer) throw new AiRefusalError(`${model} returned an empty answer.`);
   return answer;
