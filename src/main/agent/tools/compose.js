@@ -110,23 +110,27 @@ export async function replyRecipients(call, thread, messageId) {
 
 /**
  * Checks a reply's To against where the email it answers asks replies to go, as the window does
- * before sending: refused when that email asks for another address or is a bounce report. Returns
- * whether the To was confirmed; one that couldn't be checked is checked again when a scheduled
- * reply comes due.
+ * before sending: refused when that email asks for another address or is a bounce report. A To the
+ * user typed in the window (`typed`) passes, as it does there; the agent's replyToSender (`toSender`)
+ * lets a reply go to the sender in place of the address asked for. Returns whether the To was
+ * confirmed, since one that couldn't be checked is checked again when a scheduled reply comes due,
+ * and, for a reply that goes to the sender in place of that address, where the email asked.
  */
-async function replyGoesWhereAsked(call, thread, mail, toTyped) {
+async function replyGoesWhereAsked(call, thread, mail, { typed = false, toSender = false }) {
   const mailbox = mailboxOf(call, thread);
-  const reply = { to: mail.to.join(", "), replyToMessageId: mail.replyToMessageId, toTyped };
+  const reply = { to: mail.to.join(", "), replyToMessageId: mail.replyToMessageId };
   let check = checkReply(reply, thread.messages, mailbox);
   if (check.found === "unknown") {
     for (const message of check.messages) await call.ctx.services.mail.replyTo(thread.id, message.id).catch(() => null);
     check = checkReply(reply, call.store.getThreadById(thread.id)?.messages ?? [], mailbox);
   }
   if (check.found === "elsewhere") {
-    throw new AgentError("invalid_input", `That email asks for replies to go to ${check.to}, not ${mail.to[0]}. Address the reply to ${check.to}.`, { replyTo: addressesIn(check.to) });
+    if (typed || toSender) return { toConfirmed: true, askedTo: addressesIn(check.to) };
+    throw new AgentError("invalid_input", `That email asks for replies to go to ${check.to}, not ${mail.to[0]}. Address the reply to ${check.to}, or pass replyToSender: true to answer ${mail.to[0]} privately.`, { replyTo: addressesIn(check.to) });
   }
+  if (typed) return { toConfirmed: true };
   if (check.found === "mail-server") throw new AgentError("invalid_input", "That reply goes to a mail server’s report that an email bounced, which nobody reads. Address it to the person it’s for.");
-  return check.found === "fine";
+  return { toConfirmed: check.found === "fine" };
 }
 
 /** A draft's recipients as typed in the window. A part that isn't an address is refused, never dropped. */
@@ -161,15 +165,18 @@ async function outgoingFrom(args, call) {
       replyToThreadId: thread.id,
       replyToMessageId: draft.replyToMessageId,
       availabilityOfferId: draft.availabilityOfferId,
-      fromDraft: draft.revision ?? 0
+      fromDraft: draft.revision ?? 0,
+      replyToSender: Boolean(draft.toTyped)
     };
-    return { ...mail, toConfirmed: await replyGoesWhereAsked(call, thread, mail, draft.toTyped) };
+    if (args.replyToSender) throw new AgentError("invalid_input", "A draft keeps its own choice of recipient. Make the reply draft with replyToSender to send it to the sender.");
+    return { ...mail, ...await replyGoesWhereAsked(call, thread, mail, { typed: mail.replyToSender }) };
   }
   if (!args.accountId) throw new AgentError("invalid_input", "Give accountId (the sender) or draftThreadId.");
   call.requireAccount(args.accountId, "The sender");
   const template = args.templateId ? fillTemplate(call, args.templateId, args.templateValues) : null;
   const thread = args.replyToThreadId ? call.thread(args.replyToThreadId) : null;
   if (args.replyToMessageId && !thread?.messages.some((m) => m.id === args.replyToMessageId)) throw notFound("That message");
+  if (args.replyToSender && !thread) throw new AgentError("invalid_input", "replyToSender is for replies: give replyToThreadId.");
   const mail = {
     accountId: args.accountId,
     to: parseAddresses(args.to),
@@ -183,9 +190,10 @@ async function outgoingFrom(args, call) {
     replyToMessageId: args.replyToMessageId,
     // Not sent from a draft: a draft the user is writing on the conversation stays as it is.
     fromDraft: null,
-    template
+    template,
+    replyToSender: Boolean(args.replyToSender)
   };
-  return { ...mail, toConfirmed: thread ? await replyGoesWhereAsked(call, thread, mail, false) : true };
+  return { ...mail, ...thread ? await replyGoesWhereAsked(call, thread, mail, { toSender: mail.replyToSender }) : { toConfirmed: true } };
 }
 
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
@@ -213,16 +221,26 @@ function fingerprintOf(mail, call, scheduledSendAt) {
     template: mail.template ? { subject: mail.template.subject, body: mail.template.body } : null,
     replyToThreadId: mail.replyToThreadId ?? null,
     replyToMessageId: mail.replyToMessageId ?? null,
-    scheduledSendAt: scheduledSendAt ?? null
+    scheduledSendAt: scheduledSendAt ?? null,
+    ...mail.replyToSender ? { replyToSender: true, askedTo: mail.askedTo ?? null } : {}
   }));
 }
 
+/**
+ * The approval a send needs, or null when the client's send policy allows it. A reply sent to its
+ * sender in place of the address the email asks replies to go to always asks the user.
+ */
 function sendApproval(args, call, mail, when) {
   const recipients = [...mail.to, ...mail.cc, ...mail.bcc];
   if (recipients.length === 0) throw new AgentError("invalid_input", "Add at least one recipient.");
-  if (sendAllowedByPolicy(call.client, recipients, call.ownAddresses())) return null;
+  const privately = mail.askedTo?.length > 0;
+  if (!privately && sendAllowedByPolicy(call.client, recipients, call.ownAddresses())) return null;
+  const others = [...mail.cc, ...mail.bcc];
+  const to = privately
+    ? `privately to ${mail.to.join(", ")}, the sender, not to ${mail.askedTo.join(", ")} where the email asks replies to go${others.length ? ` (also to ${others.join(", ")})` : ""}`
+    : `to ${recipients.slice(0, 3).join(", ")}${recipients.length > 3 ? ` and ${recipients.length - 3} more` : ""}`;
   return {
-    summary: `${when ? `Schedule an email for ${when}` : "Send an email"} from ${call.accountEmail(mail.accountId)} to ${recipients.slice(0, 3).join(", ")}${recipients.length > 3 ? ` and ${recipients.length - 3} more` : ""}: “${mail.subject || "(no subject)"}”.`,
+    summary: `${when ? `Schedule an email for ${when}` : "Send an email"} from ${call.accountEmail(mail.accountId)} ${to}: “${mail.subject || "(no subject)"}”.`,
     details: {
       from: call.accountEmail(mail.accountId),
       to: mail.to,
@@ -233,6 +251,7 @@ function sendApproval(args, call, mail, when) {
       attachments: mail.attachments.map((a) => ({ name: a.filename, sizeBytes: a.sizeBytes })),
       includeSignature: mail.includeSignature ?? null,
       ...mail.replyToThreadId ? { replyToThreadId: mail.replyToThreadId } : {},
+      ...privately ? { privateToSender: true, replyToAsked: mail.askedTo } : {},
       ...when ? { scheduledSendAt: when } : {}
     },
     targets: [mail.replyToThreadId].filter(Boolean),
@@ -277,13 +296,19 @@ async function send(mail, call, scheduledSendAt) {
   };
 }
 
+const replyToSender = z
+  .boolean()
+  .optional()
+  .describe("For a reply: send it to the email's sender, privately, even when the email asks replies to go elsewhere (Reply-To, such as a mailing list). Such a send always needs the user's approval.");
+
 const sendOutput = { ...shapes.outgoing.shape, undoableUntil: z.string().nullable() };
 
 const sendFields = {
   accountId: z.string().optional().describe("The sending account"),
   ...composeFields,
   replyToThreadId: z.string().optional(),
-  replyToMessageId: z.string().optional()
+  replyToMessageId: z.string().optional(),
+  replyToSender
 };
 
 export function composeTools() {
@@ -301,6 +326,7 @@ export function composeTools() {
         threadId: z.string().optional().describe("For reply, reply_all and forward"),
         messageId: z.string().optional().describe("The message replied to or forwarded; the last one by default"),
         ...composeFields,
+        replyToSender: replyToSender.describe("For mode reply: address the draft to the email's sender, privately, even when the email asks replies to go elsewhere (Reply-To, such as a mailing list). Its send always needs the user's approval."),
         idempotencyKey
       },
       output: { draft: shapes.draft },
@@ -310,6 +336,7 @@ export function composeTools() {
         let threadId;
         let replyToMessageId;
         let extraFiles = [];
+        if (args.replyToSender && args.mode !== "reply") throw new AgentError("invalid_input", "replyToSender is for mode reply.");
         if (args.mode !== "new") {
           if (!args.threadId) throw new AgentError("invalid_input", "Give threadId for a reply or forward.");
           const thread = call.thread(args.threadId);
@@ -328,7 +355,7 @@ export function composeTools() {
             threadId = thread.id;
             replyToMessageId = message.id;
             const { reply, replyAll } = await replyRecipients(call, thread, message.id);
-            if (!args.to.length) base.to = args.mode === "reply_all" ? replyAll.to : reply.to;
+            if (!args.to.length) base.to = args.replyToSender ? addressesIn(message.senderEmail) : args.mode === "reply_all" ? replyAll.to : reply.to;
             if (!args.cc.length && args.mode === "reply_all") base.cc = replyAll.cc;
             base.subject = args.subject ?? template?.subject ?? (/^re:/i.test(subject) ? subject : `Re: ${subject}`);
           }
@@ -344,6 +371,8 @@ export function composeTools() {
           accountId: base.accountId,
           ...replyToMessageId ? { replyToMessageId } : {},
           to: to.join(", "),
+          // Kept as the window keeps a To the user typed: a later send doesn't refuse it.
+          ...args.replyToSender ? { toTyped: true } : {},
           cc: joined(cc),
           bcc: joined(bcc),
           subject: base.subject,
@@ -392,6 +421,7 @@ export function composeTools() {
           ...draft.replyToMessageId ? { replyToMessageId: draft.replyToMessageId } : {},
           ...draft.availabilityOfferId ? { availabilityOfferId: draft.availabilityOfferId } : {},
           to: args.to ? parseAddresses(args.to).join(", ") : draft.to,
+          ...draft.toTyped && !args.to ? { toTyped: true } : {},
           cc: args.cc ? joined(parseAddresses(args.cc)) : draft.cc,
           bcc: args.bcc ? joined(parseAddresses(args.bcc)) : draft.bcc,
           subject: args.subject ?? draft.subject,
