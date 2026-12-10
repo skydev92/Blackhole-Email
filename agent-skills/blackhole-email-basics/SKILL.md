@@ -137,7 +137,7 @@ These actions need the user's approval in the Blackhole Email window: sending or
 2. Tell the user what you asked for and that they approve or deny it in the Blackhole Email window. Approval never happens in chat or through an MCP elicitation form. A "yes" in chat is not an approval.
 3. Check with `approvals_get` and `approvalId`. The status is `pending`, `approved`, `denied`, `used` or `expired`.
 4. When the status is `approved`, repeat the exact same call with the same arguments plus `approvalId`. Different arguments return `invalid_input`.
-5. An approval lasts 15 minutes and covers one action. For a second action, make a new request. Repeating a call that is still waiting returns the same `approvalId`. A client may have at most 5 requests waiting; a sixth returns `rate_limited` until the user answers one or one expires.
+5. An approval lasts 15 minutes and covers one action. For a second action, make a new request. Repeating a call that is still waiting returns the same `approvalId`. A client may have at most 10 requests waiting; an eleventh returns `rate_limited` until the user answers one or one expires.
 6. An approval locks the content the user saw: recipients, subject, body, attachment bytes, template text and send time. If any of it changes after approval, for example through `mail_update_draft` or `templates_save`, the repeat returns a new `approval_required` that says the content changed. The old approval shows as `expired`. Ask the user to approve the new request.
 7. An approval is spent only when the call succeeds. After a `provider_error`, retry with the same `approvalId`.
 

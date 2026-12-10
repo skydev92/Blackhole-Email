@@ -21,15 +21,16 @@ test("asking again for the same send returns the request already waiting", async
   assert.equal(waiting(agent.id).length, 1);
 });
 
-test("an agent can't pile up more than 5 requests waiting for the user", async () => {
+test("an agent can't pile up more than MAX_WAITING requests waiting for the user", async () => {
+  const { MAX_WAITING } = await import("../src/main/agent/approvals.js");
   const agent = await app.connect({ scopes: ALL_SCOPES });
-  for (let n = 1; n <= 5; n++) assert.equal((await agent.fails("mail_send_email", mail(n))).code, "approval_required");
-  const sixth = await agent.fails("mail_send_email", mail(6));
-  assert.equal(sixth.code, "rate_limited");
-  assert.ok(sixth.details.retryAfterSeconds > 0);
-  assert.equal(waiting(agent.id).length, 5);
+  for (let n = 1; n <= MAX_WAITING; n++) assert.equal((await agent.fails("mail_send_email", mail(n))).code, "approval_required");
+  const next = await agent.fails("mail_send_email", mail(MAX_WAITING + 1));
+  assert.equal(next.code, "rate_limited");
+  assert.ok(next.details.retryAfterSeconds > 0);
+  assert.equal(waiting(agent.id).length, MAX_WAITING);
   app.integration.decideApproval(waiting(agent.id)[0].id, false);
-  assert.equal((await agent.fails("mail_send_email", mail(6))).code, "approval_required", "an answer frees a place");
+  assert.equal((await agent.fails("mail_send_email", mail(MAX_WAITING + 1))).code, "approval_required", "an answer frees a place");
 });
 
 test("an internal failure isn't marked retryable, a provider failure is", async () => {

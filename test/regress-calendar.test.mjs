@@ -174,7 +174,11 @@ test("series approval prompts say which times they change", async () => {
   app.approveLatest();
   const first = (await who.call("calendar_create_event", { ...ask, approvalId: pending.details.approvalId })).event;
 
-  const summary = async (name, args) => (await who.fails(name, { eventId: first.id, ...args })).details.summary;
+  const summary = async (name, args) => {
+    const asked = await who.fails(name, { eventId: first.id, ...args });
+    app.integration.decideApproval(asked.details.approvalId, false);
+    return asked.details.summary;
+  };
   assert.match(await summary("calendar_reschedule_event", { scope: "whole_series", start: "2035-04-02T11:00:00" }), /every occurrence/i);
   assert.match(await summary("calendar_reschedule_event", { scope: "this_and_following", start: "2035-04-02T11:00:00" }), /this and later occurrences/i);
   assert.match(await summary("calendar_update_event", { scope: "whole_series", start: "2035-04-02T11:00:00" }), /every occurrence/i);

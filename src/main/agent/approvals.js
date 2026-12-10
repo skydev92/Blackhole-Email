@@ -3,7 +3,7 @@ import { AgentError, hashOf } from "./schemas.js";
 
 export const APPROVAL_MS = 15 * 6e4;
 /** Requests one client may have waiting for the user at once. */
-export const MAX_WAITING = 5;
+export const MAX_WAITING = 10;
 
 /** The arguments an approval is bound to: everything but the approval id and idempotency key. */
 export function approvalArgsHash(tool, args) {

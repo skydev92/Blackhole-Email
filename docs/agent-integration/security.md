@@ -146,7 +146,7 @@ The Settings page writes outside the app's own data folder only when you select 
 | Write calls | 60 a minute per client |
 | Sends | 20 an hour per client that actually run |
 | Client registrations | 20 an hour |
-| Requests waiting for approval | 5 per client; asking again for the same action returns the waiting request |
+| Requests waiting for approval | 10 per client; asking again for the same action returns the waiting request |
 | Request body | 1 MB |
 | Message body per call | 20,000 characters by default, `maxBodyChars` up to 100,000 (page on with `bodyOffset`) |
 | Attachment inline | 5 MB as base64; larger files are written to the app's `agent-exports` folder |

@@ -93,6 +93,8 @@ test("approval_required answers don't use up the send rate limit", async () => {
   for (let i = 0; i < 22; i++) {
     const res = await asker.fails("mail_send_email", { accountId: real, to: ["x@ok.test"], subject: `ask ${i}`, body: "b" });
     assert.equal(res?.code, "approval_required", `call ${i}: ${JSON.stringify(res)}`);
+    // Answer it, so the cap on requests waiting for the user isn't what's being tested.
+    app.integration.decideApproval(res.details.approvalId, false);
   }
 });
 
