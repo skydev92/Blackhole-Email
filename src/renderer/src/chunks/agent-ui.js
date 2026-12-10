@@ -103,8 +103,8 @@ export function consentStart(consent, catalog) {
 
 const requestIds = (requests) => [...requests.consents.map((c) => c.id), ...requests.approvals.map((a) => a.id)];
 
-/** The ids the user has closed the dialog on, kept only while they still wait. */
-export const dismissRequests = (dismissed, requests) => [...new Set([...dismissed, ...requestIds(requests)])];
+/** The ids the user has closed the dialog on: those waiting now. Ids that stopped waiting go. */
+export const dismissRequests = (requests) => requestIds(requests);
 
 /** Open while any waiting request is one the user hasn't closed the dialog on. */
 export function requestsDialogOpen(requests, dismissed) {

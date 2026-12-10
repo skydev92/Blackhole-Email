@@ -111,11 +111,11 @@ test("the consent card starts with only the requested default scopes ticked, and
 
 test("a dismissed request dialog stays shut when another request leaves, and opens for a new one", () => {
   const requests = (ids) => ({ approvals: ids.map((id) => ({ id })), consents: [] });
-  let dismissed = ui.dismissRequests([], requests(["a", "b"]));
+  let dismissed = ui.dismissRequests(requests(["a", "b"]));
   assert.equal(ui.requestsDialogOpen(requests(["a", "b"]), dismissed), false, "dismissed");
   assert.equal(ui.requestsDialogOpen(requests(["b"]), dismissed), false, "a expired: still shut");
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), dismissed), true, "a new request opens it");
-  dismissed = ui.dismissRequests(dismissed, requests(["b", "c"]));
+  dismissed = ui.dismissRequests(requests(["b", "c"]));
   assert.deepEqual(dismissed, ["b", "c"], "ids that no longer wait are dropped");
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), dismissed), false);
   assert.equal(ui.requestsDialogOpen(requests(["b", "c"]), []), true, "reopening clears what was dismissed");

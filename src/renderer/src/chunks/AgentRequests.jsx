@@ -209,7 +209,7 @@ export function AgentRequests({ requests }) {
   const open = requestsDialogOpen(requests, dismissed),
     consent = requests.consents[0];
   return (
-    <DialogRoot open={open} onOpenChange={(o) => !o && agentRequestsDialog.setState({ dismissed: dismissRequests(dismissed, requests) })}>
+    <DialogRoot open={open} onOpenChange={(o) => !o && agentRequestsDialog.setState({ dismissed: dismissRequests(requests) })}>
       <AppDialogContent className="max-h-[calc(100vh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>AI agent requests</DialogTitle>
