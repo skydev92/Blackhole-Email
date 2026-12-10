@@ -105,6 +105,32 @@ test("an all-day event is listed on its own day when the calendar zone differs f
   }
 });
 
+const insertEvent = (event) => app.db.db.prepare("INSERT INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)").run(event.id, event.startAt, JSON.stringify(event));
+const meeting = (id) => ({ id, accountId: real, title: "Design review", startAt: "2035-05-07T14:00:00.000Z", endAt: "2035-05-07T15:00:00.000Z", attendees: ["guest@outside.test"], organizer: app.accounts().find((a) => a.id === real).email });
+
+test("changing what a meeting's attendees see asks first, not only moving it", async () => {
+  insertEvent(meeting("evt-review-title"));
+  for (const change of [{ title: "Design review (cancelled?)" }, { location: "Somewhere else" }, { description: "New agenda" }, { meetingUrl: "https://meet.example/other" }]) {
+    const asked = await agent.fails("calendar_update_event", { eventId: "evt-review-title", ...change });
+    assert.equal(asked?.code, "approval_required", `${JSON.stringify(change)}: ${JSON.stringify(asked)}`);
+    app.integration.decideApproval(asked.details.approvalId, false);
+  }
+  const alerts = await agent.call("calendar_update_event", { eventId: "evt-review-title", alertMinutes: [10] });
+  assert.ok(alerts.event, "alerts are the user's own and need no approval");
+});
+
+test("an approval to cancel a meeting no longer counts once its attendees change", async () => {
+  insertEvent(meeting("evt-review-cancel"));
+  const asked = await agent.fails("calendar_cancel_event", { eventId: "evt-review-cancel" });
+  assert.equal(asked?.code, "approval_required", JSON.stringify(asked));
+  app.integration.decideApproval(asked.details.approvalId, true);
+  const stored = app.db.getCalendarEvent("evt-review-cancel");
+  app.db.db.prepare("UPDATE calendar_events SET payload = ? WHERE id = ?").run(JSON.stringify({ ...stored, attendees: [...stored.attendees, "boss@outside.test"] }), stored.id);
+  const retried = await agent.fails("calendar_cancel_event", { eventId: "evt-review-cancel", approvalId: asked.details.approvalId });
+  assert.equal(retried?.code, "approval_required", "the user approved telling one guest, not two");
+  assert.ok(app.db.getCalendarEvent("evt-review-cancel"), "the meeting is still there");
+});
+
 async function rawSession(token) {
   const protocolVersion = "2025-06-18";
   const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` };
