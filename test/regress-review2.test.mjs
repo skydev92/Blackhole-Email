@@ -136,15 +136,18 @@ test("an approval to cancel a meeting no longer counts once its attendees change
 });
 
 test("change notifications follow the client's current scopes", async () => {
-  const watcher = await app.connect({ scopes: ["mail:read", "calendar:read"], accountIds: [real], name: "Watcher" });
+  // An account of its own: the other tests' sends would ping it for mail.
+  const watched = await app.addRealAccount("acc-watched", "watched@real.test");
+  const watcher = await app.connect({ scopes: ["mail:read", "calendar:read"], accountIds: [watched], name: "Watcher" });
   const told = [];
   watcher.client.setNotificationHandler(ResourceUpdatedNotificationSchema, (n) => told.push(n.params.uri));
   await watcher.client.subscribeResource({ uri: "blackhole://changes" });
   app.integration.updateClient(watcher.id, { scopes: ["mail:read"] });
-  await agent.call("calendar_create_event", { accountId: real, title: "Private dentist", start: "2035-09-03T09:00:00Z" });
+  const writer = await app.connect({ scopes: ALL_SCOPES, accountIds: [watched], name: "Writer" });
+  await writer.call("calendar_create_event", { accountId: watched, title: "Private dentist", start: "2035-09-03T09:00:00Z" });
   await new Promise((r) => setTimeout(r, 2500));
   assert.deepEqual(told, [], "a calendar change isn't announced to a client that can't read the calendar");
-  app.addThread({ accountId: real, subject: "Mail it may read" });
+  app.addThread({ accountId: watched, subject: "Mail it may read" });
   assert.ok(await waitFor(() => told.length > 0, { timeoutMs: 6000 }), "a mail change still is");
 });
 
