@@ -75,6 +75,7 @@ import {
   AppSelectContent,
   AppSelectGroup,
   AppSelectItem,
+  getLocalTimeZone,
 } from "../main.jsx";
 import {
   useAvailabilityPlanner,
@@ -85,6 +86,7 @@ import {
   FIELD_CLASS,
   AvailabilityLimitFields,
   AvailabilityDatePicker,
+  AvailabilityWeekGrid,
   OfferedSlotsList,
 } from "./availability.jsx";
 import { formatOfferZoneNote } from "./offer-zone-note.jsx";
@@ -140,7 +142,7 @@ function ShareAvailabilityDialog({ open, onOpenChange }) {
     open,
     onOpenChange,
     children: jsxRuntime.jsxs(AppDialogContent, {
-      className: "max-h-[calc(100vh-2rem)] max-w-md overflow-y-auto",
+      className: "max-h-[calc(100vh-2rem)] max-w-3xl overflow-y-auto",
       children: [
         <DialogHeader>
           {<DialogTitle>Share Availability</DialogTitle>}
@@ -243,20 +245,37 @@ function ShareAvailabilityForm({ onDone }) {
           className={FIELD_CLASS}
         />
       </div>
-      <AvailabilityLimitFields idPrefix={S} ask={a} onChange={y} />
-      <AvailabilityDatePicker
-        zone={x}
-        chosen={a.dates}
-        onChange={(n) =>
-          y({
-            dates: n,
+      <AvailabilityWeekGrid
+        zone={v ?? getLocalTimeZone()}
+        slots={a.slots}
+        onChange={(slots) =>
+          N({
+            ...a,
+            slots,
+            handPicked: true,
           })
         }
       />
+      <details className="text-xs">
+        <summary className="cursor-pointer text-muted-foreground">Suggest times for me</summary>
+        <div className="mt-2 flex flex-col gap-3">
+          <AvailabilityLimitFields idPrefix={S} ask={a} onChange={y} />
+          <AvailabilityDatePicker
+            zone={x}
+            chosen={a.dates}
+            onChange={(n) =>
+              y({
+                dates: n,
+              })
+            }
+          />
+        </div>
+      </details>
       <div className="h-px bg-border" />
       <OfferedSlotsList
         slots={a.slots}
-        zone={x}
+        zone={v ?? getLocalTimeZone()}
+        recipientZone={x}
         totalMinutes={a.totalMinutes}
         handPicked={a.handPicked}
         emptyHint="No free times fit. Choose other dates or durations."
@@ -320,7 +339,7 @@ const findThreadById = createCachedFindById(),
   ICON_BUTTON_CLASS =
     "pressable flex size-7 items-center justify-center rounded-full hover:bg-secondary hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   AI_CHIP_BUTTON_CLASS =
-    "pressable h-6 shrink-0 whitespace-nowrap rounded-full border border-border bg-card px-2 text-[11px] font-medium text-secondary-foreground hover:border-ai/40 hover:bg-ai-soft hover:text-ai disabled:opacity-60 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "pressable h-6 shrink-0 whitespace-nowrap rounded-full border border-border bg-card px-2 text-[11px] font-medium text-secondary-foreground hover:border-primary/40 hover:bg-primary/[0.06] hover:text-primary disabled:opacity-60 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 function SparkComposerDock() {
   const compose = useAppStore((s) => s.compose),
     l = useAppStore(Be),
@@ -728,7 +747,7 @@ function SparkComposerDock() {
                 });
               }}
             >
-              <Sparkles aria-hidden="true" className={b("size-3.5 shrink-0 text-ai", composeAiBusy && "animate-pulse")} />
+              <Sparkles aria-hidden="true" className={b("size-3.5 shrink-0 text-primary", composeAiBusy && "animate-pulse")} />
               <label htmlFor="spark-compose-ai-prompt" className="sr-only">
                 What should +ai write?
               </label>
@@ -773,7 +792,7 @@ function SparkComposerDock() {
               onClick={() => setAiPrompt("")}
               className={b(AI_CHIP_BUTTON_CLASS, "inline-flex items-center gap-1")}
             >
-              {<PenLine aria-hidden="true" className="size-3 text-ai" />}
+              {<PenLine aria-hidden="true" className="size-3 text-primary" />}
               Write with a prompt
             </button>
             <button
@@ -784,7 +803,7 @@ function SparkComposerDock() {
               }}
               className={b(AI_CHIP_BUTTON_CLASS, "inline-flex items-center gap-1")}
             >
-              {<Sparkles aria-hidden="true" className="size-3 text-ai" />}
+              {<Sparkles aria-hidden="true" className="size-3 text-primary" />}
               Generate a reply
             </button>
             {Ce &&
@@ -840,7 +859,7 @@ function SparkComposerDock() {
                   onFocus={() => {
                     centralControlApi.prepareAi?.().catch(() => {});
                   }}
-                  className="pressable inline-flex h-7 items-center gap-1.5 rounded-md bg-ai-soft px-2.5 text-xs font-semibold text-ai hover:bg-ai/15 disabled:opacity-70 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="pressable inline-flex h-7 items-center gap-1.5 rounded-md bg-primary/10 px-2.5 text-xs font-semibold text-primary hover:bg-primary/18 disabled:opacity-70 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {<Sparkles aria-hidden="true" className={b("size-3.5", composeAiBusy && "animate-pulse")} />}
                   <span aria-live="polite">{composeAiBusy ? "Writing…" : "+ai"}</span>
