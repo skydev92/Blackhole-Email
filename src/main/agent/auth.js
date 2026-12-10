@@ -338,7 +338,7 @@ export class AgentAuth {
         if (!grant || grant.clientId !== client.client_id || grant.expiresAt < Date.now()) throw new InvalidGrantError("The code is not valid.");
         if (redirectUri && redirectUri !== grant.redirectUri) throw new InvalidGrantError("The redirect URI doesn’t match.");
         const audience = resource?.href ?? grant.resource;
-        if (!auth.isOurResource(audience)) throw new InvalidGrantError("Tokens can only be issued for this app’s MCP endpoint.");
+        if (!auth.isOurResource(grant.resource) || !auth.isOurResource(audience)) throw new InvalidGrantError("Tokens can only be issued for this app’s MCP endpoint.");
         return auth.tokenPair(client.client_id, audience);
       },
       async exchangeRefreshToken(client, refreshToken, _scopes, resource) {
@@ -346,6 +346,9 @@ export class AgentAuth {
         if (!row || row.client_id !== client.client_id || row.expires_at <= Date.now()) throw new InvalidGrantError("The refresh token is not valid.");
         const current = auth.readClient(client.client_id);
         if (!current || current.status !== "active") throw new InvalidGrantError("This client was disconnected.");
+        // The grant stays bound to the endpoint it was issued for: after a port change the agent
+        // connects again.
+        if (!auth.isOurResource(row.resource)) throw new InvalidGrantError("This refresh token is for another port. Connect the agent again.");
         const audience = resource?.href ?? row.resource;
         if (!auth.isOurResource(audience)) throw new InvalidGrantError("Tokens can only be issued for this app’s MCP endpoint.");
         auth.db.prepare("DELETE FROM agent_tokens WHERE hash = ?").run(row.hash);
