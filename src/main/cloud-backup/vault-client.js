@@ -51,7 +51,7 @@ export function createVaultClient({ baseUrl, send = fetch, deviceToken = null })
     if (body !== undefined) init.body = body;
     let res;
     try {
-      res = await send(new URL(path, baseUrl).href, init);
+      res = await send(path === "" ? baseUrl.replace(/\/$/, "") : new URL(path, baseUrl).href, init);
     } catch {
       throw new VaultError(0, "NETWORK", "Couldn’t reach Blackhole cloud. Check your connection and try again.");
     }
@@ -60,9 +60,9 @@ export function createVaultClient({ baseUrl, send = fetch, deviceToken = null })
 
   async function failure(res) {
     const body = await res.json().catch(() => null);
-    const code = body?.code ?? body?.error?.code ?? (typeof body?.error === "string" ? body.error : null);
+    const code = body?.error?.code ?? null;
     if (res.status === 409) return new VaultConflict(body?.latest);
-    const said = SAID[res.status] ?? (typeof body?.message === "string" ? body.message : null) ?? `Blackhole cloud answered ${res.status}.`;
+    const said = SAID[res.status] ?? (typeof body?.error?.message === "string" ? body.error.message : null) ?? `Blackhole cloud answered ${res.status}.`;
     return new VaultError(res.status, code, said, body);
   }
 
