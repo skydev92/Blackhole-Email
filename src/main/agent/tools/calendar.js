@@ -239,8 +239,26 @@ function seenByUser(event) {
   return JSON.stringify(UNDO_FIELDS.map((field) => {
     if (field === "startAt" || field === "endAt") return Date.parse(event[field]);
     if (field === "isAllDay") return Boolean(event[field]);
+    if (field === "attendees") return (event.attendees ?? []).map((a) => String(a).toLowerCase()).sort();
     return event[field] || null;
   }));
+}
+
+/**
+ * The undo of a change to repeating times. The app's own undo puts back what it changed; this
+ * refuses first when the user changed one of the times the change left, so that edit isn't lost.
+ */
+function seriesUndo(call, change) {
+  const left = change.added.map((time) => [time.id, seenByUser(time)]);
+  return () => {
+    for (const [id, seen] of left) {
+      const now = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(id));
+      if (now && seenByUser(now) !== seen) {
+        throw new AgentError("version_conflict", "A time of this repeating event changed again after this change, so undoing it would overwrite that. Nothing was put back.", { id: now.id, currentVersion: versionOf(call.sql, "event", now.id) });
+      }
+    }
+    return restored(call.ctx.services.calendar.undoSeriesChange(change.changeId));
+  };
 }
 
 /**
@@ -251,7 +269,7 @@ async function changeEvent(call, event, patch, scope, label) {
   const calendar = call.ctx.services.calendar;
   if (scope !== "this_occurrence" && isRepeating(event)) {
     const change = await calendar.changeSeries({ id: event.id, patch, scope: scope === "this_and_following" ? "following" : "all" });
-    const undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
+    const undoToken = call.ctx.undo.add(call.client.id, label, seriesUndo(call, change), "calendar");
     const after = call.store.getCalendarEvent(call.store.calendarEventNowKnownAs(change.eventId ?? event.id));
     return { event: after, undoToken, removed: change.removed.length, added: change.added.length };
   }
@@ -735,7 +753,7 @@ export function calendarWriteTools() {
         } else if (args.scope === "this_and_following") {
           const change = await calendar.deleteSeriesFrom(event.id);
           removed = change.removed;
-          undoToken = call.ctx.undo.add(call.client.id, label, () => restored(calendar.undoSeriesChange(change.changeId)), "calendar");
+          undoToken = call.ctx.undo.add(call.client.id, label, seriesUndo(call, change), "calendar");
         } else {
           // The app deletes the times on this event's account, so those it took off are the ones reported.
           const ids = call.sql
