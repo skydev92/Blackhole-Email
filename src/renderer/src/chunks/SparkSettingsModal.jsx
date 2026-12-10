@@ -3366,7 +3366,6 @@ function SparkSettingsModal() {
     updateAccountSettings = useAppStore((s) => s.updateAccountSettings),
     removeAccountById = useAppStore((s) => s.removeAccountById),
     clearDemoData = useAppStore((s) => s.clearDemoData),
-    restoreDemoData = useAppStore((s) => s.restoreDemoData),
     saveEmailTemplate = useAppStore((s) => s.saveEmailTemplate),
     deleteEmailTemplate = useAppStore((s) => s.deleteEmailTemplate),
     saveAppSettings = useAppStore((s) => s.saveAppSettings),
@@ -3522,7 +3521,7 @@ function SparkSettingsModal() {
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-foreground">Linked Mailboxes ({accounts.length})</span>
                         <div className="flex items-center gap-2">
-                          {fe ? (
+                          {fe && (
                             <AppButton
                               size="sm"
                               variant="outline"
@@ -3531,16 +3530,6 @@ function SparkSettingsModal() {
                               }}
                             >
                               Clear Sample Accounts
-                            </AppButton>
-                          ) : (
-                            <AppButton
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                restoreDemoData();
-                              }}
-                            >
-                              Restore Sample Accounts
                             </AppButton>
                           )}
                           {

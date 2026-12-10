@@ -15914,38 +15914,6 @@ class AccountsStore extends CalendarStore {
     }
     this.db.prepare("DELETE FROM profiles WHERE id LIKE 'prf-seed-%'").run();
   }
-  restoreDemoAccounts() {
-    const seed = createInitialSeedData();
-    const currentCount = this.getAllAccounts().length;
-    seed.accounts.forEach((acc, idx) => {
-      if (!this.getAccountById(acc.id)) {
-        this.db.prepare(
-          "INSERT INTO accounts (id, sort_order, payload) VALUES (?, ?, ?)"
-        ).run(acc.id, currentCount + idx, JSON.stringify(acc));
-        this.forgetRemoval(acc.id);
-      }
-    });
-    const restoreFolder = this.db.prepare(
-      "INSERT OR IGNORE INTO mail_folders (id, account_id, external_id, parent_id, name) VALUES (?, ?, ?, ?, ?)"
-    );
-    for (const f of seed.folders) restoreFolder.run(f.id, f.accountId, f.externalId, f.parentId, f.name);
-    for (const t of seed.threads) {
-      if (!this.getThreadById(t.id)) {
-        this.insertThreadWithFts(t);
-      }
-    }
-    for (const evt of seed.events) {
-      this.db.prepare(
-        "INSERT OR IGNORE INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)"
-      ).run(evt.id, evt.startAt, JSON.stringify(evt));
-    }
-    for (const profile of seed.profiles) {
-      this.db.prepare(
-        "INSERT OR IGNORE INTO profiles (id, created_at, payload) VALUES (?, ?, ?)"
-      ).run(profile.id, profile.createdAt, JSON.stringify(profile));
-    }
-  }
-  /** The account's conversations pinned here, for a sync to hold up against the provider's pins: without their text. */
   pinnedThreadsOf(accountId) {
     const rows = this.db.prepare("SELECT id FROM thread_summary WHERE account_id = ? AND is_pinned = 1").all(accountId);
     return this.storedThreads(rows.map((row) => row.id));
@@ -17668,8 +17636,9 @@ class LocalCockpitDatabase extends MailStore {
     aiActivity: () => this.listAiActivity(),
     mailQueue: () => this.listMailQueue()
   };
-  constructor(dbPath) {
+  constructor(dbPath, { sampleData = true } = {}) {
     super();
+    this.sampleData = sampleData;
     this.db = new CompiledOnceDatabase(dbPath);
     const { user_version: done } = this.db.prepare("PRAGMA user_version").get();
     if (done > this.migrations().length) {
@@ -17879,7 +17848,7 @@ class LocalCockpitDatabase extends MailStore {
       }
       return;
     }
-    const seed = createInitialSeedData();
+    const seed = this.sampleData ? createInitialSeedData() : { accounts: [], profiles: [], folders: [], threads: [], events: [], templates: [], rules: [], settings: createDefaultSettings() };
     this.db.exec("BEGIN");
     try {
       const insertAccount = this.db.prepare(
@@ -23589,10 +23558,6 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
     db.clearDemoAccounts();
     return host.loadWindow();
   });
-  handleIpc("cockpit:restore-demo", () => {
-    db.restoreDemoAccounts();
-    return host.loadWindow();
-  });
 }
 const DAY_MS = 864e5;
 const HISTORY_CHARS = 1200;
@@ -28617,7 +28582,7 @@ app.whenReady().then(async () => {
   setRequestSender(proxyAwareSender(session.fromPartition("blackhole-email-network")));
   const dbPath = join(app.getPath("userData"), "blackhole-email.sqlite");
   cockpitDb = withSlowCallLog(
-    timed("opening the mail database", () => new LocalCockpitDatabase(dbPath)),
+    timed("opening the mail database", () => new LocalCockpitDatabase(dbPath, { sampleData: false })),
     "db"
   );
   const db = cockpitDb;
