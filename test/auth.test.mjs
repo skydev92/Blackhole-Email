@@ -173,3 +173,73 @@ test("every call is in the audit log without bodies or secrets", async () => {
   assert.ok(!exported.includes("SECRET BODY TEXT"));
   assert.ok(!exported.includes(agent.token));
 });
+
+/** An OAuth client registered the way an MCP client registers, with PKCE. */
+async function oauthClient(name) {
+  const base = new URL(app.url()).origin;
+  const redirect = "http://127.0.0.1:9/callback";
+  const meta = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+  const reg = await (await fetch(meta.registration_endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: name, redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json();
+  const verifier = randomBytes(32).toString("base64url");
+  const authorizeUrl = (params = {}) => {
+    const url = new URL(meta.authorization_endpoint);
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    for (const [k, v] of Object.entries({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", scope: "mail:read", ...params })) url.searchParams.set(k, v);
+    return url;
+  };
+  const consentFor = () => app.integration.requests().consents.find((c) => c.clientId === reg.client_id);
+  return {
+    base,
+    clientId: reg.client_id,
+    authorizeUrl,
+    consentFor,
+    /** Asks to connect, has the user allow it in the window, and returns the code. */
+    async code() {
+      await fetch(authorizeUrl(), { redirect: "manual" });
+      const consent = consentFor();
+      await app.integration.decideConsent(consent.id, { approve: true, scopes: ["mail:read"], accountIds: [app.accounts()[0].id] });
+      return new URL((await (await fetch(`${base}/oauth/consent/${consent.id}`)).json()).redirect).searchParams.get("code");
+    },
+    exchange: (params) => fetch(meta.token_endpoint, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", client_id: reg.client_id, code_verifier: verifier, redirect_uri: redirect, ...params }) })
+  };
+}
+
+test("an authorization code works once", async () => {
+  const agent = await oauthClient("Replay Agent");
+  const code = await agent.code();
+  const first = await agent.exchange({ code });
+  assert.equal(first.status, 200);
+  assert.ok((await first.json()).access_token);
+  const again = await agent.exchange({ code });
+  assert.equal(again.status, 400);
+  assert.equal((await again.json()).error, "invalid_grant");
+});
+
+test("a code is refused at another redirect URI, and an unregistered one gets no consent", async () => {
+  const agent = await oauthClient("Redirect Agent");
+  const elsewhere = "http://127.0.0.1:9/elsewhere";
+  const wrong = await agent.exchange({ code: await agent.code(), redirect_uri: elsewhere });
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).error, "invalid_grant");
+  const waiting = app.integration.requests().consents.length;
+  const page = await fetch(agent.authorizeUrl({ redirect_uri: elsewhere }), { redirect: "manual" });
+  assert.equal(page.status, 400);
+  assert.equal(page.headers.get("location"), null, "the agent isn't sent to the unregistered address");
+  assert.equal(app.integration.requests().consents.length, waiting, "nothing waits for the user");
+});
+
+test("a consent left unanswered expires, and allowing it then connects nothing", async (t) => {
+  const agent = await oauthClient("Slow Agent");
+  await fetch(agent.authorizeUrl(), { redirect: "manual" });
+  const consent = agent.consentFor();
+  assert.ok(consent, "the consent waits in the app");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 2 * 36e5 });
+  try {
+    assert.equal(agent.consentFor(), undefined, "it no longer waits");
+    await assert.rejects(async () => app.integration.decideConsent(consent.id, { approve: true, scopes: ["mail:read"], accountIds: [app.accounts()[0].id] }));
+    assert.equal((await (await fetch(`${agent.base}/oauth/consent/${consent.id}`)).json()).status, "expired");
+  } finally {
+    t.mock.timers.reset();
+  }
+  assert.notEqual((await app.integration.state()).clients.find((c) => c.id === agent.clientId)?.status, "active");
+});

@@ -130,6 +130,17 @@ test("undo puts an organize change back, once", async () => {
   assert.equal((await agent.fails("mail_undo", { undoToken })).code, "not_found");
 });
 
+test("another client can't spend an undo token", async () => {
+  const other = await app.connect({ scopes: ALL_SCOPES, name: "Other agent" });
+  const thread = app.addThread({ accountId, subject: "My undo" });
+  const { undoToken } = await agent.call("mail_archive", { threadIds: [thread.id] });
+  assert.equal((await other.fails("mail_undo", { undoToken })).code, "not_found");
+  assert.equal((await other.fails("calendar_undo", { undoToken })).code, "not_found");
+  assert.equal(app.db.getThreadById(thread.id).mailbox, "archive", "the change stands");
+  await agent.call("mail_undo", { undoToken });
+  assert.equal(app.db.getThreadById(thread.id).mailbox, "inbox", "the client that made it can still undo it");
+});
+
 test("deleting forever and deleting folders wait for approval", async () => {
   const thread = app.addThread({ accountId, subject: "Delete forever" });
   await agent.call("mail_move_to_trash", { threadIds: [thread.id] });

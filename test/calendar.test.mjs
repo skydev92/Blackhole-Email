@@ -161,6 +161,9 @@ test("calendar undo puts a reschedule back", async () => {
   const event = await create({ title: "Undo move", start: `${day}T10:00:00` });
   const { undoToken } = await agent.call("calendar_reschedule_event", { eventId: event.id, start: `${day}T16:00:00` });
   assert.equal((await agent.call("calendar_get_event", { eventId: event.id })).event.start, zoned(day, "16:00"));
+  const other = await app.connect({ scopes: ALL_SCOPES, name: "Other agent" });
+  assert.equal((await other.fails("calendar_undo", { undoToken })).code, "not_found", "another client can't spend the token");
+  assert.equal((await agent.call("calendar_get_event", { eventId: event.id })).event.start, zoned(day, "16:00"));
   await agent.call("calendar_undo", { undoToken });
   assert.equal((await agent.call("calendar_get_event", { eventId: event.id })).event.start, zoned(day, "10:00"));
 });
