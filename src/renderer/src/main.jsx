@@ -20099,7 +20099,7 @@ function ThreadReadingPane() {
                                   body: De(V).join(`
 
 `),
-                                  attachments: Io,
+                                  attachments: withAttachmentSource(e, V),
                                 })
                               }
                             >
@@ -20368,7 +20368,7 @@ function ThreadReadingPane() {
                                     body: De(V).join(`
 
 `),
-                                    attachments: Io,
+                                    attachments: withAttachmentSource(e, V),
                                   })
                                 }
                                 className="pressable flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

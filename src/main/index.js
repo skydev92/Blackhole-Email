@@ -12713,11 +12713,11 @@ ${altParts.join("\r\n")}\r
   ];
   for (const att of input.attachments ?? []) {
     if (!att.contentBase64) continue;
-    const safeName = encodeMimeHeader(att.filename);
+    const quotedName = `"${encodeMimeHeader(att.filename).replace(/[\\"]/g, "\\$&")}"`;
     mixedParts.push(
       `--${mixedBoundary}`,
-      `Content-Type: ${att.mimeType || "application/octet-stream"}; name="${safeName}"`,
-      `Content-Disposition: attachment; filename="${safeName}"`,
+      `Content-Type: ${att.mimeType || "application/octet-stream"}; name=${quotedName}`,
+      `Content-Disposition: attachment; filename=${quotedName}`,
       "Content-Transfer-Encoding: base64",
       "",
       wrapBase64Lines(att.contentBase64)
@@ -20203,9 +20203,18 @@ function createImapClient(options) {
 }
 const IMAP_RECONCILE_LIMIT = 300;
 const KEPT_FILE_BYTES = 8e6;
-async function fetchImapAttachmentBase64(db, part) {
-  const account = db.getAccountById(part.accountId);
-  const secret2 = await db.getAccountSecret(part.accountId);
+async function fetchImapAttachmentBase64(db, attachment) {
+  const here = sourceHere(db, attachment);
+  const message = here && db.getThreadById(here.threadId)?.messages.find((m) => m.id === here.messageId);
+  if (!message?.externalFolder || !message.externalId) return null;
+  const part = {
+    folder: message.externalFolder,
+    uidValidity: message.externalUidValidity,
+    uid: message.externalId,
+    index: attachment.imapPart.index
+  };
+  const account = db.getAccountById(here.accountId);
+  const secret2 = await db.getAccountSecret(here.accountId);
   if (!account || secret2?.kind !== "imap" || !secret2.imapHost || !secret2.password) return null;
   const client = createImapClient({
     host: secret2.imapHost,
@@ -20467,7 +20476,7 @@ async function syncImapAccount(db, account, secret2) {
         )) {
           if (msg.uid <= prevLastUid || !msg.source) continue;
           if (msg.uid > highestUid) highestUid = msg.uid;
-          const parsed = await simpleParser(msg.source);
+          const parsed = await simpleParser(msg.source, { keepCidLinks: true });
           const fromObj = parsed.from?.value?.[0];
           const senderEmail = fromObj?.address ?? "unknown@mail.local";
           const senderName = fromObj?.name || senderEmail;
@@ -20519,16 +20528,8 @@ async function syncImapAccount(db, account, secret2) {
               filename: att.filename || `attachment-${idx + 1}`,
               mimeType: att.contentType || "application/octet-stream",
               sizeBytes: att.size || 0,
-              // Too big to keep with the email, it's downloaded from the server when it's saved or forwarded.
-              ...att.size <= KEPT_FILE_BYTES ? { contentBase64: att.content.toString("base64") } : {
-                imapPart: {
-                  accountId: account.id,
-                  folder: targetFolder.path,
-                  uidValidity: uidValidityStr,
-                  uid: String(msg.uid),
-                  index: idx
-                }
-              }
+              // Too big to keep with the email, it's downloaded from wherever the email is when it's saved or forwarded.
+              ...att.size <= KEPT_FILE_BYTES ? { contentBase64: att.content.toString("base64") } : { imapPart: { index: idx } }
             });
           }
           const paragraphs = plainText.split(/\r?\n\r?\n/).map((p) => p.trim()).filter(Boolean);
@@ -20959,25 +20960,35 @@ async function filesOrNull(headers, messageId) {
 const DOWNLOADABLE_ATTACHMENTS = /* @__PURE__ */ new Set(["#microsoft.graph.fileAttachment", "#microsoft.graph.itemAttachment"]);
 async function listGraphAttachments(headers, messageId) {
   const listed = [];
-  let url = `${GRAPH_API}/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`;
+  const files = `${GRAPH_API}/me/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`;
+  const filesWithIds = `${files},microsoft.graph.fileAttachment/contentId`;
+  let url = filesWithIds;
   const asked = /* @__PURE__ */ new Set();
   for (let pages = 0; url; pages++) {
     if (pages === MOST_ATTACHMENT_PAGES || asked.has(url)) return null;
     asked.add(url);
-    const res = await fetchWithTimeout(url, { headers });
+    let res = await fetchWithTimeout(url, { headers });
+    if (res.status === 400 && url === filesWithIds) {
+      await res.body?.cancel().catch(() => void 0);
+      res = await fetchWithTimeout(files, { headers });
+    }
     if (res.status === 404) return [];
     if (!res.ok) return null;
     const page2 = await res.json();
     listed.push(...page2.value ?? []);
     url = page2["@odata.nextLink"];
   }
-  return listed.filter((a) => !a.isInline && DOWNLOADABLE_ATTACHMENTS.has(a["@odata.type"] ?? "")).map((a) => {
+  // An inline file is kept when its content id came with it, so the view hides only the ones the body
+  // shows. Without the id, it can't be told from a picture in the body.
+  const listable = (a) => !a.isInline || a.contentId !== void 0;
+  return listed.filter((a) => listable(a) && DOWNLOADABLE_ATTACHMENTS.has(a["@odata.type"] ?? "")).map((a) => {
     const email = a["@odata.type"] === "#microsoft.graph.itemAttachment";
     const name = a.name?.trim() || "Attachment";
     return {
       id: `ms-att-${a.id}`,
       externalMessageId: messageId,
       externalAttachmentId: a.id,
+      ...a.contentId ? { contentId: normalizeContentId(a.contentId) } : {},
       filename: email && !/\.eml$/i.test(name) ? `${name}.eml` : name,
       mimeType: email ? "message/rfc822" : a.contentType || "application/octet-stream",
       sizeBytes: a.size ?? 0
@@ -21951,7 +21962,7 @@ async function downloadAttachment(db, attachment, draftThreadId, sender) {
     const kept2 = keptContent(db, attachment, draftThreadId);
     if (kept2) return kept2;
   }
-  if (attachment.imapPart) return fetchImapAttachmentBase64(db, attachment.imapPart);
+  if (attachment.imapPart) return fetchImapAttachmentBase64(db, attachment);
   const { externalMessageId, externalAttachmentId } = attachment;
   if (!externalMessageId || !externalAttachmentId) return null;
   const accountId = accountOfFile(db, attachment, externalMessageId, sender);
