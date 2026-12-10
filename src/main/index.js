@@ -25,6 +25,8 @@ import { simpleParser } from "mailparser";
 import { createTransport } from "nodemailer";
 import { formatWithOptions, promisify } from "node:util";
 import { createRequire } from "node:module";
+import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
+import { createAgentIntegration } from "./agent/index.js";
 const MOST_SKILLS = 25;
 const MOST_PASSWORD = 128;
 const MOST_LANGUAGES = 10;
@@ -4029,7 +4031,7 @@ class AiSortingWorker {
     if (this.stopped || this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
     this.running = true;
     this.publish();
-    void this.drain().catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
+    void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
       this.asking = void 0;
       this.publish();
@@ -10996,7 +10998,8 @@ function buildMigrations(host) {
     ["forgetting Reply-To lookups a provider may not have answered", () => forgetEmptyReplyTo(host)],
     ["forgetting “emailed” on offers whose email isn’t here", () => forgetOffersGuessedGone(host)],
     ["giving each AI provider its own key", () => host.moveSharedAiKey()],
-    ["taking long dashes out of AI replies", () => takeLongDashesOutOfQuickReplies(host)]
+    ["taking long dashes out of AI replies", () => takeLongDashesOutOfQuickReplies(host)],
+    ["adding the tables for AI agents", () => createAgentTables(host.db)]
   ];
 }
 function protectedStoreName() {
@@ -17895,6 +17898,15 @@ class LocalCockpitDatabase extends MailStore {
     if (dbPath !== ":memory:") this.giveBackEmptySpace();
     this.trackThreadChanges();
     this.trackListWrites();
+    this.trackAgentChanges();
+  }
+  /**
+   * Versions and the change journal AI agents read, kept by triggers on every write. Waits for the
+   * migration that makes their tables, so a database it hasn't reached yet opens all the same.
+   */
+  trackAgentChanges() {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_changes'").get()) return;
+    installChangeTracking(this.db);
   }
   /**
    * Counts the writes to each table a window list is read from, whatever makes them. The counts
@@ -23705,13 +23717,25 @@ async function detectEmailProvider(email) {
 function handleIpc(channel, listener) {
   ipcMain.handle(channel, async (event, ...args) => {
     try {
-      return await timed(channel, () => listener(event, ...args));
+      return await runAs("user", () => timed(channel, () => listener(event, ...args)));
     } catch (err) {
       throw new Error(describeError(err, "Something went wrong. Try again."), { cause: err });
     }
   });
 }
-function registerAccountHandlers(db, host) {
+/** Account work agents may ask for: a sync now. Adding, removing and signing in stay with the window. */
+function accountServices(db, host) {
+  return {
+    syncAccount: (accountId) => host.inSyncTurn(async () => {
+      await host.flushBeforeSync();
+      await syncAccountsOrchestrator(db, accountId);
+      host.kickAiSorting();
+      host.eventBriefs()?.soon();
+      host.sendChanges();
+    })
+  };
+}
+function registerAccountHandlers(db, host, accounts = accountServices(db, host)) {
   handleIpc(
     "cockpit:detect-provider",
     (_e, email) => detectEmailProvider(email)
@@ -23753,16 +23777,7 @@ function registerAccountHandlers(db, host) {
     await db.saveGoogleSignInKey(key2 === null ? null : googleSignInKeyFrom(key2));
     return db.getWindowSettings();
   });
-  handleIpc(
-    "cockpit:sync-account",
-    (_e, accountId) => host.inSyncTurn(async () => {
-      await host.flushBeforeSync();
-      await syncAccountsOrchestrator(db, accountId);
-      host.kickAiSorting();
-      host.eventBriefs()?.soon();
-      host.sendChanges();
-    })
-  );
+  handleIpc("cockpit:sync-account", (_e, accountId) => accounts.syncAccount(accountId));
   handleIpc(
     "cockpit:update-account",
     (_e, accountId, patch) => {
@@ -24212,7 +24227,14 @@ function aiProgressSender(sender, requestId) {
     }, 60);
   };
 }
-function registerAiHandlers(db, host) {
+/** The AI work agents can ask of the app's own provider: a conversation's brief and compose help. */
+function aiServices(db) {
+  return {
+    composeAssist: (input, onProgress) => runAiComposeAssist(db, input, onProgress),
+    threadBrief: (threadId) => requestThreadBrief(db, threadId)
+  };
+}
+function registerAiHandlers(db, host, ai = aiServices(db)) {
   handleIpc(
     "cockpit:ask-ai",
     (e, input) => runSparkAiAssistant(
@@ -24224,12 +24246,9 @@ function registerAiHandlers(db, host) {
   );
   handleIpc(
     "cockpit:ai-compose-assist",
-    (e, input) => runAiComposeAssist(db, input, aiProgressSender(e.sender, input.requestId))
+    (e, input) => ai.composeAssist(input, aiProgressSender(e.sender, input.requestId))
   );
-  handleIpc(
-    "cockpit:ai-thread-brief",
-    (_e, threadId) => requestThreadBrief(db, threadId)
-  );
+  handleIpc("cockpit:ai-thread-brief", (_e, threadId) => ai.threadBrief(threadId));
   handleIpc("cockpit:prepare-ai", () => prepareAiProvider(db));
   handleIpc("cockpit:ai-usage", (_e, force) => readAiUsage(db, force === true));
   handleIpc("cockpit:detect-ai-clis", () => detectAiClis());
@@ -25711,7 +25730,8 @@ function rsvpFrom(input, pendingToo = false) {
   }
   throw new Error("An answer to an invitation has to be yes, maybe or no.");
 }
-function registerCalendarHandlers(db, host) {
+/** What the window and AI agents can do to the calendar; the IPC handlers and agent tools both call these. */
+function calendarServices(db, host) {
   const READ_ONLY_CALENDAR_ERROR = "That calendar is read-only and can’t be changed.";
   const refuseCalendarChange = (accountId) => {
     const account = accountId ? db.getAccountById(accountId) : null;
@@ -25734,125 +25754,139 @@ function registerCalendarHandlers(db, host) {
     if (event.readOnly) throw new Error(READ_ONLY_CALENDAR_ERROR);
     refuseReadOnlyTarget(event.accountId, event.calendarId);
   };
-  handleIpc("cockpit:update-rsvp", (_e, threadId, rsvp) => {
-    refuseCalendarChange(db.getThreadById(String(threadId))?.accountId);
-    db.updateInviteRsvp(String(threadId), rsvpFrom(rsvp, true));
-    host.flushOutbox();
-  });
-  handleIpc("cockpit:respond-event", (_e, eventId, rsvp) => {
-    refuseEventChange(eventId);
-    refuseReadOnlyEvent(eventId);
-    db.respondToEvent(String(eventId), rsvpFrom(rsvp));
-    host.flushOutbox();
-  });
-  handleIpc("cockpit:create-event", async (_e, input) => {
-    refuseCalendarChange(input?.accountId);
-    refuseReadOnlyTarget(input?.accountId, input?.calendarId);
-    const created = await addCalendarEvent(db, input);
-    if (created.series) host.sendChanges();
-    host.eventBriefs()?.soon();
-    return created;
-  });
-  handleIpc("cockpit:update-event", (_e, input) => {
-    refuseEventChange(input?.id);
-    const patchKeys = Object.keys(input?.patch ?? {});
-    const allowLocalOnly = patchKeys.every((k) => k === "highlight" || k === "tone");
-    refuseReadOnlyEvent(input?.id, allowLocalOnly);
-    if (typeof input?.patch?.accountId === "string") refuseCalendarChange(input.patch.accountId);
-    if (typeof input?.patch?.calendarId === "string" || typeof input?.patch?.accountId === "string") {
-      const targetAccountId = typeof input?.patch?.accountId === "string" ? input.patch.accountId : db.getCalendarEvent(db.calendarEventNowKnownAs(String(input?.id)))?.accountId;
-      refuseReadOnlyTarget(
-        targetAccountId,
-        typeof input?.patch?.calendarId === "string" ? input.patch.calendarId : void 0
-      );
-    }
-    const updated = db.updateCalendarEvent(input);
-    host.flushOutbox();
-    host.eventBriefs()?.soon();
-    return updated;
-  });
-  handleIpc("cockpit:request-event-brief", (_e, eventId) => {
-    host.eventBriefs()?.request(String(eventId));
-  });
-  handleIpc("cockpit:save-event-brief", (_e, eventId, text2) => {
-    const saved = db.saveYourEventBrief(String(eventId), typeof text2 === "string" ? text2 : "");
-    if (!saved) throw new Error("That event is no longer on the calendar.");
-    host.sendChanges();
-    return saved;
-  });
-  handleIpc("cockpit:rewrite-event-brief", (_e, eventId) => {
-    host.eventBriefs()?.rewrite(String(eventId));
-  });
-  handleIpc("cockpit:delete-event", (_e, eventId) => {
-    refuseEventChange(eventId);
-    refuseReadOnlyEvent(eventId);
-    db.deleteCalendarEvent(eventId);
-    host.flushOutbox();
-  });
-  handleIpc("cockpit:undo-delete-event", (_e, eventId, deleted) => {
-    const restored = db.undoCalendarEventDelete(eventId, deleted);
-    if (restored) host.flushOutbox();
-    return restored;
-  });
-  handleIpc("cockpit:delete-event-series", (_e, eventId) => {
-    refuseEventChange(eventId);
-    refuseReadOnlyEvent(eventId);
-    const seriesId = db.deleteCalendarSeries(eventId);
-    host.flushOutbox();
-    return seriesId;
-  });
-  handleIpc("cockpit:undo-delete-event-series", (_e, seriesId) => db.undoCalendarSeriesDelete(seriesId));
   const takeOnSeries = async (eventId) => {
     if (db.needsProviderSeries(eventId)) await takeOnSeriesFromProvider(db, eventId);
   };
-  handleIpc("cockpit:change-event-series", async (_e, input) => {
-    refuseEventChange(input?.id);
-    refuseReadOnlyEvent(input?.id);
-    const scope = input?.scope === "following" ? "following" : "all";
-    const repeat = repeatOf(input?.repeat);
-    await takeOnSeries(String(input?.id));
-    refuseEventChange(input?.id);
-    refuseReadOnlyEvent(input?.id);
-    const change = db.changeCalendarSeries({ id: String(input.id), patch: input.patch ?? {}, scope, ...repeat ? { repeat } : {} });
-    if (!change) throw new Error("That event is no longer on the calendar.");
-    host.flushOutbox();
-    host.eventBriefs()?.soon();
-    return change;
-  });
-  handleIpc("cockpit:delete-event-series-from", async (_e, eventId) => {
-    refuseEventChange(eventId);
-    refuseReadOnlyEvent(eventId);
-    await takeOnSeries(String(eventId));
-    refuseEventChange(eventId);
-    refuseReadOnlyEvent(eventId);
-    const change = db.deleteCalendarSeriesFrom(String(eventId));
-    if (!change) throw new Error("That event is no longer on the calendar.");
-    host.flushOutbox();
-    return change;
-  });
-  handleIpc("cockpit:undo-event-series-change", (_e, changeId) => {
-    const undone = db.undoCalendarSeriesChange(String(changeId));
-    if (undone) host.eventBriefs()?.soon();
-    return undone;
-  });
-  handleIpc(
-    "cockpit:list-holidays",
-    (_e, input) => listHolidays(db, input ?? {})
-  );
-  handleIpc(
-    "cockpit:describe-holiday",
-    (_e, input) => describeHoliday(db, input)
-  );
-  handleIpc(
-    "cockpit:suggest-event",
-    (_e, threadId, messageId) => suggestEventFromMail(db, String(threadId), String(messageId))
-  );
-  handleIpc("cockpit:save-availability", (_e, input) => {
-    const offer = availabilityFromWindow(input);
-    if (!offer) throw new Error("The availability couldn’t be read. Try again.");
-    return db.saveAvailabilityOffer(offer);
-  });
-  handleIpc("cockpit:delete-availability", (_e, offerId) => db.deleteAvailabilityOffer(String(offerId)));
+  return {
+    updateRsvp(threadId, rsvp) {
+      refuseCalendarChange(db.getThreadById(String(threadId))?.accountId);
+      db.updateInviteRsvp(String(threadId), rsvpFrom(rsvp, true));
+      host.flushOutbox();
+    },
+    respondToEvent(eventId, rsvp) {
+      refuseEventChange(eventId);
+      refuseReadOnlyEvent(eventId);
+      db.respondToEvent(String(eventId), rsvpFrom(rsvp));
+      host.flushOutbox();
+    },
+    async createEvent(input) {
+      refuseCalendarChange(input?.accountId);
+      refuseReadOnlyTarget(input?.accountId, input?.calendarId);
+      const created = await addCalendarEvent(db, input);
+      if (created.series) host.sendChanges();
+      host.eventBriefs()?.soon();
+      return created;
+    },
+    updateEvent(input) {
+      refuseEventChange(input?.id);
+      const patchKeys = Object.keys(input?.patch ?? {});
+      const allowLocalOnly = patchKeys.every((k) => k === "highlight" || k === "tone");
+      refuseReadOnlyEvent(input?.id, allowLocalOnly);
+      if (typeof input?.patch?.accountId === "string") refuseCalendarChange(input.patch.accountId);
+      if (typeof input?.patch?.calendarId === "string" || typeof input?.patch?.accountId === "string") {
+        const targetAccountId = typeof input?.patch?.accountId === "string" ? input.patch.accountId : db.getCalendarEvent(db.calendarEventNowKnownAs(String(input?.id)))?.accountId;
+        refuseReadOnlyTarget(
+          targetAccountId,
+          typeof input?.patch?.calendarId === "string" ? input.patch.calendarId : void 0
+        );
+      }
+      const updated = db.updateCalendarEvent(input);
+      host.flushOutbox();
+      host.eventBriefs()?.soon();
+      return updated;
+    },
+    requestEventBrief(eventId) {
+      host.eventBriefs()?.request(String(eventId));
+    },
+    saveEventBrief(eventId, text2) {
+      const saved = db.saveYourEventBrief(String(eventId), typeof text2 === "string" ? text2 : "");
+      if (!saved) throw new Error("That event is no longer on the calendar.");
+      host.sendChanges();
+      return saved;
+    },
+    rewriteEventBrief(eventId) {
+      host.eventBriefs()?.rewrite(String(eventId));
+    },
+    deleteEvent(eventId) {
+      refuseEventChange(eventId);
+      refuseReadOnlyEvent(eventId);
+      db.deleteCalendarEvent(eventId);
+      host.flushOutbox();
+    },
+    undoDeleteEvent(eventId, deleted) {
+      const restored = db.undoCalendarEventDelete(eventId, deleted);
+      if (restored) host.flushOutbox();
+      return restored;
+    },
+    deleteSeries(eventId) {
+      refuseEventChange(eventId);
+      refuseReadOnlyEvent(eventId);
+      const seriesId = db.deleteCalendarSeries(eventId);
+      host.flushOutbox();
+      return seriesId;
+    },
+    undoDeleteSeries: (seriesId) => db.undoCalendarSeriesDelete(seriesId),
+    async changeSeries(input) {
+      refuseEventChange(input?.id);
+      refuseReadOnlyEvent(input?.id);
+      const scope = input?.scope === "following" ? "following" : "all";
+      const repeat = repeatOf(input?.repeat);
+      await takeOnSeries(String(input?.id));
+      refuseEventChange(input?.id);
+      refuseReadOnlyEvent(input?.id);
+      const change = db.changeCalendarSeries({ id: String(input.id), patch: input.patch ?? {}, scope, ...repeat ? { repeat } : {} });
+      if (!change) throw new Error("That event is no longer on the calendar.");
+      host.flushOutbox();
+      host.eventBriefs()?.soon();
+      return change;
+    },
+    async deleteSeriesFrom(eventId) {
+      refuseEventChange(eventId);
+      refuseReadOnlyEvent(eventId);
+      await takeOnSeries(String(eventId));
+      refuseEventChange(eventId);
+      refuseReadOnlyEvent(eventId);
+      const change = db.deleteCalendarSeriesFrom(String(eventId));
+      if (!change) throw new Error("That event is no longer on the calendar.");
+      host.flushOutbox();
+      return change;
+    },
+    undoSeriesChange(changeId) {
+      const undone = db.undoCalendarSeriesChange(String(changeId));
+      if (undone) host.eventBriefs()?.soon();
+      return undone;
+    },
+    listHolidays: (input) => listHolidays(db, input ?? {}),
+    describeHoliday: (input) => describeHoliday(db, input),
+    suggestEvent: (threadId, messageId) => suggestEventFromMail(db, String(threadId), String(messageId)),
+    saveAvailability(input) {
+      const offer = availabilityFromWindow(input);
+      if (!offer) throw new Error("The availability couldn’t be read. Try again.");
+      return db.saveAvailabilityOffer(offer);
+    },
+    deleteAvailability: (offerId) => db.deleteAvailabilityOffer(String(offerId))
+  };
+}
+function registerCalendarHandlers(db, host, calendar = calendarServices(db, host)) {
+  handleIpc("cockpit:update-rsvp", (_e, threadId, rsvp) => calendar.updateRsvp(threadId, rsvp));
+  handleIpc("cockpit:respond-event", (_e, eventId, rsvp) => calendar.respondToEvent(eventId, rsvp));
+  handleIpc("cockpit:create-event", (_e, input) => calendar.createEvent(input));
+  handleIpc("cockpit:update-event", (_e, input) => calendar.updateEvent(input));
+  handleIpc("cockpit:request-event-brief", (_e, eventId) => calendar.requestEventBrief(eventId));
+  handleIpc("cockpit:save-event-brief", (_e, eventId, text2) => calendar.saveEventBrief(eventId, text2));
+  handleIpc("cockpit:rewrite-event-brief", (_e, eventId) => calendar.rewriteEventBrief(eventId));
+  handleIpc("cockpit:delete-event", (_e, eventId) => calendar.deleteEvent(eventId));
+  handleIpc("cockpit:undo-delete-event", (_e, eventId, deleted) => calendar.undoDeleteEvent(eventId, deleted));
+  handleIpc("cockpit:delete-event-series", (_e, eventId) => calendar.deleteSeries(eventId));
+  handleIpc("cockpit:undo-delete-event-series", (_e, seriesId) => calendar.undoDeleteSeries(seriesId));
+  handleIpc("cockpit:change-event-series", (_e, input) => calendar.changeSeries(input));
+  handleIpc("cockpit:delete-event-series-from", (_e, eventId) => calendar.deleteSeriesFrom(eventId));
+  handleIpc("cockpit:undo-event-series-change", (_e, changeId) => calendar.undoSeriesChange(changeId));
+  handleIpc("cockpit:list-holidays", (_e, input) => calendar.listHolidays(input));
+  handleIpc("cockpit:describe-holiday", (_e, input) => calendar.describeHoliday(input));
+  handleIpc("cockpit:suggest-event", (_e, threadId, messageId) => calendar.suggestEvent(threadId, messageId));
+  handleIpc("cockpit:save-availability", (_e, input) => calendar.saveAvailability(input));
+  handleIpc("cockpit:delete-availability", (_e, offerId) => calendar.deleteAvailability(offerId));
 }
 `
 @page { size: 8.5in 11in; margin: 0; }
@@ -26184,112 +26218,141 @@ function isSampleAttachment(id) {
   );
   return sampleAttachmentIds.has(id);
 }
-function registerMailHandlers(db, host) {
-  handleIpc("cockpit:thread-html", (_e, threadId) => db.getThreadHtml(threadId));
-  handleIpc("cockpit:thread-text", (_e, threadId) => db.getThreadText(threadId));
-  handleIpc("cockpit:search", (_e, query) => searchMail(db, host.databaseThread(), String(query)));
-  handleIpc("cockpit:update-thread", (_e, threadId, patch) => {
-    const [id] = threadIdsFrom([threadId]);
-    const allowed = threadPatchFrom(patch);
-    return changeThreadsInTurn(() => {
-      db.checkFolderMove([id], allowed);
-      db.updateThreadState(id, allowed);
-      host.flushOutbox();
-    });
-  });
-  handleIpc("cockpit:update-threads", (_e, threadIds, patch) => {
-    const ids = threadIdsFrom(threadIds);
-    const allowed = threadPatchFrom(patch);
-    return changeThreadsInTurn(async () => {
-      db.checkFolderMove(ids, allowed);
-      await updateThreadsInSteps(db, ids, allowed);
-      host.flushOutbox();
-    });
-  });
-  handleIpc("cockpit:stored-thread-fields", (_e, threadIds, fields) => {
-    const ids = threadIdsFrom(threadIds);
-    const wanted = patchFieldsFrom(fields);
-    return changeThreadsInTurn(
-      () => Object.fromEntries(
-        ids.flatMap((id) => {
-          const thread2 = db.getThreadById(id);
-          return thread2 ? [[id, storedFieldsOf(thread2, wanted)]] : [];
-        })
-      )
-    );
-  });
-  handleIpc("cockpit:delete-forever", (_e, threadIds) => {
-    const ids = threadIdsFrom(threadIds);
-    return changeThreadsInTurn(async () => {
-      const result = await deleteThreadsForeverInSteps(db, ids);
-      host.flushOutbox();
-      return result;
-    });
-  });
-  handleIpc("cockpit:create-folder", async (_e, accountId, parentId, name) => {
-    const made = await createMailFolder(db, String(accountId), typeof parentId === "string" ? parentId : null, String(name));
-    host.sendChanges();
-    return made;
-  });
-  handleIpc("cockpit:rename-folder", async (_e, folderId, name) => {
-    const renamed = await renameMailFolder(db, String(folderId), String(name));
-    host.sendChanges();
-    return renamed;
-  });
-  handleIpc(
-    "cockpit:delete-folder",
-    (_e, folderId) => changeThreadsInTurn(async () => {
+/**
+ * What the window and AI agents can do to mail. The IPC handlers below and the agent tools in
+ * `agent/tools` both call these, so a change made either way is checked, queued and undone alike.
+ */
+function mailServices(db, host) {
+  return {
+    threadHtml: (threadId) => db.getThreadHtml(threadId),
+    threadText: (threadId) => db.getThreadText(threadId),
+    search: (query) => searchMail(db, host.databaseThread(), String(query)),
+    updateThread(threadId, patch) {
+      const [id] = threadIdsFrom([threadId]);
+      const allowed = threadPatchFrom(patch);
+      return changeThreadsInTurn(() => {
+        db.checkFolderMove([id], allowed);
+        db.updateThreadState(id, allowed);
+        host.flushOutbox();
+      });
+    },
+    updateThreads(threadIds, patch) {
+      const ids = threadIdsFrom(threadIds);
+      const allowed = threadPatchFrom(patch);
+      return changeThreadsInTurn(async () => {
+        db.checkFolderMove(ids, allowed);
+        await updateThreadsInSteps(db, ids, allowed);
+        host.flushOutbox();
+      });
+    },
+    storedThreadFields(threadIds, fields) {
+      const ids = threadIdsFrom(threadIds);
+      const wanted = patchFieldsFrom(fields);
+      return changeThreadsInTurn(
+        () => Object.fromEntries(
+          ids.flatMap((id) => {
+            const thread2 = db.getThreadById(id);
+            return thread2 ? [[id, storedFieldsOf(thread2, wanted)]] : [];
+          })
+        )
+      );
+    },
+    deleteForever(threadIds) {
+      const ids = threadIdsFrom(threadIds);
+      return changeThreadsInTurn(async () => {
+        const result = await deleteThreadsForeverInSteps(db, ids);
+        host.flushOutbox();
+        return result;
+      });
+    },
+    async createFolder(accountId, parentId, name) {
+      const made = await createMailFolder(db, String(accountId), typeof parentId === "string" ? parentId : null, String(name));
+      host.sendChanges();
+      return made;
+    },
+    async renameFolder(folderId, name) {
+      const renamed = await renameMailFolder(db, String(folderId), String(name));
+      host.sendChanges();
+      return renamed;
+    },
+    deleteFolder: (folderId) => changeThreadsInTurn(async () => {
       await deleteMailFolder(db, String(folderId));
       host.sendChanges();
       host.flushOutbox();
-    })
-  );
-  handleIpc(
-    "cockpit:add-comment",
-    (_e, threadId, body) => db.addThreadComment(threadId, body)
-  );
-  handleIpc(
-    "cockpit:assign-thread",
-    (_e, threadId, assignment) => db.assignThread(threadId, assignment)
-  );
-  handleIpc("cockpit:save-draft", (_e, input) => {
-    checkDraftFiles(input.attachments);
-    return db.saveDraft(input);
-  });
-  handleIpc(
-    "cockpit:delete-draft",
-    (_e, threadId) => db.deleteDraft(threadId)
-  );
-  handleIpc(
-    "cockpit:reply-to",
-    (_e, threadId, messageId) => readReplyTo(db, String(threadId), String(messageId))
-  );
-  handleIpc("cockpit:send-mail", async (_e, input) => {
-    checkFilesToSend(input.attachments);
-    const thread2 = await dispatchOutboundMailAndRecord(db, input, { holdMs: UNDO_SEND_MS });
-    if (thread2.messages.at(-1)?.deliveryStatus === "sending") {
-      setTimeout(() => {
-        if (host.isOpen()) host.flushOutbox();
-      }, UNDO_SEND_MS + 200);
-    }
-    return thread2;
-  });
-  handleIpc("cockpit:undo-send", (_e, threadId, messageId) => {
-    const taken = db.cancelHeldSend(threadId, messageId);
-    return {
-      undone: Boolean(taken),
-      thread: db.getThreadById(threadId),
-      ...taken?.attachments.length ? { attachments: taken.attachments } : {}
-    };
-  });
-  handleIpc(
-    "cockpit:retry-send",
-    (_e, threadId, messageId) => {
+    }),
+    addComment: (threadId, body) => db.addThreadComment(threadId, body),
+    assignThread: (threadId, assignment) => db.assignThread(threadId, assignment),
+    saveDraft(input) {
+      checkDraftFiles(input.attachments);
+      return db.saveDraft(input);
+    },
+    deleteDraft: (threadId) => db.deleteDraft(threadId),
+    replyTo: (threadId, messageId) => readReplyTo(db, String(threadId), String(messageId)),
+    async sendMail(input) {
+      checkFilesToSend(input.attachments);
+      const thread2 = await dispatchOutboundMailAndRecord(db, input, { holdMs: UNDO_SEND_MS });
+      if (thread2.messages.at(-1)?.deliveryStatus === "sending") {
+        setTimeout(() => {
+          if (host.isOpen()) host.flushOutbox();
+        }, UNDO_SEND_MS + 200);
+      }
+      return thread2;
+    },
+    undoSend(threadId, messageId) {
+      const taken = db.cancelHeldSend(threadId, messageId);
+      return {
+        undone: Boolean(taken),
+        thread: db.getThreadById(threadId),
+        ...taken?.attachments.length ? { attachments: taken.attachments } : {}
+      };
+    },
+    retrySend(threadId, messageId) {
       const updated = db.retryFailedSend(threadId, messageId);
       if (updated) host.flushOutbox();
       return updated;
+    },
+    /**
+     * Takes back an email scheduled for later, before it goes; returns the message it removed, so
+     * its words can be kept as a draft, or null when it isn't waiting any more.
+     */
+    cancelScheduled(threadId, messageId) {
+      return changeThreadsInTurn(() => {
+        const thread2 = db.getThreadById(threadId);
+        const message = thread2?.messages.find((m) => m.id === messageId);
+        if (!thread2 || thread2.mailbox !== "scheduled" || !message || !(thread2.scheduledSendAt > (/* @__PURE__ */ new Date()).toISOString())) return null;
+        db.inTransaction(() => db.removeOutboundMessage(threadId, messageId));
+        return message;
+      });
+    },
+    /** A file's bytes, base64: kept on this PC, or downloaded from the provider as Save does. */
+    async attachmentContent(threadId, messageId, attachment) {
+      const kept = db.keptFileContent(attachment.id, { threadId, messageId });
+      if (kept) return kept;
+      if (attachment.contentBase64) return attachment.contentBase64;
+      if (canDownloadAttachment(attachment)) return await downloadAttachment(db, attachment) ?? null;
+      return null;
     }
-  );
+  };
+}
+function registerMailHandlers(db, host, mail = mailServices(db, host)) {
+  handleIpc("cockpit:thread-html", (_e, threadId) => mail.threadHtml(threadId));
+  handleIpc("cockpit:thread-text", (_e, threadId) => mail.threadText(threadId));
+  handleIpc("cockpit:search", (_e, query) => mail.search(query));
+  handleIpc("cockpit:update-thread", (_e, threadId, patch) => mail.updateThread(threadId, patch));
+  handleIpc("cockpit:update-threads", (_e, threadIds, patch) => mail.updateThreads(threadIds, patch));
+  handleIpc("cockpit:stored-thread-fields", (_e, threadIds, fields) => mail.storedThreadFields(threadIds, fields));
+  handleIpc("cockpit:delete-forever", (_e, threadIds) => mail.deleteForever(threadIds));
+  handleIpc("cockpit:create-folder", (_e, accountId, parentId, name) => mail.createFolder(accountId, parentId, name));
+  handleIpc("cockpit:rename-folder", (_e, folderId, name) => mail.renameFolder(folderId, name));
+  handleIpc("cockpit:delete-folder", (_e, folderId) => mail.deleteFolder(folderId));
+  handleIpc("cockpit:add-comment", (_e, threadId, body) => mail.addComment(threadId, body));
+  handleIpc("cockpit:assign-thread", (_e, threadId, assignment) => mail.assignThread(threadId, assignment));
+  handleIpc("cockpit:save-draft", (_e, input) => mail.saveDraft(input));
+  handleIpc("cockpit:delete-draft", (_e, threadId) => mail.deleteDraft(threadId));
+  handleIpc("cockpit:reply-to", (_e, threadId, messageId) => mail.replyTo(threadId, messageId));
+  handleIpc("cockpit:send-mail", (_e, input) => mail.sendMail(input));
+  handleIpc("cockpit:undo-send", (_e, threadId, messageId) => mail.undoSend(threadId, messageId));
+  handleIpc("cockpit:retry-send", (_e, threadId, messageId) => mail.retrySend(threadId, messageId));
   handleIpc("cockpit:pick-attachments", async () => {
     const picked = { attachments: [], refused: [] };
     const window = host.window();
@@ -26809,19 +26872,25 @@ async function syncDueProfileWeather(db, options = {}) {
   }
   return run2;
 }
-function registerProfileHandlers(db, host) {
-  handleIpc("cockpit:save-profile", async (_e, input) => {
-    const before = typeof input?.id === "string" ? db.getProfileById(input.id) : null;
-    const saved = db.saveProfile(input);
-    if (before && (before.name.trim() !== saved.name.trim() || before.resumeStyle !== saved.resumeStyle || before.resumeStyleRandom !== saved.resumeStyleRandom)) {
-      host.profileResumesChanged(saved.id);
+/** Profiles, for the window and AI agents alike. Deleting one stays with the window. */
+function profileServices(db, host) {
+  return {
+    async saveProfile(input) {
+      const before = typeof input?.id === "string" ? db.getProfileById(input.id) : null;
+      const saved = db.saveProfile(input);
+      if (before && (before.name.trim() !== saved.name.trim() || before.resumeStyle !== saved.resumeStyle || before.resumeStyleRandom !== saved.resumeStyleRandom)) {
+        host.profileResumesChanged(saved.id);
+      }
+      if (!saved.weather) {
+        await syncDueProfileWeather(db, { profileId: saved.id, force: true });
+        return db.getProfileById(saved.id) ?? saved;
+      }
+      return saved;
     }
-    if (!saved.weather) {
-      await syncDueProfileWeather(db, { profileId: saved.id, force: true });
-      return db.getProfileById(saved.id) ?? saved;
-    }
-    return saved;
-  });
+  };
+}
+function registerProfileHandlers(db, host, profiles = profileServices(db, host)) {
+  handleIpc("cockpit:save-profile", (_e, input) => profiles.saveProfile(input));
   handleIpc("cockpit:delete-profile", (_e, profileId) => {
     db.deleteProfile(profileId);
   });
@@ -26840,36 +26909,36 @@ function registerProfileHandlers(db, host) {
     }
   );
 }
-function registerRulesHandlers(db, host) {
-  handleIpc(
-    "cockpit:save-template",
-    (_e, tpl) => db.saveTemplate(tpl)
-  );
-  handleIpc(
-    "cockpit:delete-template",
-    (_e, templateId) => db.deleteTemplate(templateId)
-  );
-  handleIpc("cockpit:toggle-rule", (_e, ruleId, enabled) => {
-    db.toggleRule(String(ruleId), enabled === true);
-    host.aiSorting()?.retryNow();
-  });
-  handleIpc(
-    "cockpit:create-rule",
-    (_e, rule) => db.createRule(rule)
-  );
-  handleIpc("cockpit:update-rule", (_e, ruleId, edit) => {
-    const updated = db.updateRule(ruleId, edit);
-    host.aiSorting()?.retryNow();
-    return updated;
-  });
-  handleIpc("cockpit:delete-rule", (_e, ruleId) => {
-    db.deleteRule(ruleId);
-    host.aiSorting()?.retryNow();
-  });
-  handleIpc(
-    "cockpit:contact-action",
-    (_e, action, email) => db.runContactAction(action, email)
-  );
+/** Templates, rules and contacts, for the window and AI agents alike. */
+function rulesServices(db, host) {
+  return {
+    saveTemplate: (tpl) => db.saveTemplate(tpl),
+    deleteTemplate: (templateId) => db.deleteTemplate(templateId),
+    toggleRule(ruleId, enabled) {
+      db.toggleRule(String(ruleId), enabled === true);
+      host.aiSorting()?.retryNow();
+    },
+    createRule: (rule) => db.createRule(rule),
+    updateRule(ruleId, edit) {
+      const updated = db.updateRule(ruleId, edit);
+      host.aiSorting()?.retryNow();
+      return updated;
+    },
+    deleteRule(ruleId) {
+      db.deleteRule(ruleId);
+      host.aiSorting()?.retryNow();
+    },
+    contactAction: (action, email) => db.runContactAction(action, email)
+  };
+}
+function registerRulesHandlers(db, host, rules = rulesServices(db, host)) {
+  handleIpc("cockpit:save-template", (_e, tpl) => rules.saveTemplate(tpl));
+  handleIpc("cockpit:delete-template", (_e, templateId) => rules.deleteTemplate(templateId));
+  handleIpc("cockpit:toggle-rule", (_e, ruleId, enabled) => rules.toggleRule(ruleId, enabled));
+  handleIpc("cockpit:create-rule", (_e, rule) => rules.createRule(rule));
+  handleIpc("cockpit:update-rule", (_e, ruleId, edit) => rules.updateRule(ruleId, edit));
+  handleIpc("cockpit:delete-rule", (_e, ruleId) => rules.deleteRule(ruleId));
+  handleIpc("cockpit:contact-action", (_e, action, email) => rules.contactAction(action, email));
 }
 const AI_SORTING_SETTINGS = [
   "aiSorting",
@@ -28164,6 +28233,7 @@ let whenProfilesChanged = null;
 let whenResumeStyleChanged = null;
 let chromeUserAgent = "";
 let cockpitDb = null;
+let agents = null;
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
@@ -28534,21 +28604,24 @@ async function runPeriodicDeltaSync(db) {
   }
   if (wasDown && !connection.down) void runFastSchedulerTick(db);
 }
-function registerIpcHandlers(db) {
-  handleIpc("cockpit:bootstrap", () => loadWindow(db));
-  registerMailHandlers(db, {
+/**
+ * The hosts each part of the app works through, and the services built on them. The window's IPC
+ * handlers and the AI agents' tools share these, so either way a change is the same change.
+ */
+function createServices(db) {
+  const mailHost = {
     window: () => mainWindow,
     flushOutbox: () => triggerBackgroundOutboxFlush(db),
     sendChanges: () => sendChangesToRenderer(db),
     databaseThread: () => databaseThread,
     isOpen: () => cockpitDb === db
-  });
-  registerCalendarHandlers(db, {
+  };
+  const calendarHost = {
     flushOutbox: () => triggerBackgroundOutboxFlush(db),
     sendChanges: () => sendChangesToRenderer(db),
     eventBriefs: () => eventBriefs
-  });
-  registerAccountHandlers(db, {
+  };
+  const accountHost = {
     flushOutbox: () => triggerBackgroundOutboxFlush(db),
     sendChanges: () => sendChangesToRenderer(db),
     inSyncTurn: runSerializedSync,
@@ -28558,14 +28631,32 @@ function registerIpcHandlers(db) {
     deleteRemovedAccountsMail: () => maintenance.deleteRemovedAccountsMail(),
     loadWindow: () => loadWindow(db),
     onBrowserSignInAuthorized
-  });
-  registerProfileHandlers(db, {
+  };
+  const profileHost = {
     profilesChanged: () => whenProfilesChanged?.(),
     profileResumesChanged: (profileId) => whenProfileResumesChanged?.(profileId),
     profileDeleted: (profileId) => {
     }
-  });
-  registerRulesHandlers(db, { aiSorting: () => aiSorting });
+  };
+  const rulesHost = { aiSorting: () => aiSorting };
+  return {
+    hosts: { mail: mailHost, calendar: calendarHost, accounts: accountHost, profiles: profileHost, rules: rulesHost },
+    mail: mailServices(db, mailHost),
+    calendar: calendarServices(db, calendarHost),
+    accounts: accountServices(db, accountHost),
+    profiles: profileServices(db, profileHost),
+    rules: rulesServices(db, rulesHost),
+    ai: aiServices(db)
+  };
+}
+function registerIpcHandlers(db, services = createServices(db)) {
+  const { hosts } = services;
+  handleIpc("cockpit:bootstrap", () => loadWindow(db));
+  registerMailHandlers(db, hosts.mail, services.mail);
+  registerCalendarHandlers(db, hosts.calendar, services.calendar);
+  registerAccountHandlers(db, hosts.accounts, services.accounts);
+  registerProfileHandlers(db, hosts.profiles, services.profiles);
+  registerRulesHandlers(db, hosts.rules, services.rules);
   registerSettingsHandlers(db, {
     aiSorting: () => aiSorting,
     eventBriefs: () => eventBriefs,
@@ -28580,7 +28671,7 @@ function registerIpcHandlers(db) {
     aiSorting: () => aiSorting,
     eventBriefs: () => eventBriefs,
     showWindow: showMainWindow
-  });
+  }, services.ai);
   handleIpc("cockpit:window-control", (_e, action) => {
     if (!mainWindow) return;
     if (action === "minimize") mainWindow.minimize();
@@ -28644,6 +28735,7 @@ function registerIpcHandlers(db) {
   handleIpc("cockpit:check-for-updates", () => appUpdates?.look(true) ?? null);
   handleIpc("cockpit:download-update", () => appUpdates?.download() ?? null);
   handleIpc("cockpit:restart-to-update", () => appUpdates?.restart());
+  return services;
 }
 protocol.registerSchemesAsPrivileged([
   { scheme: INLINE_IMAGE_SCHEME, privileges: { standard: true, secure: true } },
@@ -28697,7 +28789,57 @@ Your mail and settings are safe in ${app.getPath("userData")}. Please open ${EDI
   app.on("second-instance", showMainWindow);
   app.on("before-quit", () => {
     quitting = true;
+    void agents?.stop().catch(() => void 0);
   });
+}
+/** Where the files that ship beside the app are: the repository in development, Resources when packaged. */
+/** A file shipped beside the app: in Resources when packaged, else in the project, two folders above the built main. */
+function shippedPath(...parts) {
+  return app.isPackaged ? join(process.resourcesPath, ...parts) : join(__dirname, "..", "..", ...parts);
+}
+/** The AI agent integration, and the window's handlers for its Settings tab and approvals. */
+function startAgentIntegration(db, services) {
+  const userData = app.getPath("userData");
+  const integration = createAgentIntegration({
+    store: db,
+    services,
+    edition: { kind: EDITION.lite ? "lite" : "full", name: EDITION.name },
+    appVersion: app.getVersion(),
+    sendChanges: () => sendChangesToRenderer(db),
+    tellWindow,
+    showWindow: showMainWindow,
+    notify: (opts) => notifications.notify("problem", opts),
+    vault: { encrypt: encryptSecret, decrypt: decryptSecret },
+    undoSendMs: UNDO_SEND_MS,
+    paths: {
+      userData,
+      exports: join(userData, "agent-exports"),
+      skills: shippedPath("agent-skills"),
+      executable: process.execPath,
+      bridge: app.isPackaged ? shippedPath("agent-bridge", "agent-bridge.mjs") : shippedPath("src", "agent-bridge", "agent-bridge.mjs")
+    }
+  });
+  handleIpc("cockpit:agent-state", () => integration.state());
+  handleIpc("cockpit:agent-save-settings", (_e, patch) => integration.saveSettings(patch ?? {}));
+  handleIpc("cockpit:agent-update-client", (_e, id, edit) => integration.updateClient(String(id), edit));
+  handleIpc("cockpit:agent-revoke-client", (_e, id) => integration.revokeClient(String(id)));
+  handleIpc("cockpit:agent-create-token", (_e, input) => integration.createToken(input));
+  handleIpc("cockpit:agent-requests", () => integration.requests());
+  handleIpc("cockpit:agent-decide-approval", (_e, id, approve) => integration.decideApproval(id, approve));
+  handleIpc("cockpit:agent-decide-consent", (_e, id, decision) => integration.decideConsent(id, decision));
+  handleIpc("cockpit:agent-undo", (_e, token) => integration.undoFromWindow(token));
+  handleIpc("cockpit:agent-audit", (_e, filters) => integration.auditLog(filters));
+  handleIpc("cockpit:agent-skill-text", (_e, name) => integration.skillText(String(name)));
+  handleIpc("cockpit:agent-install-skills", (_e, target) => integration.installSkills(String(target)));
+  handleIpc("cockpit:agent-export-audit", async () => {
+    const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : void 0;
+    const res = await dialog.showSaveDialog(window, { defaultPath: `blackhole-agent-audit-${new Date().toISOString().slice(0, 10)}.jsonl`, filters: [{ name: "JSON Lines", extensions: ["jsonl"] }] });
+    if (res.canceled || !res.filePath) return null;
+    await writeFile(res.filePath, `${integration.auditExport()}\n`);
+    return res.filePath;
+  });
+  void integration.resume().catch((err) => console.warn("[agents] couldn’t start:", err));
+  return integration;
 }
 app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
@@ -28756,7 +28898,8 @@ app.whenReady().then(async () => {
     () => sendChangesToRenderer(db),
     (words, limit) => rankThreads(db, databaseThread, words, limit)
   );
-  registerIpcHandlers(cockpitDb);
+  const services = registerIpcHandlers(cockpitDb);
+  agents = startAgentIntegration(db, services);
   createMainWindow();
   trayShell.createTray();
   const updatedFrom = db.versionRunBefore(app.getVersion());
@@ -28931,3 +29074,6 @@ app.on("window-all-closed", () => {
     });
   });
 });
+
+/** For the tests, which open a database and its services without a window. */
+export { LocalCockpitDatabase, createServices };

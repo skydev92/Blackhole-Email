@@ -14,15 +14,20 @@
     "dist": "npm run build && electron-builder --mac --universal",
     "dist:x64": "npm run build && electron-builder --mac --x64",
     "dist:arm64": "npm run build && electron-builder --mac --arm64",
-    "release": "npm run build && electron-builder --mac --universal --publish always"
+    "release": "npm run build && electron-builder --mac --universal --publish always",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/register.mjs --test test/*.test.mjs",
+    "acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./test/support/register.mjs test/acceptance/run.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "electron-updater": "6.8.12",
+    "express": "^5.1.0",
     "html-to-text": "^10.0.1",
     "imapflow": "^2.11.0",
     "mailparser": "^3.14.3",
     "nodemailer": "^10.5.0",
-    "unpdf": "^2.2.3"
+    "unpdf": "^2.2.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tanstack/react-virtual": "3.14.26",

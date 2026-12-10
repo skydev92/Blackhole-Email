@@ -9,6 +9,11 @@ files:
   - package.json
   - "!node_modules/unpdf/**"
 asar: true
+extraResources:
+  - from: agent-skills
+    to: agent-skills
+  - from: src/agent-bridge
+    to: agent-bridge
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
