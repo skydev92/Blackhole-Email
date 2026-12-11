@@ -59,7 +59,7 @@ const MAIL_WAITING = `SELECT 1 FROM outbox_queue WHERE account_id = :id UNION AL
 
 export const holdsMail = (db, accountId) => Boolean(db.prepare(`${MAIL_WAITING} LIMIT 1`).get({ id: accountId }));
 
-const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
+export const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
 const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at, seen_at FROM sync_accounts WHERE id = ?").get(key);
 
 export const markOf = (db, key) => rowOf(db, key)?.mark ?? null;

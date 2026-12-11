@@ -79,8 +79,9 @@ Kind `conversation` syncs labels, a category the person chose, mute, set aside, 
 - The id is `<account address>|<provider thread id>` for Gmail (`gm-thr-`) and Outlook (`ms-thr-`) conversations. IMAP conversation ids depend on which message a device saw first, so those conversations don't sync.
 - Each field has its own time (`t` in the record). The newest wins per field; a tie goes to the larger value, so both devices pick the same one.
 - A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete.
-- `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them.
-- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, or `woken` (below).
+- `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them. `keepState` brings the values up to date just before the conversation leaves, so what the person cleared until then, also offline or with sync off, stays cleared.
+- A snooze or reminder that is already due isn't put back. Its row is marked `missed`: this device shows nothing and tells the mail provider nothing, and `read` goes on giving the old time, so a device that still has the conversation wakes it.
+- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, `missed` (above) or `woken` (below).
 - A snooze applies only from a mailbox it can come from, and a cleared snooze puts the conversation back where the provider has it.
 
 ## Due snoozes and reminders

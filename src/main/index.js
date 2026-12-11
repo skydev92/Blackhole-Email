@@ -31,6 +31,7 @@ import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
+import { keepState } from "./cloud-sync/kinds/conversation.js";
 import { useStarterRules } from "./cloud-sync/kinds/rule.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
 import { nameAgain, removeKeepingNames, removeOnRequest, signOutOfAll } from "./cloud-sync/removal.js";
@@ -14311,6 +14312,7 @@ ${a.id}`);
     if (threadIds.length === 0) return;
     const ids = JSON.stringify(threadIds);
     this.inTransaction(() => {
+      keepState(this.db, threadIds);
       this.removeSearchRows(threadIds);
       for (const table of ["message_html", "message_text", "message_files", "inline_images", "ai_triage_queue"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE thread_id IN (SELECT value FROM json_each(?))`).run(ids);
@@ -16023,6 +16025,7 @@ class AccountsStore extends CalendarStore {
     return false;
   }
   deleteAccountData(accountId) {
+    keepState(this.db, this.listThreadIds(accountId));
     this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)").run(accountId);
     this.db.prepare("DELETE FROM account_credentials WHERE account_id = ?").run(accountId);
     this.db.prepare("DELETE FROM sync_state WHERE account_id = ?").run(accountId);
