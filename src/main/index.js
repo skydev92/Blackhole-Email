@@ -2563,10 +2563,10 @@ const VAULT_SCRIPT = [
   "[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password)))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
   "exit 3}"
 ].join(";");
+const WINDOWS_POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 async function readSignInWithPowerShell(script, input) {
-  const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const result = await runCommand(
-    { file: powershell, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
+    { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
     [],
     { input, timeoutMs: SIGN_IN_TIMEOUT_MS }
   );
@@ -4597,8 +4597,8 @@ class AppUpdates {
     const { version } = this.status;
     const reopen = this.reopen;
     console.info(`[update] installing ${version} as the app quits${reopen ? ", then opening it" : ""}`);
-    return () => {
-      if (!engine.install(reopen)) console.warn(`[update] ${version} couldn't start installing`);
+    return async () => {
+      if (!await engine.install(reopen)) console.warn(`[update] ${version} couldn't start installing`);
     };
   }
   wontLook() {
@@ -27927,7 +27927,57 @@ function logoNetwork(userAgent) {
 }
 const run = promisify(execFile);
 const UPDATE_FEED_URL = "https://blackholecopilot.com/api/v1/email/update/";
-const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"e82cf6c4c81b8910bcaaedd648c84057f5b73f55"`;
+const UPDATE_SIGNER_SHA1 = "E82CF6C4C81B8910BCAAEDD648C84057F5B73F55";
+const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"${UPDATE_SIGNER_SHA1.toLowerCase()}"`;
+const SIGNATURE_CHECK_MS = 6e4;
+const SIGNATURE_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "try{$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))",
+  "$s=Get-AuthenticodeSignature -LiteralPath $p",
+  "$c=$s.SignerCertificate",
+  "$t=if($c){[string]$c.Thumbprint}else{''}",
+  "$u=([string]$s.StatusMessage) -ceq [ComponentModel.Win32Exception]::new(-2146762487).Message",
+  "[Console]::Out.Write((ConvertTo-Json -Compress @{status=[string]$s.Status;thumbprint=$t;untrustedRoot=$u}))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
+  "exit 3}"
+].join(";");
+function windowsSignerVerdict(answer, pinned = UPDATE_SIGNER_SHA1) {
+  const refuse = (message) => ({ ok: false, message });
+  let seen;
+  try {
+    seen = JSON.parse(typeof answer === "string" ? answer.trim() : "");
+  } catch {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (!seen || typeof seen !== "object" || Array.isArray(seen) || typeof seen.status !== "string" || typeof seen.thumbprint !== "string") {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (seen.status === "NotSigned") return refuse("The update isn’t signed, so it wasn’t installed");
+  if (seen.status === "HashMismatch") return refuse("The update was changed after it was signed, so it wasn’t installed");
+  const signedByUs = /^[0-9A-Fa-f]{40}$/.test(seen.thumbprint) && seen.thumbprint.toUpperCase() === pinned.toUpperCase();
+  if (!signedByUs) return refuse("The update isn’t signed by Blackhole Copilot, so it wasn’t installed");
+  const intact = seen.status === "Valid" || seen.status === "UnknownError" && seen.untrustedRoot === true;
+  return intact ? { ok: true } : refuse("The update’s signature couldn’t be confirmed, so it wasn’t installed");
+}
+async function readInstallerSignature(file, send = runCommand) {
+  try {
+    const result = await send(
+      { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SIGNATURE_SCRIPT], env: {} },
+      [],
+      { input: Buffer.from(file, "utf8").toString("base64"), timeoutMs: SIGNATURE_CHECK_MS }
+    );
+    return result.code === 0 && !result.timedOut ? result.stdout : "";
+  } catch {
+    return "";
+  }
+}
+async function requireOwnSignature(file, expectedSha512, read = readInstallerSignature) {
+  const refuse = (message) => Object.assign(new Error(message), { code: "ERR_UPDATE_NOT_SIGNED" });
+  const before = await sha512Of(file).catch(() => null);
+  if (before === null || before !== expectedSha512) throw refuse("The update isn’t the file that was downloaded, so it wasn’t installed");
+  const verdict = windowsSignerVerdict(await read(file));
+  if (!verdict.ok) throw refuse(verdict.message);
+  if (await sha512Of(file).catch(() => null) !== before) throw refuse("The update changed while it was being checked, so it wasn’t installed");
+}
 function macBundleOf(execPath) {
   const bundle = dirname(dirname(dirname(execPath)));
   return bundle.endsWith(".app") ? bundle : null;
@@ -28149,6 +28199,19 @@ async function makeUpdateEngine() {
     };
   };
   if (process.platform === "darwin") return { find, ...macEngine() };
+  const refuseUnlessOwn = async () => {
+    const helper = updater.downloadedUpdateHelper;
+    const file = updater.installerPath;
+    const expected = helper?.downloadedFileInfo?.sha512;
+    try {
+      if (!file || !expected) throw Object.assign(new Error("There is no downloaded update to install"), { code: "ERR_UPDATE_NOT_SIGNED" });
+      await requireOwnSignature(file, expected);
+    } catch (err) {
+      await helper?.clear().catch(() => void 0);
+      throw err;
+    }
+    return file;
+  };
   return {
     find,
     async fetch(found, progress) {
@@ -28158,20 +28221,32 @@ async function makeUpdateEngine() {
       const downloads2 = join(cache.root, "download");
       const own = join(downloads2, basename(installer.url));
       await clearExcept(downloads2, `${basename(own)}.part`);
+      let ready = false;
       if (!existsSync(`${own}.part`) && existsSync(join(cache.root, "installer.exe"))) {
         try {
           await watchedDownload(updater, progress, installer.size);
-          return;
+          ready = true;
         } catch (err) {
           console.info(`[update] the whole installer comes instead of what changed: ${describeUpdateError(err, true)}`);
         }
       }
-      await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
-      await handToElectronUpdater(own, cache.pending, installer);
-      await watchedDownload(updater, progress);
+      if (!ready) {
+        await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
+        await handToElectronUpdater(own, cache.pending, installer);
+        await watchedDownload(updater, progress);
+      }
+      await refuseUnlessOwn();
     },
     // Silently, as the app has quit: the installer waits for it to end, and opens the new version with `reopen`.
-    install: (reopen) => updater.install(true, reopen)
+    async install(reopen) {
+      try {
+        const checked = await refuseUnlessOwn();
+        return updater.installerPath === checked && updater.install(true, reopen);
+      } catch (err) {
+        console.warn(`[update] ${describeUpdateError(err, true)}`);
+        return false;
+      }
+    }
   };
 }
 async function updaterCache(updater) {
@@ -29181,12 +29256,12 @@ app.on("window-all-closed", () => {
   ]).catch(() => void 0).then(() => databaseThread?.stop()).finally(() => {
     db?.close();
     const install = appUpdates?.installAsTheAppQuits();
-    void stopLogFile().finally(() => {
-      install?.();
+    void stopLogFile().finally(async () => {
+      await install?.();
       app.quit();
     });
   });
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress, windowsSignerVerdict, requireOwnSignature, readInstallerSignature, UPDATE_SIGNER, SIGNATURE_SCRIPT };
