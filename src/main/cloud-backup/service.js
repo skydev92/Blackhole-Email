@@ -17,6 +17,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const RETRY_MS = 10 * 60_000;
 const DEVICES_FRESH_MS = 30_000;
 const RESTORE_HOLD_MS = 15 * 60_000;
+const RESTORE_SYNC_MS = 30_000;
 
 const FAMILY = { gmail: "google", outlook: "microsoft" };
 const NEEDS_MAIN = "Cloud backup needs a Google or Microsoft account as your main account. Choose one in Settings, then try again.";
@@ -43,7 +44,8 @@ const initialState = () => ({
   lastErrorStatus: null,
   lastAttemptAt: null,
   lastFingerprint: null,
-  firstMerge: null
+  firstMerge: null,
+  restored: false
 });
 
 const sameAddress = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -424,6 +426,7 @@ export function createCloudBackup(deps) {
         onFirstMerge: deps.backupDatabase ? backUpBeforeFirstMerge : undefined,
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });
+      if (state.restored) await engine.adoptRestored(() => writeState({ restored: false }));
       sync = { engine, tracker };
       engine.start();
     })().finally(() => {
@@ -588,13 +591,14 @@ export function createCloudBackup(deps) {
           lastSizeBytes: ready.size,
           lastError: null,
           lastErrorStatus: null,
-          lastFingerprint: fingerprint(db)
+          lastFingerprint: fingerprint(db),
+          restored: true
         });
       }
     });
     release();
     deps.onChange?.(statusOf(next));
-    void startSync().catch(() => void 0);
+    await Promise.race([startSync().then(() => sync?.engine.run()), new Promise((resolve) => setTimeout(resolve, RESTORE_SYNC_MS).unref?.())]).catch(() => void 0);
     deps.startFirstSyncs();
     return statusOf(readState());
   }

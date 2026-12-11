@@ -96,6 +96,10 @@ Signing in to the mailbox again clears the mark. When a removal and an edit meet
 
 A mailbox added this way gets the account first, with `needsSignIn`, then its sign-in, then its first sync.
 
+## Restoring
+
+"Restore from Blackhole cloud" puts the backup back, then reads the records. `adoptRestored` first records every restored item as synced, with version 0, so none counts as a local edit and records newer than the backup win. After the first download, items the cloud has never heard of are sent as new; with no records yet (a backup made by 0.1.2) that is all of them. Without sync on the server the restore is the backup alone, and this waits until sync is there.
+
 ## First merge
 
 The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.

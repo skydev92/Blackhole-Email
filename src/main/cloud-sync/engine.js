@@ -1,5 +1,5 @@
 import { VaultError } from "../cloud-backup/vault-client.js";
-import { RecordFormatError, fieldsHash, openRecord, sealRecord, secretHash } from "./record.js";
+import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord, secretHash } from "./record.js";
 import { SecretNotReady, readySecrets } from "./secrets.js";
 
 const PAGE_RECORDS = 500;
@@ -327,6 +327,32 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     }
   }
 
+  function adoptRestored(alongside) {
+    return withSecrets([], () => inTransaction(() => {
+      for (const kind of registry.all) {
+        for (const id of kind.ids(db)) {
+          const local = kind.read(db, id);
+          if (local != null) tracker.saveRecord({ kind: kind.kind, id, key: recordKey(keys, kind.kind, id), version: 0, hash: hashOf(kind, local) });
+          tracker.clearDirty(kind.kind, id);
+        }
+      }
+      tracker.markMerged(registry);
+      tracker.markRestored(true);
+      alongside();
+    }));
+  }
+
+  function sendWhatCloudLacks() {
+    if (!tracker.isRestored()) return;
+    inTransaction(() => {
+      for (const { kind, id } of tracker.unknownToCloud()) {
+        tracker.forget(kind, id);
+        tracker.touch(kind, id);
+      }
+      tracker.markRestored(false);
+    });
+  }
+
   async function cycle() {
     lastRunAt = at();
     const found = { received: 0, applied: 0, unreadable: 0, failed: [] };
@@ -336,6 +362,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       try {
         await download(found);
         await retryParked(found);
+        sendWhatCloudLacks();
         if (at() >= fullUntil) await uploadUnlessFull(found, sent);
       } finally {
         if (found.applied) onApplied?.();
@@ -370,6 +397,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
   return {
     run,
     tick,
+    adoptRestored,
     start() {
       stopped = false;
       void run();

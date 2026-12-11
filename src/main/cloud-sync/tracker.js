@@ -9,6 +9,7 @@ const CURSOR_META = "cursor";
 const scannedMeta = (kind) => `scanned:${kind}`;
 const mergedMeta = (kind) => `merged:${kind}`;
 const BACKUP_META = "first_merge_backup";
+const RESTORED_META = "restored";
 
 const TABLES = `
   CREATE TABLE IF NOT EXISTS sync_dirty (
@@ -174,6 +175,10 @@ export function createTracker({ db, inTransaction }) {
       void db.prepare("INSERT OR REPLACE INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, key, version, hash, deleted ? 1 : 0),
     park: ({ kind, id, key, version, data }) => void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, data) VALUES (?, ?, ?, ?, ?)").run(kind, id, key, version, data),
     parked: () => db.prepare("SELECT kind, id, key, version, data FROM sync_waiting ORDER BY kind, id").all(),
+    isRestored: () => get(RESTORED_META) === "1",
+    markRestored: (restored) => set(RESTORED_META, restored ? "1" : "0"),
+    unknownToCloud: () => db.prepare("SELECT kind, id FROM sync_records WHERE version = 0").all(),
+    forget: (kind, id) => void db.prepare("DELETE FROM sync_records WHERE kind = ? AND id = ?").run(kind, id),
     unpark: (kind, id) => void db.prepare("DELETE FROM sync_waiting WHERE kind = ? AND id = ?").run(kind, id),
     isMerged: (kind) => get(mergedMeta(kind.kind)) === String(kind.version),
     markMerged: (registry) => registry.all.forEach((kind) => set(mergedMeta(kind.kind), kind.version)),
