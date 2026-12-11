@@ -3,9 +3,11 @@ import { BackupFormatError, backupKeyFromRecoveryKey, newBackupKey, openSnapshot
 import { GOOGLE_FOLDER_SCOPE, KeyStoreError, MICROSOFT_FOLDER_SCOPE, googleDriveKeyStore, keyDocument, onedriveKeyStore, parseKeyDocument } from "./keystore.js";
 import { KEY_META, STATE_META, exportPayload, fingerprint, importPayload } from "./snapshot.js";
 import { VaultConflict, VaultError, createVaultClient } from "./vault-client.js";
+import { hostAccounts } from "../cloud-sync/accounts.js";
 import { createSyncEngine } from "../cloud-sync/engine.js";
 import { KINDS, createKindRegistry } from "../cloud-sync/kinds.js";
 import { recordKeys } from "../cloud-sync/record.js";
+import { openSecrets } from "../cloud-sync/secrets.js";
 import { createTracker } from "../cloud-sync/tracker.js";
 
 export { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE };
@@ -65,6 +67,7 @@ export function createCloudBackup(deps) {
   let signingIn = false;
   let sync = null;
   let starting = null;
+  const accountChanges = [];
 
   function readState() {
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(STATE_META);
@@ -402,6 +405,8 @@ export function createCloudBackup(deps) {
       if (state.state === "conflict") state = await joinFromConflict(state);
       const key = await readKey();
       if (!key) return;
+      openSecrets(db, { seal, unseal });
+      if (store.accountsForSync) hostAccounts(db, { ...store.accountsForSync(), note: (what, accountId) => accountChanges.push({ what, accountId }) });
       const registry = createKindRegistry(deps.kinds ?? KINDS);
       const tracker = trackerFor(state, registry);
       const engine = createSyncEngine({
@@ -415,7 +420,7 @@ export function createCloudBackup(deps) {
         deviceId: state.deviceId,
         now,
         onChange: () => deps.onChange?.(statusOf(readState())),
-        onApplied: () => deps.onApplied?.(),
+        onApplied: () => deps.onApplied?.(accountChanges.splice(0)),
         onFirstMerge: deps.backupDatabase ? backUpBeforeFirstMerge : undefined,
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });

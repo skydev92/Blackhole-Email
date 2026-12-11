@@ -91,6 +91,11 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     tracker.clearDirty(known.kind, known.id);
   }
 
+  function write(kind, id, fields) {
+    const apply = () => kind.apply(db, id, fields, { joining: !tracker.isMerged(kind) });
+    return kind.quiet ? tracker.quietly(registry, apply) : apply();
+  }
+
   function integrate(kind, content, { key, version, data }, found) {
     const local = kind.read(db, content.id);
     const synced = tracker.record(kind.kind, content.id);
@@ -103,7 +108,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       result = tracker.isMerged(kind) ? kind.merge({ fields: local, at: entry?.at ?? "", by: deviceId }, { fields: content.fields, at: content.at, by: content.by }) : content.fields;
     }
     const resultHash = hashOf(kind, result);
-    if (resultHash !== localHash && kind.apply(db, content.id, result) === false) {
+    if (resultHash !== localHash && write(kind, content.id, result) === false) {
       tracker.park({ kind: kind.kind, id: content.id, key, version, data });
       tracker.saveRecord({ kind: kind.kind, id: content.id, key, version, hash: localHash });
       return;

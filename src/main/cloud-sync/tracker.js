@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { fieldsHash } from "./record.js";
 
 const TRIGGER_PREFIX = "sync:";
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -38,6 +39,11 @@ const TABLES = `
     version INTEGER NOT NULL,
     data TEXT NOT NULL,
     PRIMARY KEY (kind, id)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS sync_accounts (
+    id TEXT PRIMARY KEY,
+    mark TEXT,
+    signed_in_at TEXT
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sync_clocks (
     kind TEXT NOT NULL,
@@ -123,14 +129,34 @@ export function createTracker({ db, inTransaction }) {
   function uninstall() {
     inTransaction(() => {
       dropTriggers();
-      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks;");
+      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks; DROP TABLE IF EXISTS sync_accounts;");
     });
+  }
+
+  const allDirty = () => new Map(db.prepare("SELECT kind, id, rev FROM sync_dirty").all().map((entry) => [`${entry.kind}\0${entry.id}`, entry]));
+
+  function quietly(registry, run) {
+    const before = allDirty();
+    const result = run();
+    for (const [key, { kind: name, id }] of allDirty()) {
+      const kind = before.has(key) ? null : registry.get(name);
+      if (!kind || kind.secret) continue;
+      const local = kind.read(db, id);
+      const known = api.record(name, id);
+      if (local === undefined) api.clearDirty(name, id);
+      else if (known) {
+        api.saveRecord({ ...known, hash: local && fieldsHash(local), deleted: local === null });
+        api.clearDirty(name, id);
+      }
+    }
+    return result;
   }
 
   const recordOf = (row) => row && { ...row, deleted: Boolean(row.deleted) };
 
-  return {
+  const api = {
     installed: hasTables,
+    quietly,
     install,
     reset,
     uninstall,
@@ -155,4 +181,5 @@ export function createTracker({ db, inTransaction }) {
     markBackedUp: (registry) => set(BACKUP_META, registry.signature),
     countRecords: (kind) => db.prepare("SELECT count(*) AS n FROM sync_records WHERE kind = ? AND deleted = 0").get(kind).n
   };
+  return api;
 }

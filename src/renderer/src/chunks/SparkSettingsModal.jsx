@@ -3487,16 +3487,28 @@ function SparkSettingsModal() {
     fe = accounts.some((s) => !s.authMode || s.authMode === "demo"),
     pe = resolveMainMailAccount(accounts, settings.mainAccountId),
     ve = groupProfilesByAccountId(profiles),
+    [inSync, setInSync] = React.useState(true),
     re = (s) => {
       if (!Rt(s)) return "Remove this sample account and its sample mail?";
-      const C = `Remove ${s.email}? Its downloaded mail leaves this PC; nothing is deleted from the server.`;
-      if (s.id !== pe?.id) return C;
+      const isMain = s.id === pe?.id,
+        mail = "nothing is deleted from the server.";
+      if (inSync && !isMain)
+        return `Remove ${s.email} from every device in sync? Its downloaded mail leaves them all; ${mail}`;
+      const C = `Remove ${s.email}${inSync ? " from this device only" : ""}? ${inSync ? "It’s your main account, so your other devices keep it. " : ""}Its downloaded mail leaves this PC; ${mail}`;
+      if (!isMain) return C;
       const a = resolveMainMailAccount(
         accounts.filter((P) => P.id !== s.id),
         "",
       );
       return a ? `${C} ${a.email} becomes your main account.` : C;
     };
+  React.useEffect(() => {
+    settingsOpen &&
+      centralControlApi.cloudBackupStatus().then(
+        (status) => setInSync(status.enabled),
+        () => {},
+      );
+  }, [settingsOpen]);
   return (
     <Dialog
       open={settingsOpen}
