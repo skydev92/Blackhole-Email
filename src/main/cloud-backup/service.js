@@ -40,7 +40,8 @@ const initialState = () => ({
   lastError: null,
   lastErrorStatus: null,
   lastAttemptAt: null,
-  lastFingerprint: null
+  lastFingerprint: null,
+  firstMerge: null
 });
 
 const sameAddress = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -116,6 +117,7 @@ export function createCloudBackup(deps) {
       lastSyncedAt: engine?.lastSyncedAt ?? null,
       devices: state.enabled && devices.list ? devices.list.map((device) => ({ ...device, backup: backupFlag(device, state) })) : [],
       role: state.role,
+      firstMerge: state.firstMerge ?? null,
       error: signedOut ? null : (engine?.error ?? null)
     };
   }
@@ -383,6 +385,15 @@ export function createCloudBackup(deps) {
     return tracker;
   }
 
+  async function backUpBeforeFirstMerge() {
+    const backupFile = await deps.backupDatabase();
+    saveState({ firstMerge: { at: now().toISOString(), backupFile } });
+  }
+
+  function dismissFirstMerge() {
+    return statusOf(saveState({ firstMerge: null }));
+  }
+
   async function startSync() {
     if (sync || starting) return starting;
     starting = (async () => {
@@ -404,6 +415,8 @@ export function createCloudBackup(deps) {
         deviceId: state.deviceId,
         now,
         onChange: () => deps.onChange?.(statusOf(readState())),
+        onApplied: () => deps.onApplied?.(),
+        onFirstMerge: deps.backupDatabase ? backUpBeforeFirstMerge : undefined,
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });
       sync = { engine, tracker };
@@ -595,6 +608,7 @@ export function createCloudBackup(deps) {
     stop: discard,
     start: () => startSync().catch(() => void 0),
     syncNow,
+    dismissFirstMerge,
     removeDevice,
     makeBackupDevice,
     syncEngine: () => sync?.engine ?? null

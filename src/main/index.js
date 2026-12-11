@@ -29,6 +29,7 @@ import { createAgentTables, installChangeTracking, runAs } from "./agent/changes
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
+import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -22870,6 +22871,7 @@ async function signInForCloudBackup(db, { provider, nonce, loginHint }, hooks = 
 }
 const CLOUD_BACKUP_TICK_MS = 60e3;
 function registerCloudBackupHandlers(db, host, accounts) {
+  useSettingDefaults(createDefaultSettings());
   const backup = createCloudBackup({
     store: db,
     seal: (text) => encryptSecret(text),
@@ -22889,11 +22891,25 @@ function registerCloudBackupHandlers(db, host, accounts) {
       host.sendChanges();
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
-    onChange: (status) => tellWindow("cloud-backup:status-changed", status)
+    onChange: (status) => tellWindow("cloud-backup:status-changed", status),
+    onApplied: () => host.sendChanges(),
+    backupDatabase: async () => {
+      const folder = backupFolder(app.getPath("userData"));
+      await mkdir(folder, { recursive: true });
+      const file = join(folder, `blackhole-email-before-sync-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`);
+      await rm(`${file}.partial`, { force: true });
+      await db.backupTo(`${file}.partial`).catch(async (err) => {
+        await rm(`${file}.partial`, { force: true });
+        throw err;
+      });
+      await rename(`${file}.partial`, file);
+      return file;
+    }
   });
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
   handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));
   handleIpc("cloud-backup:sync-now", () => backup.syncNow());
+  handleIpc("cloud-backup:dismiss-first-merge", () => backup.dismissFirstMerge());
   handleIpc("cloud-backup:remove-device", (_e, deviceId) => backup.removeDevice(String(deviceId ?? "")));
   handleIpc("cloud-backup:make-backup-device", () => backup.makeBackupDevice());
   handleIpc("cloud-backup:backup-now", () => backup.backupNow());
