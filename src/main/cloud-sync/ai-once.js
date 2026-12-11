@@ -21,10 +21,8 @@ const RESULTS = "ai-result";
 const NOTES = "event-note";
 const MOST_KEYS = 50;
 const WINDOW_BATCHES = 8;
-const FIRST_ANSWER_MS = 8_000;
 const HOLD_MS = 3 * 60_000;
 const BUSY_MS = 60_000;
-const ALONE_MS = 60_000;
 const FLUSH_MS = 30_000;
 const LOOK_AGAIN_MS = [15_000, 30_000];
 const DAY_MS = 24 * 60 * 60_000;
@@ -63,7 +61,6 @@ const briefOf = ({ sentAt: _at, quickReplies, ...rest }, forMessageId) => ({
 export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, now = Date.now }) {
   const holds = new Map();
   const resting = new Map();
-  let aloneUntil = 0;
   let flushTimer = null;
   let flushedAt = 0;
   let seenReceived = 0;
@@ -94,14 +91,11 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
   async function negotiate(kind, ids) {
     const sync = engine();
     if (!sync) return { go: "alone" };
-    let gate = sync.aiGate();
-    if (gate.go === "unknown") {
-      await sync.firstAnswer(FIRST_ANSWER_MS);
-      gate = sync.aiGate();
-      if (gate.go === "unknown") return { go: "alone" };
+    const gate = sync.aiGate();
+    if (gate.go !== "reserve") {
+      if (gate.probe) void sync.reserve(ids.slice(0, MOST_KEYS).map((id) => sync.recordKey(kind, id))).catch(() => void 0);
+      return gate;
     }
-    if (gate.go !== "reserve") return gate;
-    if (now() < aloneUntil) return { go: "alone" };
     const deal = { go: "reserve", granted: new Set(), done: new Set(), busy: new Set() };
     try {
       const byKey = new Map(ids.map((id) => [sync.recordKey(kind, id), id]));
@@ -112,9 +106,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       }
     } catch {
       const after = sync.aiGate();
-      if (after.go !== "reserve") return after;
-      aloneUntil = now() + ALONE_MS;
-      return { go: "alone" };
+      return after.go === "reserve" ? { go: "alone" } : after;
     }
     for (const id of deal.granted) holds.set(keyOf(kind, id), now() + HOLD_MS);
     for (const id of deal.busy) resting.set(keyOf(kind, id), now() + BUSY_MS);
