@@ -53,8 +53,14 @@ export function mailboxes(db) {
 
 export const mailboxesOf = (db, key) => mailboxes(db).filter((account) => mailboxKey(account) === key);
 
+const MAIL_WAITING = `SELECT 1 FROM outbox_queue WHERE account_id = :id UNION ALL
+  SELECT 1 FROM threads t WHERE t.mailbox = 'scheduled' AND (t.account_id = :id OR EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(t.payload) THEN t.payload ELSE '{}' END, '$.messages') m WHERE json_extract(m.value, '$.fromAccountId') = :id))`;
+
+export const holdsMail = (db, accountId) => Boolean(db.prepare(`${MAIL_WAITING} LIMIT 1`).get({ id: accountId }));
+
 const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
-const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at FROM sync_accounts WHERE id = ?").get(key);
+const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at, seen_at FROM sync_accounts WHERE id = ?").get(key);
 
 export const markOf = (db, key) => rowOf(db, key)?.mark ?? null;
 export const signedInAt = (db, key) => rowOf(db, key)?.signed_in_at ?? null;
@@ -64,10 +70,40 @@ export const setMark = (db, key, mark) => void db.prepare("INSERT INTO sync_acco
 export const setSignedInAt = (db, key, at) =>
   void db.prepare("INSERT INTO sync_accounts (id, signed_in_at) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET signed_in_at = excluded.signed_in_at").run(key, at);
 
+export function noteSeen(db, key, at) {
+  if (at > (rowOf(db, key)?.seen_at ?? "")) db.prepare("INSERT INTO sync_accounts (id, seen_at) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET seen_at = excluded.seen_at").run(key, at);
+}
+
 export function noteSignIn(db, account) {
   if (!isMailbox(account) || !keeps(db)) return;
-  setMark(db, mailboxKey(account), null);
-  setSignedInAt(db, mailboxKey(account), new Date().toISOString());
+  const key = mailboxKey(account);
+  const { signed_in_at: mine, seen_at: seen } = rowOf(db, key) ?? {};
+  const latest = Math.max(...[mine, seen].map((at) => Date.parse(at) || 0));
+  setMark(db, key, null);
+  setSignedInAt(db, key, new Date(Math.max(Date.now(), latest + 1)).toISOString());
 }
 
 export const wasRemoved = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = 'removed' AND substr(id, instr(id, '|') + 1) = ?").get(email));
+
+const isAway = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark IN ('removed', 'gone', 'left') AND substr(id, instr(id, '|') + 1) = ?").get(email));
+
+export function placesOf(db, emails) {
+  const here = new Map();
+  const away = [];
+  for (const email of emails) {
+    const accountId = accountOfEmail(db, email);
+    if (accountId !== null) here.set(email, accountId);
+    else if (isAway(db, email)) away.push(email);
+    else return null;
+  }
+  return { here, away };
+}
+
+export const awayOf = (db, kind, id) => Object.fromEntries(db.prepare("SELECT email, value FROM sync_away WHERE kind = ? AND id = ?").all(kind, id).map((row) => [row.email, JSON.parse(row.value)]));
+
+export function keepAway(db, kind, id, byEmail) {
+  db.prepare("DELETE FROM sync_away WHERE kind = ? AND id = ?").run(kind, id);
+  for (const [email, value] of Object.entries(byEmail)) db.prepare("INSERT INTO sync_away (kind, id, email, value) VALUES (?, ?, ?, ?)").run(kind, id, email, JSON.stringify(value));
+}
+
+export const namedAway = (db, email) => (keeps(db) ? db.prepare("SELECT kind, id FROM sync_away WHERE email = ?").all(lower(email)) : []);

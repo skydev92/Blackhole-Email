@@ -44,7 +44,15 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS sync_accounts (
     id TEXT PRIMARY KEY,
     mark TEXT,
-    signed_in_at TEXT
+    signed_in_at TEXT,
+    seen_at TEXT
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS sync_away (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (kind, id, email)
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sync_clocks (
     kind TEXT NOT NULL,
@@ -130,7 +138,7 @@ export function createTracker({ db, inTransaction }) {
   function uninstall() {
     inTransaction(() => {
       dropTriggers();
-      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks; DROP TABLE IF EXISTS sync_accounts;");
+      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks; DROP TABLE IF EXISTS sync_accounts; DROP TABLE IF EXISTS sync_away;");
     });
   }
 

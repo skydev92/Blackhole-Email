@@ -12,7 +12,7 @@ Devices signed in to the same main account share small encrypted records through
 | `engine.js` | Download, merge, upload, states, timers. |
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
-| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here. |
+| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here, and `sync_away`: what an item says of mailboxes this device does not have. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
@@ -49,6 +49,22 @@ defineKind({
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
 - No server, or a server without sync routes (404 or 503), leaves the app as it was: state `unsupported`, retried every 30 minutes. `holdAiMs()` is 10 minutes at most, and only after a network error from a server that has answered before.
 
+## One key for a vault
+
+Every device of a vault uses the same key, so all of them can open its backup and its records.
+
+- A device makes a new key only for a vault with no backup and no records.
+- It sends no record before the vault holds a first full backup. Two devices turned on at the same moment each make a key and a first backup; the server accepts one. The other device checks its key against that backup, gives its own key up when it doesn't open it, turns sync off and asks for the recovery key.
+- A key from the app folder or typed in is checked against the backup, or a record when there is no backup, before it is used. A new key goes to the app folder only after the first backup was tried and no other device's was there.
+
+## Turning sync off and on
+
+Turning sync off, or "Sign in again", keeps the sync tables and their triggers when the cloud copy is kept, so what changes meanwhile is still noted. When sync is on again the device downloads what it missed and sends what changed, and the newest change wins as usual: it is not a first merge. The tables are dropped only with "Delete the cloud copy", for another vault, or by a restore.
+
+A mailbox removed while sync is off leaves this device only, as its confirmation says. One removed while signed out of sync (sync is still on) leaves the others at the next sign-in.
+
+"Sign out of all accounts" turns sync off on that device first, at once and without waiting for the server, and keeps the cloud copy. No mailbox another device adds later arrives there.
+
 ## Conversation state
 
 Kind `conversation` syncs labels, a category the person chose, mute, set aside, snooze, reminder, comments and assignment. Drafts, scheduled sends and everything the mail providers sync stay out.
@@ -78,7 +94,7 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | --- | --- | --- |
 | `account` | name, colours, signature, access level, calendar choices, AI start date; id is `provider|address` | local id, sync state, unread count |
 | `sign-in` | the password or refresh token, and when a person signed in | access tokens, every renewal |
-| `proxy` | the whole proxy | its last check |
+| `proxy` | the proxy; which one is the main proxy is an item of its own, id `main`, so the newest choice wins | its last check |
 | `saved-key` | AI and Maps keys, the Google key and Microsoft app | the ChatGPT sign-in, which changes at each renewal |
 | `applicant-password`, `employer-sign-in` | the password, by profile and address | a password still being set on an employer's site |
 
@@ -87,12 +103,15 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | Mark | Meaning |
 | --- | --- |
 | `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
-| `gone` | Removed on this device only: the main account, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
-| `kept` | Removed elsewhere but kept here: it is this device's main account, or this device joined with it. It isn't sent. |
+| `gone` | Removed on this device only: the main account, any account while sync is off, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
+| `left` | Removed elsewhere, and so here too. |
+| `kept` | Removed elsewhere but kept here: it is this device's main account, this device joined with it, or mail is waiting to be sent from it. It isn't sent. |
+
+**Mail waiting here.** A mailbox with any row in the outbox, or a scheduled email, is the device's own business (`holdsMail`). A removal elsewhere leaves it, an access level raised elsewhere isn't raised here, and a sign-in made elsewhere isn't used: the person signs in or presses here.
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
 
-**Sign-ins.** A sign-in is known by the time a person made it. A renewal doesn't change that time, so it is never sent. A sign-in that works here is never replaced: a newer one waits in `sync_waiting`, and is used when the account needs sign-in. One that ended is never sent. The server never sees one, and neither do logs, errors, the window or the sync tables: what waits is kept as the encrypted record, and hashes of secret kinds are keyed with the record key.
+**Sign-ins.** A sign-in is known by the time a person made it. A renewal doesn't change that time, so it is never sent. A new sign-in is always later than every one this device has seen for the mailbox (`noteSeen`), so one made by a device whose clock is ahead doesn't block it. A sign-in that works here is never replaced: a newer one waits in `sync_waiting`, and is used when the account needs sign-in. One that ended is never sent. The server never sees one, and neither do logs, errors, the window or the sync tables: what waits is kept as the encrypted record, and hashes of secret kinds are keyed with the record key.
 
 A mailbox added this way gets the account first, with `needsSignIn`, then its sign-in, then its first sync.
 
@@ -110,7 +129,7 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | --- | --- | --- |
 | `template` | the whole template | |
 | `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider |
-| `profile` | the profile, its accounts as addresses | export folder (a path), cached weather |
+| `profile` | the profile, its accounts as addresses, also those of mailboxes this device doesn't have | export folder (a path), cached weather |
 | `applicant-details` | the answers, mailboxes keyed by address | passwords, the resume file's name |
 | `job` | the job's fields; id is `profile|address|url key` | the local id, "resume made" (a file here) |
 | `contact` | category and priority, only for a contact that has a category | counts and names; mail rebuilds the contact |
@@ -118,6 +137,7 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
 - An item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
+- A profile or applicant details don't wait for a mailbox that was removed, here or everywhere. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here again, `nameAgain` puts it back in the item.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 
 ## Running the AI once

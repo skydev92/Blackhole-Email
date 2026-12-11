@@ -1,4 +1,4 @@
-import { accountHost, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, setMark } from "../accounts.js";
+import { accountHost, holdsMail, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, setMark } from "../accounts.js";
 import { merge } from "../merge.js";
 import { onlyKeys, withoutKeys } from "../payload-kind.js";
 
@@ -9,10 +9,9 @@ const CONNECTORS = { gmail: "google", outlook: "ms" };
 
 const field = (row, name) => `json_extract(${row}.payload, '$.${name}')`;
 const syncedBefore = (db, key) => Boolean(db.prepare("SELECT 1 FROM sync_records WHERE kind = ? AND id = ?").get(KIND, key));
-const unsentMail = (db, accountId) => Boolean(db.prepare("SELECT 1 FROM outbox_queue WHERE account_id = ? AND kind = 'send_mail'").get(accountId));
 
 function accessHere(db, account, fields) {
-  const held = account.accessLevel && account.accessLevel !== "send" && unsentMail(db, account.id);
+  const held = account.accessLevel && account.accessLevel !== "send" && holdsMail(db, account.id);
   return held ? { accessLevel: account.accessLevel } : {};
 }
 
@@ -28,10 +27,11 @@ function add(host, fields) {
   host.add({ ...onlyKeys(fields, [...IDENTITY, ...SHARED]), id: host.newId(connector, fields.email), unreadCount: 0, syncStatus: "error", lastSyncedAt: new Date().toISOString(), needsSignIn: true });
 }
 
-function removeHere(db, host, key, accounts, joining) {
-  if (!accounts.length) return;
+function removeHere(db, host, key, accounts, { joining, mark }) {
+  if (!accounts.length) return mark ? undefined : setMark(db, key, "left");
   const main = host.mainId();
-  if (joining || accounts.some((account) => account.id === main)) return setMark(db, key, "kept");
+  if (joining || accounts.some((account) => account.id === main || holdsMail(db, account.id))) return setMark(db, key, "kept");
+  setMark(db, key, "left");
   for (const { id } of accounts) {
     host.remove(id);
     host.note("removed", id);
@@ -65,7 +65,7 @@ export default {
     if (!host) return false;
     const accounts = mailboxesOf(db, key);
     const mark = markOf(db, key);
-    if (fields.removed) return mark === "kept" ? undefined : removeHere(db, host, key, accounts, joining);
+    if (fields.removed) return mark === "kept" ? undefined : removeHere(db, host, key, accounts, { joining, mark });
     if (mark === "gone") return;
     if (mark) setMark(db, key, null);
     if (accounts.length) change(db, host, accounts[0], fields);

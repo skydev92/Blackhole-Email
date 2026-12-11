@@ -218,6 +218,7 @@ function TurnOn({ status, backup }) {
           </button>
         </div>
       )}
+      {status.lastError && !needsKey && !enabling && <Problem tone="warning">{status.lastError}</Problem>}
       {needsKey && <RecoveryKeyEntry backup={backup} email={main?.email} onCancel={() => setNeedsKey(false)} />}
       {enabling && (
         <div role="status" className="flex flex-col items-center gap-1 text-center text-[11px] text-muted-foreground">
@@ -245,7 +246,7 @@ function TurnOn({ status, backup }) {
         <p className={NOTE_CLASS}>
           {"The cloud copy for "}
           <span translate="no">{status.email}</span>
-          {" was kept when you turned sync off. Turning it on again carries on from it."}
+          {" was kept when sync was turned off. Turning it on again carries on from it and sends what changed here."}
         </p>
       )}
     </section>
@@ -677,7 +678,8 @@ function TurnOffDialog({ open, onClose, backup, email }) {
             <DialogHeader>
               <DialogTitle className="text-[16px] text-pretty">Turn off cloud sync?</DialogTitle>
               <DialogDescription className="text-[13px] text-pretty">
-                This device stops syncing. Your mailboxes and data on this device are not touched.
+                This device stops syncing. Your mailboxes and data on this device are not touched. If you keep the cloud
+                copy, what you change here is sent when you turn sync on again.
               </DialogDescription>
             </DialogHeader>
             <fieldset className="mt-4 flex flex-col gap-2">

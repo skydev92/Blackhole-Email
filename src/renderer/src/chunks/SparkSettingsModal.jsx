@@ -1112,7 +1112,7 @@ function AccountAvatar({ account, large = false }) {
     </span>
   );
 }
-function MainAccountSection() {
+function MainAccountSection({ inSync }) {
   const accounts = useAppStore((b) => b.accounts),
     settings = useAppStore((b) => b.settings),
     setMainAccount = useAppStore((b) => b.setMainAccount),
@@ -1252,8 +1252,10 @@ function MainAccountSection() {
       </div>
       {i && (
         <p role="status" className="text-[11px] text-muted-foreground">
-          Every account and its downloaded mail will be removed from this PC. Nothing is deleted from the mail servers,
-          and you can add the accounts again at any time.
+          Every account and its downloaded mail will be removed from this device.{" "}
+          {inSync && "Cloud sync turns off here, and your other devices keep their accounts. "}
+          Mail waiting to be sent is not sent. Nothing is deleted from the mail servers, and you can add the accounts
+          again at any time.
         </p>
       )}
     </section>
@@ -3490,11 +3492,10 @@ function SparkSettingsModal() {
     [inSync, setInSync] = React.useState(true),
     re = (s) => {
       if (!Rt(s)) return "Remove this sample account and its sample mail?";
-      const isMain = s.id === pe?.id,
-        mail = "nothing is deleted from the server.";
+      const isMain = s.id === pe?.id;
       if (inSync && !isMain)
-        return `Remove ${s.email} from every device in sync? Its downloaded mail leaves them all; ${mail}`;
-      const C = `Remove ${s.email}${inSync ? " from this device only" : ""}? ${inSync ? "It’s your main account, so your other devices keep it. " : ""}Its downloaded mail leaves this PC; ${mail}`;
+        return `Remove ${s.email} from all your devices? Its mail and drafts leave them. Mail waiting to be sent from here is not sent. Another device keeps the mailbox if it has mail waiting to be sent, or if it is its main account. Nothing is deleted from the server.`;
+      const C = `Remove ${s.email}${inSync ? " from this device only" : ""}? ${inSync ? "It’s your main account, so your other devices keep it. " : ""}Its mail and drafts leave this device. Mail waiting to be sent is not sent. Nothing is deleted from the server.`;
       if (!isMain) return C;
       const a = resolveMainMailAccount(
         accounts.filter((P) => P.id !== s.id),
@@ -3503,11 +3504,12 @@ function SparkSettingsModal() {
       return a ? `${C} ${a.email} becomes your main account.` : C;
     };
   React.useEffect(() => {
-    settingsOpen &&
-      centralControlApi.cloudBackupStatus().then(
-        (status) => setInSync(status.enabled),
-        () => {},
-      );
+    if (!settingsOpen) return;
+    centralControlApi.cloudBackupStatus().then(
+      (status) => setInSync(status.enabled),
+      () => {},
+    );
+    return centralControlApi.onCloudBackupStatus?.((status) => setInSync(status.enabled));
   }, [settingsOpen]);
   return (
     <Dialog
@@ -3620,7 +3622,7 @@ function SparkSettingsModal() {
                 {settingsTab === "profiles" && <ProfilesSettingsPanel />}
                 {settingsTab === "accounts" && (
                   <div className="flex flex-col gap-5">
-                    {<MainAccountSection />}
+                    {<MainAccountSection inSync={inSync} />}
                     <AddAccountPanel />
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between">
