@@ -49,6 +49,12 @@ defineKind({
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
 - No server, or a server without sync routes (404 or 503), leaves the app as it was: state `unsupported`, retried every 30 minutes. `holdAiMs()` is 10 minutes at most, and only after a network error from a server that has answered before.
 
+## Turning sync off and on
+
+Turning sync off, or "Sign in again", keeps the sync tables and their triggers when the cloud copy is kept, so what changes meanwhile is still noted. When sync is on again the device downloads what it missed and sends what changed, and the newest change wins as usual: it is not a first merge. The tables are dropped only with "Delete the cloud copy", for another vault, or by a restore.
+
+A mailbox removed while sync is off leaves this device only, as its confirmation says. One removed while signed out of sync (sync is still on) leaves the others at the next sign-in.
+
 ## Conversation state
 
 Kind `conversation` syncs labels, a category the person chose, mute, set aside, snooze, reminder, comments and assignment. Drafts, scheduled sends and everything the mail providers sync stay out.
@@ -87,7 +93,7 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | Mark | Meaning |
 | --- | --- |
 | `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
-| `gone` | Removed on this device only: the main account, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
+| `gone` | Removed on this device only: the main account, any account while sync is off, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
 | `kept` | Removed elsewhere but kept here: it is this device's main account, or this device joined with it. It isn't sent. |
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.

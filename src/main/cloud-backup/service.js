@@ -144,8 +144,13 @@ export function createCloudBackup(deps) {
     };
   }
 
-  async function deviceClient(state) {
-    return createVaultClient({ baseUrl: vaultBase, send, deviceToken: await unseal(state.deviceToken) });
+  async function deviceClient(state, link = { up: true }) {
+    const sendWhileUp = async (...request) => {
+      const answer = link.up && (await send(...request));
+      if (!link.up) throw new Error("Cloud sync was turned off.");
+      return answer;
+    };
+    return createVaultClient({ baseUrl: vaultBase, send: sendWhileUp, deviceToken: await unseal(state.deviceToken) });
   }
 
   function accountName(id) {
@@ -412,12 +417,13 @@ export function createCloudBackup(deps) {
       if (store.accountsForSync) hostAccounts(db, { ...store.accountsForSync(), note: (what, accountId) => accountChanges.push({ what, accountId }) });
       const registry = createKindRegistry(deps.kinds ?? KINDS);
       const tracker = trackerFor(state, registry);
+      const link = { up: true };
       const engine = createSyncEngine({
         db,
         inTransaction: (run) => store.inTransaction(run),
         tracker,
         registry,
-        client: await deviceClient(state),
+        client: await deviceClient(state, link),
         keys: recordKeys(key),
         vaultId: state.vaultId,
         deviceId: state.deviceId,
@@ -428,7 +434,8 @@ export function createCloudBackup(deps) {
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });
       if (state.restored) await engine.adoptRestored(() => writeState({ restored: false }));
-      sync = { engine, tracker };
+      if (readState().deviceToken !== state.deviceToken) return;
+      sync = { engine, link };
       engine.start();
     })().finally(() => {
       starting = null;
@@ -437,8 +444,13 @@ export function createCloudBackup(deps) {
   }
 
   function stopSync() {
-    sync?.engine.stop();
+    if (!sync) return;
+    sync.engine.stop();
+    sync.link.up = false;
     sync = null;
+  }
+
+  function forgetSync() {
     const tracker = createTracker({ db, inTransaction: (run) => store.inTransaction(run) });
     if (tracker.installed()) tracker.uninstall();
   }
@@ -461,8 +473,11 @@ export function createCloudBackup(deps) {
     const client = await deviceClient(state);
     if (deleteCloudCopy) await client.removeVault();
     else await client.removeDevice(state.deviceId).catch(() => void 0);
-    if (deleteCloudCopy) db.prepare("DELETE FROM meta WHERE key = ?").run(KEY_META);
     stopSync();
+    if (deleteCloudCopy) {
+      db.prepare("DELETE FROM meta WHERE key = ?").run(KEY_META);
+      forgetSync();
+    }
     saveState({ ...initialState(), clientDeviceId: state.clientDeviceId, ...(deleteCloudCopy ? {} : { vaultId: state.vaultId, provider: state.provider, email: state.email, keyLocation: state.keyLocation, lastVersion: state.lastVersion, role: state.role }) });
     devices = { list: null, latest: null, at: 0 };
     return statusOf(readState());
@@ -576,6 +591,7 @@ export function createCloudBackup(deps) {
       inTransaction: (fn) => store.inTransaction(fn),
       now,
       alongside: () => {
+        forgetSync();
         db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(KEY_META, keyCipher);
         next = writeState({
           enabled: true,

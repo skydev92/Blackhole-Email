@@ -245,7 +245,7 @@ function TurnOn({ status, backup }) {
         <p className={NOTE_CLASS}>
           {"The cloud copy for "}
           <span translate="no">{status.email}</span>
-          {" was kept when you turned sync off. Turning it on again carries on from it."}
+          {" was kept when sync was turned off. Turning it on again carries on from it and sends what changed here."}
         </p>
       )}
     </section>
@@ -677,7 +677,8 @@ function TurnOffDialog({ open, onClose, backup, email }) {
             <DialogHeader>
               <DialogTitle className="text-[16px] text-pretty">Turn off cloud sync?</DialogTitle>
               <DialogDescription className="text-[13px] text-pretty">
-                This device stops syncing. Your mailboxes and data on this device are not touched.
+                This device stops syncing. Your mailboxes and data on this device are not touched. If you keep the cloud
+                copy, what you change here is sent when you turn sync on again.
               </DialogDescription>
             </DialogHeader>
             <fieldset className="mt-4 flex flex-col gap-2">
