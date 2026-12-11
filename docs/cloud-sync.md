@@ -63,6 +63,7 @@ Every device of a vault uses the same key, so all of them can open its backup an
 - A device makes a new key only for a vault with no backup and no records.
 - It sends no record before the vault holds a first full backup. Two devices turned on at the same moment each make a key and a first backup; the server accepts one. The other device checks its key against that backup, gives its own key up when it doesn't open it, turns sync off and asks for the recovery key.
 - A key from the app folder or typed in is checked against the backup, or a record when there is no backup, before it is used. A new key goes to the app folder only after the first backup was tried and no other device's was there.
+- The backup device keeps the hash of the last backup it sent (`lastSentSha256`). When the answer was lost, it knows its own backup in the cloud by it and stays the backup device.
 
 ## Turning sync off and on
 
@@ -91,7 +92,7 @@ With sync on, a due snooze or reminder wakes only after a download that began af
 - When no download succeeds for 10 minutes it wakes anyway. If this device set it, that is a normal wake. If it came from the cloud, it wakes on this device only: nothing goes to the mail provider, the row is marked `woken`, and `read` goes on giving the old time, so the other devices hear nothing.
 - The next download settles a `woken` row. If another device woke it, changed it or cleared it, that stands here too. If none did, this device now tells the provider and the cloud.
 - A wake is not something a person did, so it counts as made right after the snooze was set (the old time with `~` behind it). Anything a person did since wins.
-- With sync off, or a server without sync, everything wakes at once, as it did before sync.
+- With sync off, or a server without sync, everything wakes at once, as it did before sync. A device that is signed out does so for what was set on it.
 
 ## Settings
 

@@ -18130,7 +18130,7 @@ class LocalCockpitDatabase extends MailStore {
     for (const { thread: thread2, patch } of waking.nowTellable()) this.queueRemoteThreadPatch(thread2, patch);
     for (const r of [...snoozedRows, ...reminderRows]) {
       const t = JSON.parse(r.payload);
-      if (!waking.mayWake(t.mailbox === "snoozed" ? t.snoozedUntil : t.reminderAt)) {
+      if (!waking.mayWake(t, t.mailbox === "snoozed" ? "snoozedUntil" : "reminderAt")) {
         waiting2 = true;
       } else if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
         const updated = {
