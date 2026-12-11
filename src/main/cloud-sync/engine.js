@@ -21,9 +21,11 @@ const MOST_SECRET_TRIES = 3;
 const SERVER_HAS_SYNC = "server_has_sync";
 const LAST_SYNCED = "last_synced_at";
 const AI_FROM_OTHERS = "ai_from_others";
+const DELETED = { deleted: true };
 
 const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
+const isDeleted = (fields) => fields.deleted === true && Object.keys(fields).length === 1;
 const progressed = (sent, before) => sent.progress > before;
 
 export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onFirstMerge, onSignedOut }) {
@@ -55,7 +57,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     if (wire.deleted) return [];
     try {
       const { kind, fields } = open(wire);
-      return registry.get(kind)?.secrets?.(fields) ?? [];
+      return isDeleted(fields) ? [] : (registry.get(kind)?.secrets?.(fields) ?? []);
     } catch (err) {
       if (!(err instanceof RecordFormatError)) throw err;
       return [];
@@ -82,19 +84,29 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     onChange?.();
   }
 
-  function receiveDeleted(wire, known) {
-    if (known) tracker.unpark(known.kind, known.id);
-    if (!known || known.deleted) {
-      if (known) tracker.saveRecord({ ...known, version: wire.version });
-      return;
+  function receiveDelete(kind, id, key, version, found) {
+    tracker.unpark(kind.kind, id);
+    const local = kind.read(db, id);
+    const synced = tracker.record(kind.kind, id);
+    const localHash = local == null ? null : hashOf(kind, local);
+    const edited = local != null && localHash !== synced?.hash;
+    const kept = edited && !synced && !tracker.isMerged(kind);
+    tracker.saveRecord({ kind: kind.kind, id, key, version, hash: kept ? localHash : null, deleted: true });
+    if (edited && !kept) return tracker.touch(kind.kind, id);
+    if (!kept) {
+      kind.remove(db, id);
+      if (local != null) found.applied++;
     }
+    tracker.clearDirty(kind.kind, id);
+  }
+
+  function receiveWireDelete(wire, known, found) {
+    if (!known) return;
+    if (known.deleted) return tracker.saveRecord({ ...known, version: wire.version });
     const kind = registry.get(known.kind);
-    const local = kind?.read(db, known.id);
-    const edited = local != null && hashOf(kind, local) !== known.hash;
-    tracker.saveRecord({ kind: known.kind, id: known.id, key: known.key, version: wire.version, deleted: true });
-    if (edited) return tracker.touch(known.kind, known.id);
-    kind?.remove(db, known.id);
-    tracker.clearDirty(known.kind, known.id);
+    if (kind?.cache) return receiveDelete(kind, known.id, known.key, wire.version, found);
+    tracker.saveRecord({ ...known, version: wire.version, hash: null });
+    if (kind?.read(db, known.id) != null) tracker.touch(known.kind, known.id);
   }
 
   function write(kind, id, fields) {
@@ -103,6 +115,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
   }
 
   function integrate(kind, content, { key, version, data }, found) {
+    if (isDeleted(content.fields)) return receiveDelete(kind, content.id, key, version, found);
     const local = kind.read(db, content.id);
     const synced = tracker.record(kind.kind, content.id);
     const remoteHash = hashOf(kind, content.fields);
@@ -131,7 +144,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
   function receive(wire, found) {
     const known = tracker.recordByKey(wire.key);
     if (known && known.version >= wire.version) return;
-    if (wire.deleted) return receiveDeleted(wire, known);
+    if (wire.deleted) return receiveWireDelete(wire, known, found);
     let content;
     try {
       content = open(wire);
@@ -208,22 +221,21 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       const local = kind?.read(db, entry.id);
       const synced = tracker.record(entry.kind, entry.id);
       const drop = () => tracker.clearDirty(entry.kind, entry.id, entry.rev);
-      if (local === undefined) drop();
-      else if (local === null) {
-        if (!synced || synced.deleted || !mayDelete(kind)) drop();
-        else items.push({ entry, key: synced.key, base: synced.version, deleted: true, hash: null });
-      } else if (synced && !synced.deleted && synced.hash === hashOf(kind, local)) drop();
+      const gone = local === null;
+      if (local === undefined || (gone && (!synced || synced.deleted || !mayDelete(kind)))) drop();
+      else if (gone && kind.cache) items.push({ entry, key: synced.key, base: synced.version, wireDelete: true, deleted: true, hash: null });
+      else if (!gone && synced?.hash === hashOf(kind, local)) drop();
       else {
         const base = synced?.version ?? 0;
-        const hash = hashOf(kind, local);
+        const hash = gone ? null : hashOf(kind, local);
         const again = [...unanswered.values()].find((item) => item.entry.kind === entry.kind && item.entry.id === entry.id && item.base === base && item.hash === hash);
         if (again) {
           items.push({ ...again, entry });
           continue;
         }
         try {
-          const sealed = sealRecord(keys, { vaultId, version: base + 1, kind: entry.kind, id: entry.id, at: entry.at, by: deviceId, fields: local });
-          const item = { entry, key: synced?.key ?? sealed.key, base, deleted: false, data: sealed.data.toString("base64"), hash };
+          const sealed = sealRecord(keys, { vaultId, version: base + 1, kind: entry.kind, id: entry.id, at: entry.at, by: deviceId, fields: gone ? DELETED : local });
+          const item = { entry, key: synced?.key ?? sealed.key, base, wireDelete: false, deleted: gone, data: sealed.data.toString("base64"), hash };
           unanswered.set(item.key, item);
           items.push(item);
         } catch (err) {
@@ -249,7 +261,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       conflicts.set(item.key, attempts);
       if (result.current) await receiveAll([result.current], found);
       if (!result.current) tracker.saveRecord({ kind, id, key: item.key, version: 0 });
-      else if (result.current.deleted && !tracker.record(kind, id)) tracker.saveRecord({ kind, id, key: item.key, version: result.current.version, deleted: true });
+      else if (result.current.deleted && !tracker.record(kind, id)) tracker.saveRecord({ kind, id, key: item.key, version: result.current.version, hash: registry.get(kind).cache ? item.hash : null, deleted: true });
       unanswered.delete(item.key);
       sent.progress++;
       if (attempts >= MOST_CONFLICTS_PER_ITEM) sent.stuck = true;
@@ -272,7 +284,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       let chunk = [];
       const flush = async () => {
         if (!chunk.length) return;
-        const { results } = await client.postRecords(chunk.map(({ key, base, deleted, data }) => ({ key, base, deleted, ...(data ? { data } : {}) })));
+        const { results } = await client.postRecords(chunk.map(({ key, base, wireDelete, data }) => ({ key, base, deleted: wireDelete, ...(data ? { data } : {}) })));
         if ((results ?? []).some((result) => result.status === "conflict")) await backUpBeforeFirstMerge();
         const byKey = new Map((results ?? []).map((result) => [result.key, result]));
         for (const item of chunk) await settle(item, byKey.get(item.key), found, sent, conflicts);

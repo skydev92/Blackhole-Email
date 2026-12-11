@@ -44,6 +44,7 @@ defineKind({
 
 ## Rules
 
+- The delete of a person's item travels as an encrypted record whose fields are `{ deleted: true }`, so the server can't forge one. A record the server itself marks deleted is obeyed only for `ai-result` and `event-note`, which are caches; for any other kind the device keeps its copy and sends it again.
 - A delete is sent only for an item this device synced before. A kind whose local items are empty while more than 5 synced items are known sends no deletes.
 - A local edit made while the other device deleted the item survives and is sent again.
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
@@ -102,7 +103,7 @@ A mailbox added this way gets the account first, with `needsSignIn`, then its si
 
 ## First merge
 
-The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.
+The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. One the cloud has deleted is kept too, but isn't sent. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.
 
 ## Profiles, templates, rules, job data, contacts, events
 
