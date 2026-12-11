@@ -69,3 +69,5 @@ export function noteSignIn(db, account) {
   setMark(db, mailboxKey(account), null);
   setSignedInAt(db, mailboxKey(account), new Date().toISOString());
 }
+
+export const wasRemoved = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = 'removed' AND substr(id, instr(id, '|') + 1) = ?").get(email));
