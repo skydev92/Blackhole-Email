@@ -15963,7 +15963,7 @@ class AccountsStore extends CalendarStore {
     this.db.prepare(
       "INSERT INTO accounts (id, sort_order, payload) VALUES (?, 0, ?)"
     ).run(added.id, JSON.stringify(added));
-    nameAgain(this.db, added.email);
+    nameAgain(this.db, added.id);
     return added;
   }
   /**

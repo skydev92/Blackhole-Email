@@ -1,7 +1,8 @@
 import { STATE_META } from "../cloud-backup/snapshot.js";
-import { isMailbox, mailboxKey, namedAway, setMark } from "./accounts.js";
+import { emailOfAccount, isMailbox, mailboxKey, namedAway, setMark } from "./accounts.js";
 import { createKindRegistry } from "./kinds.js";
 import { fieldsHash } from "./record.js";
+import { nameInScopes } from "./scope.js";
 import { createTracker } from "./tracker.js";
 
 const turnOffs = new WeakMap();
@@ -42,7 +43,9 @@ export function signOutOfAll(store) {
   for (const account of store.getAllAccounts()) if (isMailbox(account)) removeOnRequest(store, account.id, { onlyHere: true });
 }
 
-export function nameAgain(db, email) {
+export function nameAgain(db, accountId) {
+  const email = emailOfAccount(db, accountId);
+  nameInScopes(db, email, accountId);
   const registry = createKindRegistry();
   for (const { kind: name, id } of namedAway(db, email)) {
     const kind = registry.get(name);

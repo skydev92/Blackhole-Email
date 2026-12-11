@@ -1,6 +1,6 @@
 import { onlyKeys, parse, payloadKind, withoutKeys, withoutPayloadKeys } from "../payload-kind.js";
 import { fieldsHash } from "../record.js";
-import { accountsOf, namesOf, scopeTriggers } from "../scope.js";
+import { RULE_SCOPE, accountsOf, namesOf, scopeTriggers } from "../scope.js";
 
 const LOCAL = ["hitsThisWeek", "hitsWeekOf", "aiProvider"];
 let starters = {};
@@ -30,7 +30,7 @@ const rule = payloadKind({
 
 export default {
   ...rule,
-  triggers: scopeTriggers("automation_rules", "payload", "$.accountScope"),
+  triggers: scopeTriggers(RULE_SCOPE),
   untouched: (db, id) => {
     const row = db.prepare("SELECT payload FROM automation_rules WHERE id = ?").get(id);
     return Boolean(row && starters[id]) && fieldsHash(withoutKeys(parse(row.payload) ?? {}, LOCAL)) === fieldsHash({ id, ...starters[id], accountScope: "all", enabled: true });

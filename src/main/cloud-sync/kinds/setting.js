@@ -1,7 +1,7 @@
 import { accountOfEmail, emailOfAccount } from "../accounts.js";
 import { fieldsHash } from "../record.js";
 import { merge } from "../merge.js";
-import { accountsOf, namesOf, scopeTriggers } from "../scope.js";
+import { CRAIGSLIST_SCOPE, accountsOf, namesOf, scopeTriggers } from "../scope.js";
 
 const KIND = "setting";
 const META_KEY = "app_settings";
@@ -125,7 +125,7 @@ export default {
       fanOut: (row) => `SELECT j.key AS id FROM json_each(CASE WHEN ${row}.key = '${META_KEY}' AND json_valid(${row}.value) THEN ${row}.value ELSE '{}' END) j WHERE j.key IN (${KEYS_SQL})`
     }
   ],
-  triggers: scopeTriggers("meta", "value", "$.craigslistAccountIds"),
+  triggers: scopeTriggers(CRAIGSLIST_SCOPE),
   ids: (db) => {
     const all = saved(db);
     return SYNCED_SETTINGS.filter((key) => key in all && !isDefault(key, all[key]));

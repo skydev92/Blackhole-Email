@@ -26,9 +26,7 @@ export default payloadKind({
   },
   into: (fields, existing, db, id) => {
     const { accountIds = [], mailboxTailorApply, ...rest } = fields;
-    const places = placesOf(db, new Set([...accountIds, ...Object.keys(mailboxTailorApply ?? {})]));
-    if (!places) return false;
-    const { here, away } = places;
+    const { here, away } = placesOf(db, new Set([...accountIds, ...Object.keys(mailboxTailorApply ?? {})]));
     const tailorOf = (email) => (mailboxTailorApply && email in mailboxTailorApply ? { tailor: mailboxTailorApply[email] } : {});
     keepAway(db, KIND, id, Object.fromEntries(away.map((email) => [email, { listed: accountIds.includes(email), ...tailorOf(email) }])));
     const tailor = Object.entries(mailboxTailorApply ?? {}).filter(([email]) => here.has(email)).map(([email, value]) => [here.get(email), value]);

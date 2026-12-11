@@ -155,10 +155,10 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | `event` | events made in the app for an account with no provider calendar | linked conversation; invite copies, provider events and repeating events |
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
-- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves or arrives, triggers on `accounts` swap its id and its address (`scope.js`). An empty scope would mean every mailbox.
+- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves, a trigger on `accounts` swaps its id for its address (`scope.js`). When it is added, `nameAgain` swaps it back, also where the sync tables are gone. An empty scope would mean every mailbox.
 - Removing a mailbox drops the unsent changes to the events made in the app for it, so the removal isn't taken for deleting them.
 - Any other item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
-- A profile or applicant details don't wait for a mailbox that was removed, here or everywhere. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here again, `nameAgain` puts it back in the item.
+- A profile or applicant details never wait for a mailbox. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here, `nameAgain` puts it in the item.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 
 ## Running the AI once
