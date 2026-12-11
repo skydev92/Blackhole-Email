@@ -7,6 +7,7 @@ import { hostAccounts } from "../cloud-sync/accounts.js";
 import { createSyncEngine } from "../cloud-sync/engine.js";
 import { KINDS, createKindRegistry } from "../cloud-sync/kinds.js";
 import { RecordFormatError, openRecord, recordKeys } from "../cloud-sync/record.js";
+import { onSignOutOfAll } from "../cloud-sync/removal.js";
 import { openSecrets } from "../cloud-sync/secrets.js";
 import { createTracker } from "../cloud-sync/tracker.js";
 
@@ -359,6 +360,7 @@ export function createCloudBackup(deps) {
       refuseUnreadableAccounts(skipped);
       const version = state.lastVersion + 1;
       const file = sealSnapshot({ payload, backupKey: key, vaultId: state.vaultId, snapshotVersion: version, createdAt: payload.createdAt });
+      if (!readState().enabled) return statusOf(readState());
       let made;
       try {
         made = await client.upload(file, state.lastVersion);
@@ -366,10 +368,11 @@ export function createCloudBackup(deps) {
         if (!(err instanceof VaultConflict)) throw err;
         return statusOf(await joinBackup(state, client, key, err.latest, { lastAttemptAt: attempted }));
       }
+      if (!readState().enabled) return statusOf(saveState({ lastVersion: made.version }));
       if (made.version !== version) throw new Error("Blackhole cloud numbered the backup differently than expected, so it can’t be opened later. Try again.");
       saveState({ state: "on", lastVersion: version, lastBackupAt: payload.createdAt, lastSizeBytes: file.length, lastError: warningFor(skipped), lastErrorStatus: null, lastAttemptAt: attempted, lastFingerprint: before });
     } catch (err) {
-      saveState({ state: "error", lastError: err.message, lastErrorStatus: err instanceof VaultError ? err.status : null, lastAttemptAt: attempted });
+      if (readState().enabled) saveState({ state: "error", lastError: err.message, lastErrorStatus: err instanceof VaultError ? err.status : null, lastAttemptAt: attempted });
     }
     return statusOf(readState());
   }
@@ -521,9 +524,21 @@ export function createCloudBackup(deps) {
       db.prepare("DELETE FROM meta WHERE key = ?").run(KEY_META);
       forgetSync();
     }
+    saveOff(state, { deleteCloudCopy });
+    return statusOf(readState());
+  }
+
+  function saveOff(state, { deleteCloudCopy }) {
     saveState({ ...initialState(), clientDeviceId: state.clientDeviceId, ...(deleteCloudCopy ? {} : { vaultId: state.vaultId, provider: state.provider, email: state.email, keyLocation: state.keyLocation, lastVersion: state.lastVersion, role: state.role }) });
     devices = { list: null, latest: null, at: 0 };
-    return statusOf(readState());
+  }
+
+  function turnOffAtOnce() {
+    const state = readState();
+    if (!state.enabled) return;
+    stopSync();
+    saveOff(state, { deleteCloudCopy: false });
+    void deviceClient(state).then((client) => client.removeDevice(state.deviceId)).catch(() => void 0);
   }
 
   async function status({ refresh = false } = {}) {
@@ -534,7 +549,7 @@ export function createCloudBackup(deps) {
         devices = { list: meta.devices ?? [], latest: meta.latest ?? null, at: now().getTime() };
       } catch (err) {
         devices = { ...devices, at: now().getTime() };
-        if (err instanceof VaultError && err.status === 401) saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 });
+        if (err instanceof VaultError && err.status === 401 && readState().enabled) saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 });
       }
     }
     return statusOf(readState());
@@ -662,6 +677,8 @@ export function createCloudBackup(deps) {
     deps.startFirstSyncs();
     return statusOf(readState());
   }
+
+  onSignOutOfAll(db, turnOffAtOnce);
 
   return {
     status,

@@ -4,6 +4,10 @@ import { createKindRegistry } from "./kinds.js";
 import { fieldsHash } from "./record.js";
 import { createTracker } from "./tracker.js";
 
+const turnOffs = new WeakMap();
+
+export const onSignOutOfAll = (db, turnOff) => void turnOffs.set(db, turnOff);
+
 const NAMES_MAILBOXES = ["applicant-details", "profile"];
 
 function syncIsOn(db) {
@@ -31,6 +35,11 @@ export function removeOnRequest(store, accountId, { onlyHere = !syncIsOn(store.d
     if (onlyHere) tracker.quietly(createKindRegistry(), remove);
     else remove();
   });
+}
+
+export function signOutOfAll(store) {
+  turnOffs.get(store.db)?.();
+  for (const account of store.getAllAccounts()) if (isMailbox(account)) removeOnRequest(store, account.id, { onlyHere: true });
 }
 
 export function nameAgain(db, email) {

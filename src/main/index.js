@@ -32,7 +32,7 @@ import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
-import { nameAgain, removeKeepingNames, removeOnRequest } from "./cloud-sync/removal.js";
+import { nameAgain, removeKeepingNames, removeOnRequest, signOutOfAll } from "./cloud-sync/removal.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -16043,9 +16043,7 @@ class AccountsStore extends CalendarStore {
     return this.updateSettings({ mainAccountId: accountId });
   }
   signOutAllAccounts() {
-    for (const account of this.getAllAccounts()) {
-      if (isRealAccount(account)) removeOnRequest(this, account.id, { onlyHere: true });
-    }
+    signOutOfAll(this);
   }
   accountsForSync() {
     return {

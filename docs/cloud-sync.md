@@ -63,6 +63,8 @@ Turning sync off, or "Sign in again", keeps the sync tables and their triggers w
 
 A mailbox removed while sync is off leaves this device only, as its confirmation says. One removed while signed out of sync (sync is still on) leaves the others at the next sign-in.
 
+"Sign out of all accounts" turns sync off on that device first, at once and without waiting for the server, and keeps the cloud copy. No mailbox another device adds later arrives there.
+
 ## Conversation state
 
 Kind `conversation` syncs labels, a category the person chose, mute, set aside, snooze, reminder, comments and assignment. Drafts, scheduled sends and everything the mail providers sync stay out.

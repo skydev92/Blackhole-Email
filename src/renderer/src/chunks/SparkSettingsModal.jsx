@@ -1112,7 +1112,7 @@ function AccountAvatar({ account, large = false }) {
     </span>
   );
 }
-function MainAccountSection() {
+function MainAccountSection({ inSync }) {
   const accounts = useAppStore((b) => b.accounts),
     settings = useAppStore((b) => b.settings),
     setMainAccount = useAppStore((b) => b.setMainAccount),
@@ -1252,8 +1252,10 @@ function MainAccountSection() {
       </div>
       {i && (
         <p role="status" className="text-[11px] text-muted-foreground">
-          Every account and its downloaded mail will be removed from this PC. Nothing is deleted from the mail servers,
-          and you can add the accounts again at any time.
+          Every account and its downloaded mail will be removed from this device.{" "}
+          {inSync && "Cloud sync turns off here, and your other devices keep their accounts. "}
+          Mail waiting to be sent is not sent. Nothing is deleted from the mail servers, and you can add the accounts
+          again at any time.
         </p>
       )}
     </section>
@@ -3620,7 +3622,7 @@ function SparkSettingsModal() {
                 {settingsTab === "profiles" && <ProfilesSettingsPanel />}
                 {settingsTab === "accounts" && (
                   <div className="flex flex-col gap-5">
-                    {<MainAccountSection />}
+                    {<MainAccountSection inSync={inSync} />}
                     <AddAccountPanel />
                     <div className="flex flex-col gap-2">
                       <div className="flex items-center justify-between">
