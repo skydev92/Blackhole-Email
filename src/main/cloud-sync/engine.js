@@ -23,7 +23,7 @@ const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
 const progressed = (sent, before) => sent.progress > before;
 
-export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onSignedOut }) {
+export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onSignedOut }) {
   let running = null;
   let timer = null;
   let stopped = false;
@@ -61,6 +61,31 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     tracker.clearDirty(known.kind, known.id);
   }
 
+  function integrate(kind, content, { key, version }, found) {
+    const local = kind.read(db, content.id);
+    const synced = tracker.record(kind.kind, content.id);
+    const remoteHash = fieldsHash(content.fields);
+    const localHash = local == null ? null : fieldsHash(local);
+    const pending = local != null && (!synced || synced.deleted || localHash !== synced.hash);
+    let result = content.fields;
+    if (pending && localHash !== remoteHash) {
+      const entry = tracker.dirtyEntry(kind.kind, content.id);
+      result = kind.merge({ fields: local, at: entry?.at ?? "", by: deviceId }, { fields: content.fields, at: content.at, by: content.by });
+    }
+    if (fieldsHash(result) !== localHash && kind.apply(db, content.id, result) === false) {
+      tracker.park({ kind: kind.kind, id: content.id, key, version, at: content.at, by: content.by, fields: content.fields });
+      tracker.saveRecord({ kind: kind.kind, id: content.id, key, version, hash: localHash });
+      return;
+    }
+    tracker.unpark(kind.kind, content.id);
+    if (fieldsHash(result) !== localHash) found.applied++;
+    const after = kind.read(db, content.id);
+    const sendBack = fieldsHash(result) !== remoteHash;
+    tracker.saveRecord({ kind: kind.kind, id: content.id, key, version, hash: sendBack || after == null ? remoteHash : fieldsHash(after) });
+    tracker.clearDirty(kind.kind, content.id);
+    if (sendBack) tracker.touch(kind.kind, content.id);
+  }
+
   function receive(wire, found) {
     const known = tracker.recordByKey(wire.key);
     if (known && known.version >= wire.version) return;
@@ -74,23 +99,27 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       return;
     }
     const kind = registry.get(content.kind);
-    if (!kind) return;
-    const local = kind.read(db, content.id);
-    const synced = tracker.record(kind.kind, content.id);
-    const remoteHash = fieldsHash(content.fields);
-    const localHash = local == null ? null : fieldsHash(local);
-    const pending = local != null && (!synced || synced.deleted || localHash !== synced.hash);
-    let result = content.fields;
-    if (pending && localHash !== remoteHash) {
-      const entry = tracker.dirtyEntry(kind.kind, content.id);
-      result = kind.merge({ fields: local, at: entry?.at ?? "", by: deviceId }, { fields: content.fields, at: content.at, by: content.by });
-    }
-    if (fieldsHash(result) !== localHash) kind.apply(db, content.id, result);
-    const after = kind.read(db, content.id);
-    const sendBack = fieldsHash(result) !== remoteHash;
-    tracker.saveRecord({ kind: kind.kind, id: content.id, key: wire.key, version: wire.version, hash: sendBack || after == null ? remoteHash : fieldsHash(after) });
-    tracker.clearDirty(kind.kind, content.id);
-    if (sendBack) tracker.touch(kind.kind, content.id);
+    if (kind) integrate(kind, content, wire, found);
+  }
+
+  function retryParked(found) {
+    const rows = tracker.parked();
+    if (!rows.length) return;
+    inTransaction(() => {
+      for (const { kind: name, id, key, version, at, by, fields } of rows) {
+        const kind = registry.get(name);
+        if (!kind) continue;
+        db.exec("SAVEPOINT sync_parked");
+        try {
+          integrate(kind, { id, fields, at, by }, { key, version }, found);
+          db.exec("RELEASE sync_parked");
+        } catch (err) {
+          db.exec("ROLLBACK TO sync_parked");
+          db.exec("RELEASE sync_parked");
+          found.failed.push(err.message);
+        }
+      }
+    });
   }
 
   function receiveAll(records, found, { cursor = null } = {}) {
@@ -263,13 +292,15 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
 
   async function cycle() {
     lastRunAt = at();
-    const found = { received: 0, unreadable: 0, failed: [] };
+    const found = { received: 0, applied: 0, unreadable: 0, failed: [] };
     const sent = { stored: 0, progress: 0, rejected: [], stuck: false };
     setState("syncing");
     try {
       await download(found);
+      retryParked(found);
       if (at() >= fullUntil) await uploadUnlessFull(found, sent);
       succeeded(found, sent);
+      if (found.applied) onApplied?.();
     } catch (err) {
       failed(err);
     }

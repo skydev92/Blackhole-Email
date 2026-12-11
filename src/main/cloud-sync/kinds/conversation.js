@@ -1,0 +1,135 @@
+import { accountOfEmail, accountEmailSql, emailOfAccount } from "../accounts.js";
+import { mergeByField, readClocks, writeClocks } from "../clock.js";
+import { fieldsHash } from "../record.js";
+
+const KIND = "conversation";
+const FIELDS = ["labels", "category", "muted", "setAside", "snoozedUntil", "reminderAt", "comments", "assignment"];
+const DEFAULTS = { labels: [], category: null, muted: false, setAside: false, snoozedUntil: null, reminderAt: null, comments: [], assignment: null };
+const EMPTY_STATE = fieldsHash(DEFAULTS);
+const SNOOZABLE = new Set(["inbox", "pins", "archive", "set_aside", "reminders", "folder"]);
+const GMAIL_IDS = "gm-thr-%";
+const OUTLOOK_IDS = "ms-thr-%";
+
+const parse = (payload) => {
+  try {
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+};
+
+const stateOf = (thread) => ({
+  labels: Array.isArray(thread.labels) ? thread.labels : [],
+  category: thread.categoryChosen ? (thread.smartCategory ?? null) : null,
+  muted: thread.isMuted === true,
+  setAside: thread.isSetAside === true,
+  snoozedUntil: thread.mailbox === "snoozed" ? (thread.snoozedUntil ?? null) : null,
+  reminderAt: thread.reminderAt ?? null,
+  comments: Array.isArray(thread.comments) ? thread.comments : [],
+  assignment: thread.assignment ?? null
+});
+
+const baseOf = (threadId) => (threadId.includes("~") ? threadId.slice(0, threadId.indexOf("~")) : threadId);
+
+function stateSql(row) {
+  const payload = `${row}.payload`;
+  const at = (path) => `json_extract(${payload}, '${path}')`;
+  return `CASE WHEN json_valid(${payload}) THEN json_array(
+    COALESCE(${at("$.labels")}, '[]'),
+    CASE WHEN ${at("$.categoryChosen")} THEN ${at("$.smartCategory")} ELSE '' END,
+    COALESCE(${at("$.isMuted")}, 0),
+    COALESCE(${at("$.isSetAside")}, 0),
+    CASE WHEN ${at("$.mailbox")} = 'snoozed' THEN COALESCE(${at("$.snoozedUntil")}, '') ELSE '' END,
+    COALESCE(${at("$.reminderAt")}, ''),
+    COALESCE(${at("$.comments")}, '[]'),
+    COALESCE(${at("$.assignment")}, '')) END`;
+}
+
+const EMPTY_SQL = "json_array('[]', '', 0, 0, '', '', '[]', '')";
+const PATHS = ["$.labels", "$.categoryChosen", "$.smartCategory", "$.isMuted", "$.isSetAside", "$.mailbox", "$.snoozedUntil", "$.reminderAt", "$.comments", "$.assignment"].map((path) => `'${path}'`).join(", ");
+const rawState = (row) => `json_extract(${row}.payload, ${PATHS})`;
+const hasState = (row) => `(json_valid(${row}.payload) AND json_extract(${row}.payload, '$.labels[0]', '$.categoryChosen', '$.isMuted', '$.isSetAside', '$.snoozedUntil', '$.reminderAt', '$.comments[0]', '$.assignment') IS NOT '[null,null,null,null,null,null,null,null]')`;
+
+const syncIdSql = (row) => `CASE WHEN ${row}.id LIKE '${GMAIL_IDS}' OR ${row}.id LIKE '${OUTLOOK_IDS}'
+  THEN ${accountEmailSql(`${row}.account_id`)} || '|' || CASE WHEN instr(${row}.id, '~') > 0 THEN substr(${row}.id, 1, instr(${row}.id, '~') - 1) ELSE ${row}.id END END`;
+
+function threadOf(db, id) {
+  const cut = id.indexOf("|");
+  const accountId = cut > 0 ? accountOfEmail(db, id.slice(0, cut)) : null;
+  if (!accountId) return null;
+  const base = id.slice(cut + 1);
+  return db.prepare("SELECT id, payload FROM threads WHERE id IN (?, ?) AND account_id = ? ORDER BY id").get(base, `${base}~${accountId}`, accountId) ?? null;
+}
+
+const hasClocks = (db, id) => Boolean(db.prepare("SELECT 1 FROM sync_clocks WHERE kind = ? AND id = ?").get(KIND, id));
+const changedAt = (db, id) => db.prepare("SELECT at FROM sync_dirty WHERE kind = ? AND id = ?").get(KIND, id)?.at ?? new Date().toISOString();
+
+function withState(thread, fields) {
+  const next = { ...thread };
+  const now = stateOf(thread);
+  const differs = (name) => fieldsHash(now[name]) !== fieldsHash(fields[name]);
+  if (differs("labels")) fields.labels.length ? (next.labels = fields.labels) : delete next.labels;
+  if (differs("comments")) fields.comments.length ? (next.comments = fields.comments) : delete next.comments;
+  if (differs("category")) {
+    if (fields.category) Object.assign(next, { smartCategory: fields.category, categoryChosen: true });
+    else next.categoryChosen = false;
+  }
+  if (differs("muted")) next.isMuted = fields.muted;
+  if (differs("setAside")) next.isSetAside = fields.setAside;
+  if (differs("reminderAt")) next.reminderAt = fields.reminderAt;
+  if (differs("assignment")) next.assignment = fields.assignment;
+  if (differs("snoozedUntil")) {
+    if (fields.snoozedUntil && (thread.mailbox === "snoozed" || SNOOZABLE.has(thread.mailbox))) {
+      Object.assign(next, { mailbox: "snoozed", snoozedUntil: fields.snoozedUntil });
+      delete next.folderId;
+    } else if (!fields.snoozedUntil) {
+      const back = thread.serverState?.mailbox ?? "inbox";
+      Object.assign(next, { mailbox: back, snoozedUntil: null });
+      if (back === "folder" && thread.serverState?.folderId) next.folderId = thread.serverState.folderId;
+      else delete next.folderId;
+    }
+  }
+  return next;
+}
+
+export default {
+  kind: KIND,
+  version: 1,
+  sources: [
+    {
+      table: "threads",
+      columns: ["payload"],
+      id: syncIdSql,
+      when: (row) => `(${hasState(row)} OR EXISTS (SELECT 1 FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)}))`,
+      changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`,
+      onDelete: (row) => `DELETE FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)};`
+    }
+  ],
+  ids: (db) => {
+    const emails = new Map();
+    const emailOf = (accountId) => (emails.has(accountId) ? emails.get(accountId) : emails.set(accountId, emailOfAccount(db, accountId)).get(accountId));
+    return db
+      .prepare(`SELECT t.id, t.account_id FROM threads t WHERE (t.id LIKE '${GMAIL_IDS}' OR t.id LIKE '${OUTLOOK_IDS}') AND ${stateSql("t")} IS NOT ${EMPTY_SQL}`)
+      .all()
+      .flatMap((row) => (emailOf(row.account_id) ? [`${emailOf(row.account_id)}|${baseOf(row.id)}`] : []));
+  },
+  read: (db, id) => {
+    const row = threadOf(db, id);
+    const thread = row && parse(row.payload);
+    if (!thread) return undefined;
+    const state = stateOf(thread);
+    if (fieldsHash(state) === EMPTY_STATE && !hasClocks(db, id)) return undefined;
+    return { ...state, t: readClocks(db, KIND, id, state, DEFAULTS, changedAt(db, id)) };
+  },
+  apply: (db, id, fields) => {
+    const row = threadOf(db, id);
+    const thread = row && parse(row.payload);
+    if (!thread) return false;
+    const wanted = { ...DEFAULTS, ...fields };
+    const next = withState(thread, wanted);
+    db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(JSON.stringify(next), row.id);
+    writeClocks(db, KIND, id, stateOf(next), wanted.t);
+  },
+  remove: () => {},
+  merge: mergeByField(FIELDS)
+};

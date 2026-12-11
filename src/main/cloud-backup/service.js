@@ -404,6 +404,7 @@ export function createCloudBackup(deps) {
         deviceId: state.deviceId,
         now,
         onChange: () => deps.onChange?.(statusOf(readState())),
+        onApplied: () => deps.onApplied?.(),
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });
       sync = { engine, tracker };

@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
+import { merge } from "./merge.js";
+import conversation from "./kinds/conversation.js";
+
+export { merge };
 
 const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
 
-export const KINDS = [];
-
-export const merge = {
-  firstWins: (_local, remote) => remote.fields,
-  newest: (local, remote) => (local.at > remote.at ? local.fields : remote.fields)
-};
+export const KINDS = [conversation];
 
 function checkSource(kind, source) {
   const where = `The sync kind “${kind}”`;
   if (!SQL_NAME.test(source?.table ?? "")) throw new Error(`${where} has a source without a table name.`);
-  if (typeof source.id !== "function") throw new Error(`${where} needs an id function on its ${source.table} source.`);
+  if (typeof source.id !== "function" && typeof source.fanOut !== "function") throw new Error(`${where} needs an id function on its ${source.table} source.`);
+  for (const name of ["when", "changed", "onDelete"]) {
+    if (source[name] !== undefined && typeof source[name] !== "function") throw new Error(`${where} has a ${name} on its ${source.table} source that isn’t a function.`);
+  }
   if (source.columns && !source.columns.every((column) => SQL_NAME.test(column))) throw new Error(`${where} lists a column of ${source.table} that isn’t a plain name.`);
 }
 

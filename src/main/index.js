@@ -22889,7 +22889,8 @@ function registerCloudBackupHandlers(db, host, accounts) {
       host.sendChanges();
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
-    onChange: (status) => tellWindow("cloud-backup:status-changed", status)
+    onChange: (status) => tellWindow("cloud-backup:status-changed", status),
+    onApplied: () => host.sendChanges()
   });
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
   handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));

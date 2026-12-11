@@ -29,24 +29,46 @@ const TABLES = `
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS sync_waiting (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    at TEXT NOT NULL,
+    by TEXT NOT NULL,
+    fields TEXT NOT NULL,
+    PRIMARY KEY (kind, id)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS sync_clocks (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (kind, id, field)
+  ) WITHOUT ROWID;
 `;
 
-const markDirty = (kind, id) =>
-  `INSERT INTO sync_dirty (kind, id, at) VALUES ('${kind}', ${id}, ${NOW_SQL}) ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at;`;
+const markDirty = (kind, ids, guard = "1") =>
+  `INSERT INTO sync_dirty (kind, id, at) SELECT '${kind}', x.id, ${NOW_SQL} FROM (${ids}) x WHERE ${guard} AND x.id IS NOT NULL
+    ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at;`;
 
 function triggersOf(kinds) {
   const triggers = [];
   for (const { kind, sources } of kinds) {
-    for (const { table, id, columns } of sources) {
+    for (const { table, id, fanOut, columns, when, changed, onDelete } of sources) {
       const name = (letter) => `"${TRIGGER_PREFIX}${kind}:${table}:${letter}"`;
+      const ids = (row) => (fanOut ? fanOut(row) : `SELECT ${id(row)} AS id`);
+      const interesting = (row) => (when ? when(row) : "1");
+      const updated = when ? `(${when("OLD")}) OR (${when("NEW")})` : "1";
+      const guard = changed ? `(${changed("OLD", "NEW")})` : updated;
       triggers.push(
-        `CREATE TRIGGER ${name("i")} AFTER INSERT ON ${table} BEGIN ${markDirty(kind, id("NEW"))} END`,
+        `CREATE TRIGGER ${name("i")} AFTER INSERT ON ${table} BEGIN ${markDirty(kind, ids("NEW"), interesting("NEW"))} END`,
         `CREATE TRIGGER ${name("u")} AFTER UPDATE${columns ? ` OF ${columns.join(", ")}` : ""} ON ${table} BEGIN
-          ${markDirty(kind, id("NEW"))}
-          INSERT INTO sync_dirty (kind, id, at) SELECT '${kind}', ${id("OLD")}, ${NOW_SQL} WHERE ${id("OLD")} IS NOT ${id("NEW")}
-            ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at;
+          ${markDirty(kind, ids("NEW"), guard)}
+          ${id ? markDirty(kind, `SELECT ${id("OLD")} AS id WHERE ${guard} AND ${id("OLD")} IS NOT ${id("NEW")}`, guard) : ""}
         END`,
-        `CREATE TRIGGER ${name("d")} AFTER DELETE ON ${table} BEGIN ${markDirty(kind, id("OLD"))} END`
+        `CREATE TRIGGER ${name("d")} AFTER DELETE ON ${table} BEGIN ${markDirty(kind, ids("OLD"), interesting("OLD"))} ${onDelete ? onDelete("OLD") : ""} END`
       );
     }
   }
@@ -92,7 +114,7 @@ export function createTracker({ db, inTransaction }) {
 
   function reset(registry) {
     inTransaction(() => {
-      db.exec("DELETE FROM sync_records; DELETE FROM sync_dirty; DELETE FROM sync_meta WHERE key LIKE 'scanned:%'");
+      db.exec("DELETE FROM sync_records; DELETE FROM sync_dirty; DELETE FROM sync_waiting; DELETE FROM sync_clocks; DELETE FROM sync_meta WHERE key LIKE 'scanned:%'");
       set(CURSOR_META, 0);
     });
     install(registry);
@@ -101,7 +123,7 @@ export function createTracker({ db, inTransaction }) {
   function uninstall() {
     inTransaction(() => {
       dropTriggers();
-      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta;");
+      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks;");
     });
   }
 
@@ -124,6 +146,10 @@ export function createTracker({ db, inTransaction }) {
     recordByKey: (key) => recordOf(db.prepare("SELECT kind, id, key, version, hash, deleted FROM sync_records WHERE key = ?").get(key)) ?? null,
     saveRecord: ({ kind, id, key, version, hash = null, deleted = false }) =>
       void db.prepare("INSERT OR REPLACE INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, key, version, hash, deleted ? 1 : 0),
+    park: ({ kind, id, key, version, at, by, fields }) =>
+      void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, at, by, fields) VALUES (?, ?, ?, ?, ?, ?, ?)").run(kind, id, key, version, at, by, JSON.stringify(fields)),
+    parked: () => db.prepare("SELECT kind, id, key, version, at, by, fields FROM sync_waiting ORDER BY kind, id").all().map((row) => ({ ...row, fields: JSON.parse(row.fields) })),
+    unpark: (kind, id) => void db.prepare("DELETE FROM sync_waiting WHERE kind = ? AND id = ?").run(kind, id),
     countRecords: (kind) => db.prepare("SELECT count(*) AS n FROM sync_records WHERE kind = ? AND deleted = 0").get(kind).n
   };
 }
