@@ -128,7 +128,7 @@ export function createCloudBackup(deps) {
       email: state.email,
       provider: state.provider,
       keyLocation: state.keyLocation,
-      lastBackupAt: state.lastBackupAt,
+      lastBackupAt: (state.role === "member" && devices.latest?.createdAt) || state.lastBackupAt,
       lastSizeBytes: state.lastSizeBytes,
       ...(state.enabled && devices.list ? { devices: devices.list } : {}),
       ...(state.lastError ? { lastError: state.lastError } : {}),
