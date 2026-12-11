@@ -22892,7 +22892,10 @@ function registerCloudBackupHandlers(db, host, accounts) {
     onChange: (status) => tellWindow("cloud-backup:status-changed", status)
   });
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
-  handleIpc("cloud-backup:enable", () => backup.enable());
+  handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));
+  handleIpc("cloud-backup:sync-now", () => backup.syncNow());
+  handleIpc("cloud-backup:remove-device", (_e, deviceId) => backup.removeDevice(String(deviceId ?? "")));
+  handleIpc("cloud-backup:make-backup-device", () => backup.makeBackupDevice());
   handleIpc("cloud-backup:backup-now", () => backup.backupNow());
   handleIpc("cloud-backup:show-recovery-key", () => backup.showRecoveryKey());
   handleIpc("cloud-backup:resolve-conflict", (_e, choice) => backup.resolveConflict(choice));
@@ -22902,6 +22905,7 @@ function registerCloudBackupHandlers(db, host, accounts) {
   handleIpc("cloud-backup:restore-finish", () => backup.restoreFinish());
   const timer = setInterval(() => void backup.tick().catch(() => void 0), CLOUD_BACKUP_TICK_MS);
   timer.unref();
+  void backup.start();
   return backup;
 }
 /**
