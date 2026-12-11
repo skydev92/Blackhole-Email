@@ -1,6 +1,6 @@
 import { sha256Hex } from "./format.js";
 
-export const DEFAULT_VAULT_URL = "https://blackholecopilot.com/api/v1/email/vault/";
+export const DEFAULT_VAULT_URL = typeof __BLACKHOLE_VAULT_URL__ === "string" ? __BLACKHOLE_VAULT_URL__ : "";
 
 export function vaultUrl(env = process.env) {
   const url = env.BLACKHOLE_VAULT_URL?.trim() || DEFAULT_VAULT_URL;

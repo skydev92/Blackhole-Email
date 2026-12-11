@@ -180,7 +180,7 @@ Blackhole Email must be open when the job runs. The scheduler also needs access 
 
 ## Cloud backup and sync
 
-Cloud backup is off by default. When you turn it on in Settings, Blackhole Email keeps an encrypted copy of your accounts, settings and user data on the Blackhole Copilot server, so you can restore them on another Mac by signing in with your main account. The server stores only ciphertext. The key stays in your main account's app folder (Google Drive app data or a personal OneDrive app folder) and in the recovery key you can show in Settings. Restore starts from an empty Blackhole Email, and one Mac at a time writes the backup. Blackhole Email cannot detect a server that serves an older backup as the latest one.
+Cloud backup is off by default. When you turn it on in Settings, Blackhole Email keeps an encrypted copy of your accounts, settings and user data on the Blackhole cloud server, so you can restore them on another Mac by signing in with your main account. The server stores only ciphertext. The key stays in your main account's app folder (Google Drive app data or a personal OneDrive app folder) and in the recovery key you can show in Settings. Restore starts from an empty Blackhole Email, and one Mac at a time writes the backup. Blackhole Email cannot detect a server that serves an older backup as the latest one.
 
 Cloud sync shares small encrypted records between devices that are signed in to the same main account. [`docs/cloud-sync.md`](docs/cloud-sync.md) describes it.
 
@@ -211,7 +211,18 @@ UI libraries come from npm at the versions that shipped: React 19.3.1, radix-ui 
 
 ### Commands
 
-Building needs Node.js 24 or later. `vite` is pinned to 7 because Vite 8 bundles with Rolldown, which lays out the output differently.
+Building needs Node.js 24 or later and a local `electron-builder.env` file. Copy `electron-builder.env.example` to `electron-builder.env` and fill it in. The file is not committed.
+
+| Variable | What it sets |
+|---|---|
+| `BLACKHOLE_UPDATE_URL` | The update server's address, built into the app and its `app-update.yml` |
+| `BLACKHOLE_VAULT_URL` | The cloud backup and sync server's address, built into the app |
+| `CSC_NAME` | The name of the Mac signing certificate in your keychain |
+| `BLACKHOLE_SIGNING_PFX` | The path to the Windows signing `.p12` file, for Windows builds only |
+
+`npm run build` stops with an error when either address is missing, and electron-builder stops when `BLACKHOLE_UPDATE_URL` is missing.
+
+`vite` is pinned to 7 because Vite 8 bundles with Rolldown, which lays out the output differently.
 
 ```bash
 npm ci
@@ -228,12 +239,12 @@ Running the built app (`npm start` or the packaged app) uses the app's data fold
 
 ### Releasing
 
-Updates come from the Blackhole Copilot server (JMS), which mirrors the assets of a published GitHub release. The app accepts only an update whose code signature matches `UPDATE_SIGNER` in `src/main/index.js`: bundle id `com.blackhole.email` and the leaf certificate "Blackhole Copilot Signing" (SHA-1 `e82cf6c4c81b8910bcaaedd648c84057f5b73f55`).
+Updates come from the update server, which mirrors the assets of a published GitHub release. The app accepts only an update whose code signature matches `UPDATE_SIGNER` in `src/main/index.js`: bundle id `com.blackhole.email` and the leaf certificate with SHA-1 `e82cf6c4c81b8910bcaaedd648c84057f5b73f55`.
 
 1. Trust the signing identity for code signing, once per Mac. Without it electron-builder cannot find a valid identity, and `forceCodeSigning: true` fails the build instead of shipping an unsigned app.
 
    ```bash
-   security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db <path to blackhole-copilot-signing.cer>
+   security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db <path to the signing certificate .cer file>
    ```
 
 2. Set the version in `package.json` and `package-lock.json`.
@@ -244,11 +255,11 @@ Updates come from the Blackhole Copilot server (JMS), which mirrors the assets o
    ```
 
    electron-builder creates a draft release `v<version>` with `Blackhole-Email-<version>-universal.zip`, the `.dmg`, the blockmaps and `latest-mac.yml`.
-4. Publish the draft on GitHub. This fires the webhook to JMS, which mirrors the zip and dmg and serves `latest-mac.yml` and the files from `/api/v1/email/update/`. Installed apps pick it up on their next check.
+4. Publish the draft on GitHub. This fires the webhook to the update server, which mirrors the zip and dmg and serves `latest-mac.yml` and the files from `/api/v1/email/update/`. Installed apps pick it up on their next check.
 
-Windows: `npx electron-builder --win --x64 --publish never` (after `npm run build`) makes `release/Blackhole-Email-<version>-x64-setup.exe`, its blockmap and `latest.yml`, signed with the same "Blackhole Copilot Signing" certificate through `tools/win-sign.cjs`. That hook runs `sign-windows.mjs` from the Blackhole Copilot repo with the .p12 in `~/.blackhole-signing` (see the hook's header for the overrides). Windows does not trust the certificate, so SmartScreen warns. Add the three files to the release with `gh release upload v<version> <files> --clobber`; the update server must also mirror `.exe` and `latest.yml` for Windows apps to update.
+Windows: `npx electron-builder --win --x64 --publish never` (after `npm run build`) makes `release/Blackhole-Email-<version>-x64-setup.exe`, its blockmap and `latest.yml`, signed with the same certificate through `tools/win-sign.cjs`. That hook runs an external `sign-windows.mjs` script with the .p12 that `BLACKHOLE_SIGNING_PFX` names (see the hook's header for the overrides). Windows does not trust the certificate, so SmartScreen warns. Add the three files to the release with `gh release upload v<version> <files> --clobber`; the update server must also mirror `.exe` and `latest.yml` for Windows apps to update.
 
-`npm run dist` builds the same files locally without uploading. Both `publish` entries in `electron-builder.yml` matter: the first (generic) becomes `Contents/Resources/app-update.yml`, so the app checks JMS; the second (github) is where `--publish always` uploads.
+`npm run dist` builds the same files locally without uploading. Both `publish` entries in `electron-builder.yml` matter: the first (generic) becomes `Contents/Resources/app-update.yml` with the address from `BLACKHOLE_UPDATE_URL`, so the app checks the update server; the second (github) is where `--publish always` uploads.
 
 ### Debugging
 

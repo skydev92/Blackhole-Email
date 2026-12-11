@@ -3,3 +3,4 @@ out-lite/
 release/
 .DS_Store
 .harness/
+electron-builder.env

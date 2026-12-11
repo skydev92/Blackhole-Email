@@ -28235,7 +28235,7 @@ function logoNetwork(userAgent) {
   };
 }
 const run = promisify(execFile);
-const UPDATE_FEED_URL = "https://blackholecopilot.com/api/v1/email/update/";
+const UPDATE_FEED_URL = typeof __BLACKHOLE_UPDATE_URL__ === "string" ? __BLACKHOLE_UPDATE_URL__ : "";
 const UPDATE_SIGNER_SHA1 = "E82CF6C4C81B8910BCAAEDD648C84057F5B73F55";
 const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"${UPDATE_SIGNER_SHA1.toLowerCase()}"`;
 const SIGNATURE_CHECK_MS = 6e4;
@@ -28264,7 +28264,7 @@ function windowsSignerVerdict(answer, pinned = UPDATE_SIGNER_SHA1) {
   if (seen.status === "NotSigned") return refuse("The update isn’t signed, so it wasn’t installed");
   if (seen.status === "HashMismatch") return refuse("The update was changed after it was signed, so it wasn’t installed");
   const signedByUs = /^[0-9A-Fa-f]{40}$/.test(seen.thumbprint) && seen.thumbprint.toUpperCase() === pinned.toUpperCase();
-  if (!signedByUs) return refuse("The update isn’t signed by Blackhole Copilot, so it wasn’t installed");
+  if (!signedByUs) return refuse("The update isn’t signed by Blackhole Email, so it wasn’t installed");
   const intact = seen.status === "Valid" || seen.status === "UnknownError" && seen.untrustedRoot === true;
   return intact ? { ok: true } : refuse("The update’s signature couldn’t be confirmed, so it wasn’t installed");
 }

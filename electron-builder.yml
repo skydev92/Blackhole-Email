@@ -18,7 +18,6 @@ extraResources:
 mac:
   category: public.app-category.productivity
   icon: build/icon.icns
-  identity: "Blackhole Copilot Signing"
   hardenedRuntime: false
   timestamp: none
   entitlements: build/entitlements.mac.plist
@@ -45,7 +44,7 @@ nsis:
   artifactName: Blackhole-Email-${version}-${arch}-setup.${ext}
 publish:
   - provider: generic
-    url: https://blackholecopilot.com/api/v1/email/update
+    url: "${env.BLACKHOLE_UPDATE_URL}"
   - provider: github
     owner: skydev92
     repo: B-mail-Blackhole

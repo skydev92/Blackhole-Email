@@ -1,8 +1,8 @@
 // electron-builder signing hook for the Windows build (win.signtoolOptions.sign).
-// Signs every file with the "Blackhole Copilot Signing" certificate by running the
-// Blackhole Copilot repo's scripts/sign-windows.mjs, which wraps signtool.
-// Override the defaults with BLACKHOLE_SIGN_SCRIPT, BLACKHOLE_SIGNING_PFX,
-// BLACKHOLE_SIGNING_PASSWORD_FILE and BLACKHOLE_TIMESTAMP_URL.
+// Signs every file with the signing certificate by running an external
+// scripts/sign-windows.mjs, which wraps signtool.
+// Set BLACKHOLE_SIGNING_PFX in electron-builder.env. Override the defaults with
+// BLACKHOLE_SIGN_SCRIPT, BLACKHOLE_SIGNING_PASSWORD_FILE and BLACKHOLE_TIMESTAMP_URL.
 const { spawnSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 const { homedir } = require("node:os");
@@ -10,10 +10,11 @@ const { join } = require("node:path");
 
 const dir = join(homedir(), ".blackhole-signing");
 const script = process.env.BLACKHOLE_SIGN_SCRIPT || "D:/Claude/Blackhole/Blackhole.Tauri/scripts/sign-windows.mjs";
-const pfx = process.env.BLACKHOLE_SIGNING_PFX || join(dir, "blackhole-copilot-signing.p12");
+const pfx = process.env.BLACKHOLE_SIGNING_PFX;
 const passwordFile = process.env.BLACKHOLE_SIGNING_PASSWORD_FILE || join(dir, "p12-password.txt");
 
 exports.default = async function sign(configuration) {
+  if (!pfx) throw new Error("BLACKHOLE_SIGNING_PFX is not set: add it to electron-builder.env");
   const result = spawnSync(process.execPath, [script, configuration.path], {
     stdio: "inherit",
     env: {
