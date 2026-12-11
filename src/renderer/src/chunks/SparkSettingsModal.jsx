@@ -3327,7 +3327,7 @@ const mailRetentionLabels = {
     },
     {
       id: "cloud-backup",
-      label: "Cloud backup",
+      label: "Cloud sync",
       icon: Cloud,
     },
     {

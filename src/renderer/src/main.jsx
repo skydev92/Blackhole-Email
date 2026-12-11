@@ -17615,7 +17615,7 @@ function WelcomeView() {
                   className="home-glass rounded-[26px] p-6"
                 />
                 <p className="mt-3 text-center text-[11px] text-foreground/70">
-                  {"Used Blackhole Email on another Mac? "}
+                  {"Used Blackhole Email on another device? "}
                   <button
                     type="button"
                     onClick={() => setRestoring(true)}
