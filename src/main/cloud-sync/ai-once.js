@@ -1,7 +1,10 @@
+import { keepFrom, parse, sharedMessageId, sharedNoteId, sortedMail } from "./ai-ids.js";
+
 export const AI_SHARED_SCHEMA = `
   CREATE TABLE IF NOT EXISTS ai_shared_results (
     id TEXT PRIMARY KEY,
     payload TEXT NOT NULL,
+    mine TEXT,
     was TEXT
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_ai_shared_results_was ON ai_shared_results(id) WHERE was IS NOT NULL;
@@ -23,6 +26,7 @@ export const AI_SHARED_SCHEMA = `
 
 const RESULTS = "ai-result";
 const NOTES = "event-note";
+const CACHES = [[RESULTS, "ai_shared_results"], ["ai-brief", "ai_shared_briefs"], [NOTES, "ai_shared_notes"]];
 const MOST_KEYS = 50;
 const WORK_AHEAD_MS = 120_000;
 const SLOW_BATCH_MS = 30_000;
@@ -32,28 +36,15 @@ const RENEW_MS = 30_000;
 const BUSY_MS = 60_000;
 const WAIT_MS = 10 * 60_000;
 const LOOK_AGAIN_MS = [10_000, 25_000, 45_000];
+const PRUNE_EVERY_MS = 10 * 60_000;
+const PRUNE_ROWS = 100;
+const ROOM_EVERY_MS = 30 * 60_000;
+const ROOM_ROWS = 200;
 const DAY_MS = 24 * 60 * 60_000;
 const BRIEF_WAIT_MS = 90 * DAY_MS;
 const BRIEF_NEAR_MS = 60 * 60_000;
 const BRIEF_LOOK_MS = 20_000;
 const BRIEFS_PER_LOOK = 100;
-
-const PROVIDER_MESSAGE = /^(gm|ms)-msg-/;
-
-export function sharedMessageId(account, message) {
-  const email = account?.email?.trim().toLowerCase();
-  if (!email || !message) return null;
-  if (PROVIDER_MESSAGE.test(message.id ?? "")) return `${email}|${message.id}`;
-  return message.rfcMessageId ? `${email}|${message.rfcMessageId}` : null;
-}
-
-const parse = (text) => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
 
 const withoutId = ({ id: _id, ...entry }) => entry;
 
@@ -65,6 +56,8 @@ const briefOf = ({ sentAt: _at, quickReplies, ...rest }, forMessageId) => ({
   forMessageId,
   writtenBy: rest.writtenBy
 });
+
+const marksOf = (thread) => ({ labels: thread?.labels ?? [], priority: Boolean(thread?.isPriority), mute: Boolean(thread?.isMuted) });
 
 export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, now = Date.now }) {
   const holds = new Map();
@@ -80,6 +73,8 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
   let topUp = null;
   let unflushed = false;
   let lookedAt = 0;
+  let prunedAt = 0;
+  let roomAt = 0;
 
   const keyOf = (kind, id) => `${kind}\0${id}`;
   const isHeld = (kind, id) => (holds.get(keyOf(kind, id)) ?? 0) > now();
@@ -253,21 +248,25 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     return { mine, progress: progress + deferred, deferred };
   }
 
+  const marksBefore = (batch) => engine() && new Map(batch.map(({ thread }) => [thread.id, marksOf(store.getThreadById(thread.id))]));
+
   function recordEmails(entries) {
     if (!engine()) return;
     stopAsking(RESULTS);
     if (!entries.length) return;
     if (workStartedAt) batchMs = now() - workStartedAt;
     const keep = store.db.prepare(
-      `INSERT INTO ai_shared_results (id, payload) VALUES (?, ?)
-         ON CONFLICT (id) DO UPDATE SET was = CASE WHEN payload <> excluded.payload THEN excluded.payload ELSE was END`
+      `INSERT INTO ai_shared_results (id, payload, mine) VALUES (?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET mine = excluded.mine, was = CASE WHEN payload <> excluded.payload THEN excluded.mine ELSE was END`
     );
     const accounts = store.accountsById();
     store.inTransaction(() => {
-      for (const { thread, message, result } of entries) {
+      for (const { thread, message, result, had } of entries) {
         const id = sharedMessageId(accounts.get(thread.accountId), message);
         if (!id) continue;
-        keep.run(id, JSON.stringify(result));
+        const shared = { ...result, at: message.sentAt };
+        const added = { labels: result.rules.map((rule) => rule.name).filter((name) => had && !had.labels.includes(name)), priority: result.priority && had?.priority === false, mute: result.mute && had?.mute === false };
+        keep.run(id, JSON.stringify(shared), JSON.stringify({ ...shared, added }));
         holds.delete(keyOf(RESULTS, id));
         settleWaits(RESULTS, [id]);
       }
@@ -305,7 +304,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   async function arrangeNotes(batch) {
     if (!engine() || !batch.length) return { mine: batch, shared: [], later: [] };
-    const items = batch.map((item) => ({ item, id: item.basis }));
+    const items = batch.map((item) => ({ item, id: sharedNoteId(store.db, item.event) }));
     const notes = rowsOf("ai_shared_notes", items.map(({ id }) => id));
     const shared = items.filter(({ id }) => notes.has(id)).map(({ item, id }) => ({ item, note: notes.get(id) }));
     const pending = items.filter(({ id }) => !notes.has(id));
@@ -326,8 +325,9 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     if (!engine() || !notes.length) return;
     const keep = store.db.prepare("INSERT OR IGNORE INTO ai_shared_notes (id, payload) VALUES (?, ?)");
     store.inTransaction(() => {
-      for (const { basis: id, text, writtenBy } of notes) {
-        keep.run(id, JSON.stringify({ text, writtenBy }));
+      for (const { event, text, writtenBy } of notes) {
+        const id = sharedNoteId(store.db, event);
+        keep.run(id, JSON.stringify({ text, writtenBy, at: event.endAt }));
         holds.delete(keyOf(NOTES, id));
         settleWaits(NOTES, [id]);
       }
@@ -338,35 +338,37 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
   function reconcile() {
     const rows = store.db.prepare("SELECT id, payload, was FROM ai_shared_results WHERE was IS NOT NULL").all();
     if (!rows.length) return;
-    const parts = new Map(rows.map((row) => [row.id.slice(row.id.indexOf("|") + 1), row]));
-    const threadOf = new Map();
-    const provider = [...parts.keys()].filter((part) => PROVIDER_MESSAGE.test(part));
-    const rfc = [...parts.keys()].filter((part) => !PROVIDER_MESSAGE.test(part));
-    const marks = (list) => list.map(() => "?").join(",");
-    for (let from = 0; from < provider.length; from += 200) {
-      const chunk = provider.slice(from, from + 200);
-      for (const row of store.db.prepare(`SELECT id, json_extract(payload, '$.aiTriage.messageId') AS message FROM threads WHERE message IN (${marks(chunk)})`).all(...chunk)) threadOf.set(row.message, row.id);
-    }
-    for (let from = 0; from < rfc.length; from += 200) {
-      const chunk = rfc.slice(from, from + 200);
-      for (const row of store.db.prepare(
-        `SELECT t.id, json_extract(m.value, '$.rfcMessageId') AS rfc FROM threads t, json_each(t.payload, '$.messages') m
-           WHERE rfc IN (${marks(chunk)}) AND json_extract(t.payload, '$.aiTriage.messageId') = json_extract(m.value, '$.id')`
-      ).all(...chunk)) threadOf.set(row.rfc, row.id);
-    }
+    const threadOf = new Map(sortedMail(store.db).map((row) => [row.id, row.threadId]));
+    const settle = store.db.prepare("UPDATE ai_shared_results SET was = NULL WHERE id = ?");
     store.inTransaction(() => {
-      for (const [part, row] of parts) {
+      for (const row of rows) {
         const [from, to] = [parse(row.was), parse(row.payload)];
-        if (threadOf.has(part) && from && to) store.reapplySharedAiResult({ threadId: threadOf.get(part), from, to });
-        store.db.prepare("UPDATE ai_shared_results SET was = NULL WHERE id = ?").run(row.id);
+        if (threadOf.has(row.id) && from && to) store.reapplySharedAiResult({ threadId: threadOf.get(row.id), from, to });
+        settle.run(row.id);
       }
     });
+  }
+
+  function prune(sync) {
+    if (Math.abs(now() - prunedAt) < PRUNE_EVERY_MS && !sync.needsRoom()) return;
+    prunedAt = now();
+    const oldest = (table, where) => `DELETE FROM ${table} WHERE id IN (SELECT c.id FROM ${table} c WHERE ${where} ORDER BY json_extract(payload, '$.at') LIMIT ?)`;
+    for (const [, table] of CACHES) store.db.prepare(oldest(table, "json_extract(payload, '$.at') < ?")).run(keepFrom(now()), PRUNE_ROWS);
+    store.db.prepare("DELETE FROM ai_shared_waits WHERE since < ?").run(now() - DAY_MS);
+    if (!sync.needsRoom() || Math.abs(now() - roomAt) < ROOM_EVERY_MS) return;
+    roomAt = now();
+    let left = Math.min(ROOM_ROWS, sync.needsRoom());
+    for (const [kind, table] of CACHES) {
+      if (left > 0) left -= Number(store.db.prepare(oldest(table, "EXISTS (SELECT 1 FROM sync_records s WHERE s.kind = ? AND s.id = c.id AND s.deleted = 0)")).run(kind, left).changes);
+    }
+    sync.nudge();
   }
 
   function afterSync() {
     const sync = engine();
     if (!sync) return;
     try {
+      prune(sync);
       const { received } = sync.status();
       const arrived = received !== seenReceived;
       seenReceived = received;
@@ -404,10 +406,11 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       const key = engine() && briefKey(thread);
       if (!key || key.latest.id !== brief.forMessageId) return brief;
       const { forMessageId: _for, ...fields } = brief;
+      const at = new Date(now()).toISOString();
       const onConflict = fresh ? "UPDATE SET payload = excluded.payload, waiting = 0" : "NOTHING";
       store.db
         .prepare(`INSERT INTO ai_shared_briefs (id, payload) VALUES (?, ?) ON CONFLICT (id) DO ${onConflict}`)
-        .run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt, ...(fresh ? { fresh: new Date(now()).toISOString() } : {}) }));
+        .run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt, at, ...(fresh ? { fresh: at } : {}) }));
       engine().nudge();
       return sharedBrief(thread) ?? brief;
     } catch (err) {
@@ -423,8 +426,9 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     lookedAt = now();
     const byEmail = new Map([...store.accountsById().values()].map((account) => [account.email?.trim().toLowerCase(), account]));
     const near = store.db.prepare(
-      `SELECT id FROM threads WHERE account_id = ? AND last_message_at BETWEEN ? AND ?
-         AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.messages[#-1].id') = ? OR json_extract(payload, '$.messages[#-1].rfcMessageId') = ? END`
+      `SELECT id AS threadId, json_extract(payload, '$.messages[#-1].id') AS id, json_extract(payload, '$.messages[#-1].rfcMessageId') AS rfcMessageId,
+          json_extract(payload, '$.messages[#-1].senderEmail') AS senderEmail, json_extract(payload, '$.messages[#-1].sentAt') AS sentAt
+        FROM threads WHERE account_id = ? AND last_message_at BETWEEN ? AND ? AND json_valid(payload)`
     );
     const settle = store.db.prepare("UPDATE ai_shared_briefs SET waiting = 0 WHERE id = ?");
     let applied = 0;
@@ -439,8 +443,8 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
         const account = byEmail.get(row.id.slice(0, row.id.indexOf("|")));
         if (!account) continue;
         const span = [account.id, new Date(sentAt - BRIEF_NEAR_MS).toISOString(), new Date(sentAt + BRIEF_NEAR_MS).toISOString()];
-        const part = row.id.slice(row.id.indexOf("|") + 1);
-        const thread = near.all(...span, part, part).map((one) => store.getThreadById(one.id)).find((one) => one && sharedMessageId(account, one.messages.at(-1)) === row.id);
+        const latest = near.all(...span).find((one) => sharedMessageId(account, one) === row.id);
+        const thread = latest && store.getThreadById(latest.threadId);
         if (!thread) continue;
         settle.run(row.id);
         const brief = briefOf(fields, thread.messages.at(-1).id);
@@ -465,6 +469,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
   return {
     arrangeEmails,
     arrangeNotes,
+    marksBefore,
     recordEmails,
     recordNotes,
     giveBackEmails() {
@@ -479,6 +484,9 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     adoptShared,
     sharedBrief,
     recordBrief,
-    note: (basis) => (engine() ? (rowsOf("ai_shared_notes", [basis]).get(basis) ?? null) : null)
+    note(event) {
+      const id = engine() && sharedNoteId(store.db, event);
+      return id ? (rowsOf("ai_shared_notes", [id]).get(id) ?? null) : null;
+    }
   };
 }

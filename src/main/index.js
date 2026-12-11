@@ -28,6 +28,7 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { eventBriefBasis } from "./cloud-sync/ai-ids.js";
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
@@ -4263,8 +4264,9 @@ class AiSortingWorker {
       const held = this.holdBackHiding(decisions, groups.flatMap((group) => group.rules));
       decisions = decisions.filter((d) => !held.has(d.threadId));
       const answered = new Set(decisions.map((d) => d.threadId));
+      const marks = this.once?.marksBefore(batch);
       this.db.finishAiSorting(decisions);
-      this.share(batch, decisions);
+      this.share(batch, decisions, marks);
       const leftAsTheyAre = this.retryLater(
         batch.filter(({ thread: thread2 }) => !answered.has(thread2.id) && !held.has(thread2.id)).map(({ thread: thread2, message }) => ({ threadId: thread2.id, messageId: message.id }))
       );
@@ -4281,14 +4283,14 @@ class AiSortingWorker {
       this.error = void 0;
     }
   }
-  share(batch, decisions) {
+  share(batch, decisions, marks) {
     if (!this.once) return;
     try {
       const rules = this.db.listRules();
       const byThread = new Map(batch.map((item) => [item.thread.id, item]));
       this.once.recordEmails(decisions.flatMap((decision) => {
         const item = byThread.get(decision.threadId);
-        return item ? [{ ...item, result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
+        return item ? [{ ...item, had: marks?.get(decision.threadId), result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
       }));
     } catch (err) {
       console.warn(`[ai once] couldn't keep the answers for the other devices: ${describeError(err, String(err))}`);
@@ -9015,12 +9017,14 @@ class AiSortingStore {
     const categoryOf = (result) => result.ruleCategory ?? result.category;
     const next = { ...thread2, aiTriage: { messageId: thread2.aiTriage.messageId, at: thread2.aiTriage.at, ...to.skipped ? { skipped: true } : {} } };
     if (!to.skipped) {
-      const names = new Set(to.rules.map((rule) => rule.name));
-      const undone = new Set(from.rules.map((rule) => rule.name));
-      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label) || names.has(label)), ...names])];
+      const [had, has] = [from, to].map((result) => result.rules.map((rule) => rule.name));
+      const undone = new Set(from.added.labels.filter((name) => !has.includes(name)));
+      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label)), ...has.filter((name) => !had.includes(name))])];
       if (!this.categoryIsYours(thread2) && thread2.smartCategory === categoryOf(from) && categoryOf(to)) next.smartCategory = categoryOf(to);
-      if (from.priority !== to.priority) next.isPriority = to.priority;
-      if (from.mute !== to.mute) next.isMuted = to.mute;
+      for (const [mark, field] of [["priority", "isPriority"], ["mute", "isMuted"]]) {
+        if (to[mark] && !from[mark]) next[field] = true;
+        else if (!to[mark] && from.added[mark]) next[field] = false;
+      }
     }
     if (JSON.stringify(next) !== JSON.stringify(thread2)) this.needs.writeThread(next);
   }
@@ -10006,20 +10010,6 @@ function eventBriefLines(text2) {
 }
 function tidyEventBrief(text2) {
   return text2.split(/\r?\n/).map((line2) => line2.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, EVENT_BRIEF_MAX_LINES).join("\n").slice(0, EVENT_BRIEF_MAX_CHARS).trim();
-}
-const BRIEF_ASKING = 1;
-function eventBriefBasis(event) {
-  const said = [
-    BRIEF_ASKING,
-    event.accountId,
-    event.title.trim(),
-    event.notes?.trim() ?? "",
-    event.location?.trim() ?? "",
-    event.organizer?.trim().toLowerCase() ?? "",
-    event.attendees.map((a) => a.trim().toLowerCase()).sort(),
-    event.linkedThreadId ?? ""
-  ];
-  return createHash("sha256").update(JSON.stringify(said)).digest("base64url").slice(0, 24);
 }
 function shown({ attempts: _attempts, ...brief }) {
   return brief;
@@ -18962,7 +18952,7 @@ class EventBriefWriter {
         const note = notes.get(event.id);
         if (note !== void 0) {
           this.db.saveAiEventBrief(event.id, basis, { text: note, writtenBy });
-          this.once?.recordNotes([{ basis, text: tidyEventBrief(note), writtenBy }]);
+          this.once?.recordNotes([{ event, text: tidyEventBrief(note), writtenBy }]);
           this.settle(event.id);
           continue;
         }
@@ -19062,7 +19052,7 @@ class EventBriefWriter {
         changed = true;
         continue;
       }
-      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(basis);
+      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(event);
       if (twin) {
         this.db.saveAiEventBrief(event.id, basis, { text: twin.text, ...twin.writtenBy ? { writtenBy: twin.writtenBy } : {} });
         this.settle(event.id);

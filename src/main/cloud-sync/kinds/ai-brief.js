@@ -1,14 +1,8 @@
-import { sharedMessageId } from "../ai-once.js";
+import { isKnown, keepFrom, parse, sharedMessageId } from "../ai-ids.js";
 
-const parse = (text) => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-function backfill(db) {
+function fill(db) {
+  const known = isKnown(db, "ai-brief");
+  const since = keepFrom();
   const accounts = new Map(db.prepare("SELECT id, payload FROM accounts").all().map((row) => [row.id, parse(row.payload)]));
   const keep = db.prepare("INSERT OR IGNORE INTO ai_shared_briefs (id, payload) VALUES (?, ?)");
   const briefed = db.prepare(
@@ -20,9 +14,9 @@ function backfill(db) {
     const thread = parse(row.payload);
     const latest = thread?.messages?.at(-1);
     const id = sharedMessageId(accounts.get(row.account), latest);
-    if (!id || !thread.aiBrief) continue;
+    if (!id || !thread.aiBrief || latest.sentAt < since || known(id)) continue;
     const { forMessageId: _for, ...brief } = thread.aiBrief;
-    keep.run(id, JSON.stringify({ ...brief, sentAt: latest.sentAt }));
+    keep.run(id, JSON.stringify({ ...brief, sentAt: latest.sentAt, at: latest.sentAt }));
   }
 }
 
@@ -30,10 +24,8 @@ export default {
   kind: "ai-brief",
   version: 1,
   sources: [{ table: "ai_shared_briefs", id: (row) => `${row}.id`, columns: ["payload"] }],
-  ids: (db) => {
-    backfill(db);
-    return db.prepare("SELECT id FROM ai_shared_briefs").all().map((row) => row.id);
-  },
+  fill,
+  ids: (db) => db.prepare("SELECT id FROM ai_shared_briefs").all().map((row) => row.id),
   read: (db, id) => {
     const row = db.prepare("SELECT payload FROM ai_shared_briefs WHERE id = ?").get(id);
     return row ? parse(row.payload) : null;

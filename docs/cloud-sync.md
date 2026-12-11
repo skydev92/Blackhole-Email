@@ -15,6 +15,8 @@ Devices signed in to the same main account share small encrypted records through
 | `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
+| `ai-ids.js` | The ids that name one email or one event note on every device, and how long shared AI answers are kept. |
+| `ai-once.js` | Sits between the AI and what asks it, so each email is asked about once. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
 | `kinds/` | One file per kind. Each exports a plain definition; `kinds.js` lists them. |
 
@@ -34,7 +36,7 @@ defineKind({
 ```
 
 - `sources` are the tables whose writes may change the item. `id` gives the SQL for the item id from `NEW` or `OLD`; an id that is `NULL` marks nothing. `fanOut(row)` replaces `id` with a query returning many ids. `columns` limits an update trigger. `when(row)` limits inserts and deletes to rows that matter, `changed(old, new)` limits updates, and `onDelete(row)` adds SQL to the delete trigger.
-- `ids` lists every local item. It runs once per kind version, to upload what exists, and for the delete guard.
+- `ids` lists every local item. It runs once per kind version, to upload what exists, and for the delete guard. `fill(db)`, when a kind has one, runs just before that first listing and gathers past work.
 - `read` returns the fields to sync. `null` means the item is gone (a delete if this device synced it before). `undefined` means there is nothing to sync now, which is neither an upload nor a delete.
 - `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download.
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
@@ -126,15 +128,18 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 
 ## Running the AI once
 
-`ai-once.js` sits between `AiSortingWorker.drain` (and the event note writer) and the AI. Its kinds are `ai-result` (one per email) and `event-note` (one per note basis); each keeps its rows in a table of its own, `ai_shared_results` and `ai_shared_notes`, made with the other tables of the app (they are not sync's tables and not migrations).
+`ai-once.js` sits between `AiSortingWorker.drain` (and the event note writer) and the AI. Its kinds are `ai-result` (one per email) and `event-note` (one per note); each keeps its rows in a table of its own, `ai_shared_results` and `ai_shared_notes`, made with the other tables of the app (they are not sync's tables and not migrations).
 
-- **Id.** An email is the account address plus `gm-msg-…` or `ms-msg-…`, or the Message-ID header of an IMAP email. An email with no id is analysed on each device. A note is its `eventBriefBasis`.
-- **Before the AI.** Results already downloaded are applied and leave the batch. The rest are reserved, up to 50 keys in one request (a window of four batches), so a long backlog costs about one request per window. `granted` are analysed, `done` are downloaded and applied, `busy` wait a minute in the queue without counting as an attempt.
-- **When to wait.** No cloud sync, a server without sync (`unsupported`), or signed out: nothing changes. A server that has not answered yet is waited for 8 seconds at most. After a network error from a server that has answered before, the device waits `holdAiMs()` (10 minutes), then analyses alone for a minute at a time.
-- **After the AI.** The answer is kept in the shared table, which uploads it within seconds. A failed AI request gives the reservations back.
+- **Id.** An email is the account address plus `gm-msg-…` or `ms-msg-…`. An IMAP email is the address, the Message-ID header, the sender's address and the date, so a sender who reuses a Message-ID names another email. An email with no id is analysed on each device. A note is a hash of what its event says, with the account's address instead of its local id.
+- **Before the AI.** Results already downloaded are applied and leave the batch. The rest are reserved, at most 50 keys in one request and about 2 minutes of work ahead: one batch at first, and one batch always when a batch takes longer than 30 seconds. `granted` are analysed. `done` and `busy` go back to the queue for a minute without counting as an attempt; a downloaded result is applied as soon as it arrives.
+- **While the AI works.** The reservations of the batch being asked about are renewed every 2 minutes, because Ollama may take 5 and a reservation lasts 5.
+- **When to wait.** No cloud sync, a server without sync, signed out, or at the hourly limit: nothing waits. Only a failed reservation (network, 5xx, busy vault) holds sorting, and only with a server that has worked before. The wait is 10 minutes from the first failure, kept in `sync_meta` (`ai_outage`), so failures of other requests, a success in between or a restart never start it again; it ends when reservations have gone 30 minutes without a failure. After it, mail is sorted alone and a reservation is tried in the background once a minute.
+- **An email that stays `done` or `busy`** is analysed here after 10 minutes. `ai_shared_waits` keeps when its wait began.
+- **After the AI.** The answer is kept in the shared table and uploaded with the next sync, or at once when the queue is empty. A failed AI request gives the reservations back.
 - **What a receiving device applies.** The category (unless the conversation's or the sender's category is yours), the rules' labels, priority and mute, and "skipped". Never archive, trash, pin, unread, or a provider patch. The exception is an answer to mail the Browser's queue sent, which only the device that sent it can know: that device gives it the Craigslist rule's pin and label itself.
-- **Two answers.** The first stored stays. A device that analysed the same email alone takes the stored answer and undoes only what its own answer had done.
+- **Two answers.** The first stored stays. A device that asked its own AI about the same email takes the stored answer and undoes only what its own answer changed (`mine`, then `was`). A result this device didn't get from its own AI is never undone, so joining never removes a mark.
 - **Past work.** The first time the kinds are scanned, `ai-result` and `event-note` are filled from the conversations the AI has already sorted and the notes it has written, so a device that joins uploads them.
+- **Keeping.** Sorting reads mail of the last 90 days. An answer is deleted, here and in the vault, 92 days after its email's date, its event's end or the writing of the summary, at most 100 of each kind every 10 minutes. Filling skips anything older and anything the vault has had, so it never returns. With a full vault, as many of the oldest as were refused (200 at most) are deleted once per 30 minutes.
 - **Sorting switched off.** A device with AI sorting off, and cloud sync on, still applies the results that other devices paid for: when records arrive, and each time mail is stored (`AiSortingWorker.kick`). It never asks an AI. Switching sorting on later finds those emails already sorted, and the ones not yet sorted take their result from the cloud before any request.
 - **Not covered.** Everything the user asks for (compose help, ask AI, event from mail, holiday text, connection test).
 

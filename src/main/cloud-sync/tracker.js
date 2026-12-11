@@ -111,6 +111,7 @@ export function createTracker({ db, inTransaction }) {
       const enqueue = db.prepare(`INSERT INTO sync_dirty (kind, id, at) VALUES (?, ?, ${NOW_SQL}) ON CONFLICT (kind, id) DO NOTHING`);
       for (const kind of registry.all) {
         if (get(scannedMeta(kind.kind)) === String(kind.version)) continue;
+        kind.fill?.(db);
         for (const id of kind.ids(db)) enqueue.run(kind.kind, id);
         set(scannedMeta(kind.kind), kind.version);
         scanned.push(kind.kind);
