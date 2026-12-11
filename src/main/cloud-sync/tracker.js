@@ -36,9 +36,7 @@ const TABLES = `
     id TEXT NOT NULL,
     key TEXT NOT NULL,
     version INTEGER NOT NULL,
-    at TEXT NOT NULL,
-    by TEXT NOT NULL,
-    fields TEXT NOT NULL,
+    data TEXT NOT NULL,
     PRIMARY KEY (kind, id)
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sync_clocks (
@@ -148,9 +146,8 @@ export function createTracker({ db, inTransaction }) {
     recordByKey: (key) => recordOf(db.prepare("SELECT kind, id, key, version, hash, deleted FROM sync_records WHERE key = ?").get(key)) ?? null,
     saveRecord: ({ kind, id, key, version, hash = null, deleted = false }) =>
       void db.prepare("INSERT OR REPLACE INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, key, version, hash, deleted ? 1 : 0),
-    park: ({ kind, id, key, version, at, by, fields }) =>
-      void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, at, by, fields) VALUES (?, ?, ?, ?, ?, ?, ?)").run(kind, id, key, version, at, by, JSON.stringify(fields)),
-    parked: () => db.prepare("SELECT kind, id, key, version, at, by, fields FROM sync_waiting ORDER BY kind, id").all().map((row) => ({ ...row, fields: JSON.parse(row.fields) })),
+    park: ({ kind, id, key, version, data }) => void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, data) VALUES (?, ?, ?, ?, ?)").run(kind, id, key, version, data),
+    parked: () => db.prepare("SELECT kind, id, key, version, data FROM sync_waiting ORDER BY kind, id").all(),
     unpark: (kind, id) => void db.prepare("DELETE FROM sync_waiting WHERE kind = ? AND id = ?").run(kind, id),
     isMerged: (kind) => get(mergedMeta(kind.kind)) === String(kind.version),
     markMerged: (registry) => registry.all.forEach((kind) => set(mergedMeta(kind.kind), kind.version)),

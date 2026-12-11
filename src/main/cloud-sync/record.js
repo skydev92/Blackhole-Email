@@ -71,3 +71,5 @@ function canonical(value) {
 }
 
 export const fieldsHash = (fields) => createHash("sha256").update(JSON.stringify(canonical(fields))).digest("hex");
+
+export const secretHash = ({ idKey }, fields) => createHmac("sha256", idKey).update(`hash\0${fieldsHash(fields)}`).digest("hex");
