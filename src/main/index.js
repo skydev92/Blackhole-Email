@@ -32,7 +32,7 @@ import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
-import { removeOnRequest } from "./cloud-sync/removal.js";
+import { nameAgain, removeKeepingNames, removeOnRequest } from "./cloud-sync/removal.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -15915,6 +15915,7 @@ class AccountsStore extends CalendarStore {
     this.db.prepare(
       "INSERT INTO accounts (id, sort_order, payload) VALUES (?, 0, ?)"
     ).run(added.id, JSON.stringify(added));
+    nameAgain(this.db, added.email);
     return added;
   }
   /**
@@ -16055,7 +16056,7 @@ class AccountsStore extends CalendarStore {
         this.registerConnectedAccount(account.id);
       },
       remove: (accountId) => {
-        this.removeAccount(accountId);
+        removeKeepingNames(this, accountId);
         this.db.prepare("INSERT OR REPLACE INTO thread_changes (thread_id, removed) SELECT id, 1 FROM threads WHERE account_id = ?").run(accountId);
       }
     };

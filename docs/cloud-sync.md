@@ -12,7 +12,7 @@ Devices signed in to the same main account share small encrypted records through
 | `engine.js` | Download, merge, upload, states, timers. |
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
-| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here. |
+| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here, and `sync_away`: what an item says of mailboxes this device does not have. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
@@ -102,6 +102,7 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | --- | --- |
 | `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
 | `gone` | Removed on this device only: the main account, any account while sync is off, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
+| `left` | Removed elsewhere, and so here too. |
 | `kept` | Removed elsewhere but kept here: it is this device's main account, or this device joined with it. It isn't sent. |
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
@@ -124,7 +125,7 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | --- | --- | --- |
 | `template` | the whole template | |
 | `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider |
-| `profile` | the profile, its accounts as addresses | export folder (a path), cached weather |
+| `profile` | the profile, its accounts as addresses, also those of mailboxes this device doesn't have | export folder (a path), cached weather |
 | `applicant-details` | the answers, mailboxes keyed by address | passwords, the resume file's name |
 | `job` | the job's fields; id is `profile|address|url key` | the local id, "resume made" (a file here) |
 | `contact` | category and priority, only for a contact that has a category | counts and names; mail rebuilds the contact |
@@ -132,6 +133,7 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
 - An item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
+- A profile or applicant details don't wait for a mailbox that was removed, here or everywhere. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here again, `nameAgain` puts it back in the item.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 
 ## Running the AI once

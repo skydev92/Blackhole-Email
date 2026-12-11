@@ -22,11 +22,11 @@ export function payloadKind({ kind, table, key, sources, eligible = () => true, 
       const row = rowOf(db, id);
       if (!row) return absent;
       const payload = parse(row.payload);
-      return payload && eligible(payload, db) ? out(payload, db) : undefined;
+      return payload && eligible(payload, db) ? out(payload, db, id) : undefined;
     },
     apply: (db, id, fields) => {
       const row = rowOf(db, id);
-      const payload = into(fields, row ? parse(row.payload) : null, db);
+      const payload = into(fields, row ? parse(row.payload) : null, db, id);
       if (!payload) return false;
       write(db, id, payload);
     },

@@ -28,10 +28,11 @@ function add(host, fields) {
   host.add({ ...onlyKeys(fields, [...IDENTITY, ...SHARED]), id: host.newId(connector, fields.email), unreadCount: 0, syncStatus: "error", lastSyncedAt: new Date().toISOString(), needsSignIn: true });
 }
 
-function removeHere(db, host, key, accounts, joining) {
-  if (!accounts.length) return;
+function removeHere(db, host, key, accounts, { joining, mark }) {
+  if (!accounts.length) return mark ? undefined : setMark(db, key, "left");
   const main = host.mainId();
   if (joining || accounts.some((account) => account.id === main)) return setMark(db, key, "kept");
+  setMark(db, key, "left");
   for (const { id } of accounts) {
     host.remove(id);
     host.note("removed", id);
@@ -65,7 +66,7 @@ export default {
     if (!host) return false;
     const accounts = mailboxesOf(db, key);
     const mark = markOf(db, key);
-    if (fields.removed) return mark === "kept" ? undefined : removeHere(db, host, key, accounts, joining);
+    if (fields.removed) return mark === "kept" ? undefined : removeHere(db, host, key, accounts, { joining, mark });
     if (mark === "gone") return;
     if (mark) setMark(db, key, null);
     if (accounts.length) change(db, host, accounts[0], fields);

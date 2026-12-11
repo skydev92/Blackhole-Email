@@ -71,3 +71,26 @@ export function noteSignIn(db, account) {
 }
 
 export const wasRemoved = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = 'removed' AND substr(id, instr(id, '|') + 1) = ?").get(email));
+
+const isAway = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark IN ('removed', 'gone', 'left') AND substr(id, instr(id, '|') + 1) = ?").get(email));
+
+export function placesOf(db, emails) {
+  const here = new Map();
+  const away = [];
+  for (const email of emails) {
+    const accountId = accountOfEmail(db, email);
+    if (accountId !== null) here.set(email, accountId);
+    else if (isAway(db, email)) away.push(email);
+    else return null;
+  }
+  return { here, away };
+}
+
+export const awayOf = (db, kind, id) => Object.fromEntries(db.prepare("SELECT email, value FROM sync_away WHERE kind = ? AND id = ?").all(kind, id).map((row) => [row.email, JSON.parse(row.value)]));
+
+export function keepAway(db, kind, id, byEmail) {
+  db.prepare("DELETE FROM sync_away WHERE kind = ? AND id = ?").run(kind, id);
+  for (const [email, value] of Object.entries(byEmail)) db.prepare("INSERT INTO sync_away (kind, id, email, value) VALUES (?, ?, ?, ?)").run(kind, id, email, JSON.stringify(value));
+}
+
+export const namedAway = (db, email) => (keeps(db) ? db.prepare("SELECT kind, id FROM sync_away WHERE email = ?").all(lower(email)) : []);
