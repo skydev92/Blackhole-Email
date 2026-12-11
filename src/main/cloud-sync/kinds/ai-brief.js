@@ -43,5 +43,5 @@ export default {
       .prepare("INSERT INTO ai_shared_briefs (id, payload, waiting) VALUES (?, ?, 1) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, waiting = 1")
       .run(id, JSON.stringify(fields)),
   remove: (db, id) => void db.prepare("DELETE FROM ai_shared_briefs WHERE id = ?").run(id),
-  merge: (_local, remote) => remote.fields
+  merge: (local, remote) => ((local.fields.fresh ?? "") > (remote.fields.fresh ?? "") ? local.fields : remote.fields)
 };

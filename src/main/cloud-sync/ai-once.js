@@ -358,12 +358,15 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     }
   }
 
-  function recordBrief(thread, brief) {
+  function recordBrief(thread, brief, fresh = false) {
     try {
       const key = engine() && briefKey(thread);
       if (!key || key.latest.id !== brief.forMessageId) return brief;
       const { forMessageId: _for, ...fields } = brief;
-      store.db.prepare("INSERT INTO ai_shared_briefs (id, payload) VALUES (?, ?) ON CONFLICT (id) DO NOTHING").run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt }));
+      const onConflict = fresh ? "UPDATE SET payload = excluded.payload, waiting = 0" : "NOTHING";
+      store.db
+        .prepare(`INSERT INTO ai_shared_briefs (id, payload) VALUES (?, ?) ON CONFLICT (id) DO ${onConflict}`)
+        .run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt, ...(fresh ? { fresh: new Date(now()).toISOString() } : {}) }));
       flushSoon();
       return sharedBrief(thread) ?? brief;
     } catch (err) {

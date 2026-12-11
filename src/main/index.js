@@ -4393,7 +4393,7 @@ function readBriefAnswer(answer, forMessageId, writtenBy) {
     writtenBy
   };
 }
-async function writeBrief(db, threadId, once = aiOnce) {
+async function writeBrief(db, threadId, once = aiOnce, fresh = false) {
   let provider = "The AI";
   try {
     const settings = db.getSettings();
@@ -4401,7 +4401,7 @@ async function writeBrief(db, threadId, once = aiOnce) {
     const thread2 = db.getThreadById(threadId);
     const latest = thread2?.messages.at(-1);
     if (!thread2 || !latest) return { thread: null };
-    const shared = once?.sharedBrief(thread2);
+    const shared = fresh ? null : once?.sharedBrief(thread2);
     if (shared) return { thread: db.saveThreadAiBrief(threadId, shared) };
     const account = db.getAccountById(thread2.accountId);
     const answer = await completeWithProvider(
@@ -4410,31 +4410,31 @@ async function writeBrief(db, threadId, once = aiOnce) {
       buildBriefPrompt(thread2, account ? { name: account.displayName, email: account.email } : null)
     );
     const brief = readBriefAnswer(answer, latest.id, aiProviderName(defaultAiChoice(settings)));
-    return { thread: db.saveThreadAiBrief(threadId, once?.recordBrief(thread2, brief) ?? brief) };
+    return { thread: db.saveThreadAiBrief(threadId, once?.recordBrief(thread2, brief, fresh) ?? brief) };
   } catch (err) {
     return { thread: null, error: `${provider} couldn't summarize this: ${describeError(err, String(err))}` };
   }
 }
 const briefsInFlight = /* @__PURE__ */ new Map();
 let waitingBrief = null;
-function startBrief(db, threadId, once) {
-  const run2 = writeBrief(db, threadId, once).finally(() => {
+function startBrief(db, threadId, once, fresh) {
+  const run2 = writeBrief(db, threadId, once, fresh).finally(() => {
     briefsInFlight.delete(threadId);
     const next = waitingBrief;
     if (!next) return;
     waitingBrief = null;
-    void requestThreadBrief(db, next.threadId, next.once).then(next.resolve, () => next.resolve({ thread: null }));
+    void requestThreadBrief(db, next.threadId, next.once, next.fresh).then(next.resolve, () => next.resolve({ thread: null }));
   });
   briefsInFlight.set(threadId, run2);
   return run2;
 }
-function requestThreadBrief(db, threadId, once = aiOnce) {
+function requestThreadBrief(db, threadId, once = aiOnce, fresh = false) {
   const inFlight2 = briefsInFlight.get(threadId);
   if (inFlight2) return inFlight2;
-  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId, once);
+  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId, once, fresh);
   waitingBrief?.resolve({ thread: null });
   return new Promise((resolve) => {
-    waitingBrief = { threadId, once, resolve };
+    waitingBrief = { threadId, once, fresh, resolve };
   });
 }
 const MOST_COUNTED = 1e6;
@@ -8796,6 +8796,35 @@ class AiSortingStore {
       if (batch.length === limit || dropped === 0) return batch;
     }
   }
+  applyRuleActions(rule, next, remote) {
+    const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
+    for (const action of actions) {
+      switch (action) {
+        case "pin":
+          next.isPinned = remote.isPinned = true;
+          break;
+        case "priority":
+          next.isPriority = true;
+          next.smartCategory = "priority";
+          break;
+        case "read":
+          next.isUnread = remote.isUnread = false;
+          break;
+        case "mute":
+          next.isMuted = true;
+          break;
+        case "archive":
+        case "trash":
+          if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
+            next.mailbox = remote.mailbox = action;
+          }
+          break;
+        default:
+          next.smartCategory = action;
+      }
+    }
+    return actions;
+  }
   /**
    * Applies what the AI provider decided: the category, unless you chose one for the conversation
    * or its sender, and the actions of each rule it matched. A matched rule also labels the
@@ -8837,32 +8866,7 @@ class AiSortingStore {
           if (!matched.has(rule.id) || !rule.enabled || !ruleWatchesAccount(rule, thread2.accountId)) {
             continue;
           }
-          const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
-          for (const action of actions) {
-            switch (action) {
-              case "pin":
-                next.isPinned = remote.isPinned = true;
-                break;
-              case "priority":
-                next.isPriority = true;
-                next.smartCategory = "priority";
-                break;
-              case "read":
-                next.isUnread = remote.isUnread = false;
-                break;
-              case "mute":
-                next.isMuted = true;
-                break;
-              case "archive":
-              case "trash":
-                if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
-                  next.mailbox = remote.mailbox = action;
-                }
-                break;
-              default:
-                next.smartCategory = action;
-            }
-          }
+          const actions = this.applyRuleActions(rule, next, remote);
           if (labels.has(rule.name)) continue;
           labels.add(rule.name);
           hits.set(rule.id, (hits.get(rule.id) ?? 0) + 1);
@@ -8961,6 +8965,11 @@ class AiSortingStore {
     const contact = this.needs.getContact(thread2.senderEmail.toLowerCase());
     return Boolean(thread2.categoryChosen || contact?.category || contact?.isPriority);
   }
+  ruleForAnswer(thread2, messageId) {
+    const message = thread2.messages.find((m) => m.id === messageId);
+    if (!message || !this.needs.answersQueuedMail(thread2, message)) return null;
+    return this.needs.listRules().find((rule) => rule.id === CRAIGSLIST_REPLY_RULE_ID && rule.enabled && ruleWatchesAccount(rule, thread2.accountId)) ?? null;
+  }
   adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
     const dequeue = this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id = ? AND message_id = ?");
     const sortStarts = this.needs.aiSortStarts();
@@ -8978,8 +8987,13 @@ class AiSortingStore {
           }
           if (result.priority) next.isPriority = true;
           if (result.mute) next.isMuted = true;
-          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name)])];
+          const answering = this.ruleForAnswer(thread2, messageId);
+          const remote = {};
+          if (answering) this.applyRuleActions(answering, next, remote);
+          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name), ...answering ? [answering.name] : []])];
           if (labels.length) next.labels = labels;
+          next.messages = withMessageFlags(thread2.messages, remote);
+          if (answering) this.needs.queueRemoteThreadPatch(next, remote);
         }
         this.needs.writeThread(next);
         threads.push(next);
@@ -24562,7 +24576,7 @@ function aiProgressSender(sender, requestId) {
 function aiServices(db) {
   return {
     composeAssist: (input, onProgress) => runAiComposeAssist(db, input, onProgress),
-    threadBrief: (threadId) => requestThreadBrief(db, threadId)
+    threadBrief: (threadId, { fresh = false } = {}) => requestThreadBrief(db, threadId, aiOnce, fresh)
   };
 }
 function registerAiHandlers(db, host, ai = aiServices(db)) {
@@ -24579,7 +24593,7 @@ function registerAiHandlers(db, host, ai = aiServices(db)) {
     "cockpit:ai-compose-assist",
     (e, input) => ai.composeAssist(input, aiProgressSender(e.sender, input.requestId))
   );
-  handleIpc("cockpit:ai-thread-brief", (_e, threadId) => ai.threadBrief(threadId));
+  handleIpc("cockpit:ai-thread-brief", (_e, threadId, fresh) => ai.threadBrief(threadId, { fresh: fresh === true }));
   handleIpc("cockpit:prepare-ai", () => prepareAiProvider(db));
   handleIpc("cockpit:ai-usage", (_e, force) => readAiUsage(db, force === true));
   handleIpc("cockpit:detect-ai-clis", () => detectAiClis());
