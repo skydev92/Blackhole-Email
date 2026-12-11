@@ -31,8 +31,10 @@ import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
+import { useStarterRules } from "./cloud-sync/kinds/rule.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
 import { nameAgain, removeKeepingNames, removeOnRequest, signOutOfAll } from "./cloud-sync/removal.js";
+import { waitForDownload, wakingOf } from "./cloud-sync/waking.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -3899,6 +3901,7 @@ const STARTER_RULES = {
     actions: []
   }
 };
+useStarterRules(STARTER_RULES);
 function ruleWeekKey(date = /* @__PURE__ */ new Date()) {
   const sunday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
   const mm = String(sunday.getMonth() + 1).padStart(2, "0");
@@ -18119,9 +18122,14 @@ class LocalCockpitDatabase extends MailStore {
     ).all(nowIso);
     const wokeThreads = [];
     const dueReminderThreads = [];
+    const waking = wakingOf(this.db);
+    let waiting2 = false;
+    for (const { thread: thread2, patch } of waking.nowTellable()) this.queueRemoteThreadPatch(thread2, patch);
     for (const r of [...snoozedRows, ...reminderRows]) {
       const t = JSON.parse(r.payload);
-      if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
+      if (!waking.mayWake(t.mailbox === "snoozed" ? t.snoozedUntil : t.reminderAt)) {
+        waiting2 = true;
+      } else if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
         const updated = {
           ...t,
           mailbox: "inbox",
@@ -18129,8 +18137,9 @@ class LocalCockpitDatabase extends MailStore {
           snoozedUntil: null,
           lastMessageAt: nowIso
         };
+        const everywhere = waking.wakeEverywhere(t, "snoozedUntil");
         this.writeThread(updated, nowIso);
-        this.queueRemoteThreadPatch(t, { mailbox: "inbox", isUnread: true });
+        if (everywhere) this.queueRemoteThreadPatch(t, { mailbox: "inbox", isUnread: true });
         wokeThreads.push(updated);
       } else if (t.reminderAt && t.reminderAt <= nowIso && t.mailbox !== "trash" && t.mailbox !== "scheduled" && t.mailbox !== "snoozed") {
         const updated = {
@@ -18141,8 +18150,9 @@ class LocalCockpitDatabase extends MailStore {
           reminderAt: null,
           lastMessageAt: nowIso
         };
+        const everywhere = waking.wakeEverywhere(t, "reminderAt");
         this.writeThread(updated, nowIso);
-        this.queueRemoteThreadPatch(t, {
+        if (everywhere) this.queueRemoteThreadPatch(t, {
           mailbox: "inbox",
           isUnread: true,
           isPinned: true
@@ -18150,7 +18160,7 @@ class LocalCockpitDatabase extends MailStore {
         dueReminderThreads.push(updated);
       }
     }
-    return { wokeThreads, dueReminderThreads };
+    return { wokeThreads, dueReminderThreads, waiting: waiting2 };
   }
   listDueScheduledThreads() {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -29048,7 +29058,8 @@ function runLocalReminders(db) {
     const today = (/* @__PURE__ */ new Date()).toDateString();
     const extended = seriesExtendedOn !== today && db.extendCalendarSeries() > 0;
     seriesExtendedOn = today;
-    const { wokeThreads, dueReminderThreads } = db.wakeDueSnoozedAndReminders();
+    const { wokeThreads, dueReminderThreads, waiting: waiting2 } = db.wakeDueSnoozedAndReminders();
+    if (waiting2) cloudBackup?.syncEngine()?.nudge();
     for (const t of wokeThreads) {
       notifications.notify("reminder", {
         title: `Snoozed · ${t.senderName}`,
@@ -29555,6 +29566,7 @@ app.whenReady().then(async () => {
   }, 1e3).unref();
   powerMonitor.on("suspend", () => {
     sleptSinceBeat = true;
+    if (cockpitDb) waitForDownload(cockpitDb.db);
   });
   powerMonitor.on("shutdown", () => appUpdates?.hold());
   powerMonitor.on("resume", () => {
@@ -29562,6 +29574,7 @@ app.whenReady().then(async () => {
     tellWindow("cockpit:woke");
     connection.wake();
     if (cockpitDb) {
+      waitForDownload(cockpitDb.db);
       runLocalReminders(cockpitDb);
       void runFastSchedulerTick(cockpitDb);
       void runPeriodicDeltaSync(cockpitDb);

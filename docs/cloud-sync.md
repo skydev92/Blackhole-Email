@@ -13,8 +13,10 @@ Devices signed in to the same main account share small encrypted records through
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
 | `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here, and `sync_away`: what an item says of mailboxes this device does not have. |
+| `waking.js` | Decides when a due snooze or reminder may wake, and whether the mail provider is told. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
+| `scope.js` | Lists of mailboxes inside an item (a rule's scope, the Craigslist accounts): ids here, addresses in the record. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
 | `kinds/` | One file per kind. Each exports a plain definition; `kinds.js` lists them. |
 
@@ -33,17 +35,21 @@ defineKind({
 })
 ```
 
-- `sources` are the tables whose writes may change the item. `id` gives the SQL for the item id from `NEW` or `OLD`; an id that is `NULL` marks nothing. `fanOut(row)` replaces `id` with a query returning many ids. `columns` limits an update trigger. `when(row)` limits inserts and deletes to rows that matter, `changed(old, new)` limits updates, and `onDelete(row)` adds SQL to the delete trigger.
+- `sources` are the tables whose writes may change the item. `id` gives the SQL for the item id from `NEW` or `OLD`; an id that is `NULL` marks nothing. `fanOut(row)` replaces `id` with a query returning many ids. `columns` limits an update trigger. `when(row)` limits inserts and deletes to rows that matter, `changed(old, new)` limits updates, and the kind's `triggers` (`{ on, run }`, optional) are SQL triggers of its own.
 - `ids` lists every local item. It runs once per kind version, to upload what exists, and for the delete guard.
 - `read` returns the fields to sync. `null` means the item is gone (a delete if this device synced it before). `undefined` means there is nothing to sync now, which is neither an upload nor a delete.
-- `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download.
+- `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download. A record whose `apply` throws waits the same way, and the status says so until it applies.
+- `ready(db, ids)`, optional, picks the waiting ids whose item can be written now, without opening a record. The rest are left alone. Without it every waiting record of the kind is tried. Waiting and downloaded records are handled 100 at a time, with a pause between, so the window keeps answering.
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
 - `secret: true` marks a kind that holds secrets. It adds `ciphers(db)` (every sealed secret it may read) and `secrets(fields)` (every secret it may write). The engine opens and seals these first; `plainSecret` and `sealedSecret` then answer at once, and a step whose secret changed meanwhile is rolled back and run again. `identity(fields)` picks the part that decides whether an item changed.
+- `untouched(db, id)`, optional, says that an item is one the app made and the person never changed. It isn't sent until it is edited or deleted, and one the cloud has deleted is removed even in the first merge.
+- A field the record doesn't hold (an older version of the app sent it) keeps its value here. `account` leaves out a calendar color that was cleared, so for those two a missing field means cleared.
 - `quiet: true` means that what `apply` changes in other kinds isn't a local edit.
 - Raise `version` when `read` changes shape. The kind is then scanned and uploaded again.
 
 ## Rules
 
+- The delete of a person's item travels as an encrypted record whose fields are `{ deleted: true }`, so the server can't forge one. A record the server itself marks deleted is obeyed only for `ai-result` and `event-note`, which are caches; for any other kind the device keeps its copy and sends it again.
 - A delete is sent only for an item this device synced before. A kind whose local items are empty while more than 5 synced items are known sends no deletes.
 - A local edit made while the other device deleted the item survives and is sent again.
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
@@ -71,8 +77,19 @@ Kind `conversation` syncs labels, a category the person chose, mute, set aside, 
 
 - The id is `<account address>|<provider thread id>` for Gmail (`gm-thr-`) and Outlook (`ms-thr-`) conversations. IMAP conversation ids depend on which message a device saw first, so those conversations don't sync.
 - Each field has its own time (`t` in the record). The newest wins per field; a tie goes to the larger value, so both devices pick the same one.
-- A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete, and it clears the item's times, so one that returns blank is not read as "everything cleared".
+- A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete.
+- `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them.
+- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, or `woken` (below).
 - A snooze applies only from a mailbox it can come from, and a cleared snooze puts the conversation back where the provider has it.
+
+## Due snoozes and reminders
+
+With sync on, a due snooze or reminder wakes only after a download that began after it came due, since the app started or the computer woke up. Another device may have dealt with it meanwhile. One that has to wait asks for a download at once.
+
+- When no download succeeds for 10 minutes it wakes anyway. If this device set it, that is a normal wake. If it came from the cloud, it wakes on this device only: nothing goes to the mail provider, the row is marked `woken`, and `read` goes on giving the old time, so the other devices hear nothing.
+- The next download settles a `woken` row. If another device woke it, changed it or cleared it, that stands here too. If none did, this device now tells the provider and the cloud.
+- A wake is not something a person did, so it counts as made right after the snooze was set (the old time with `~` behind it). Anything a person did since wins.
+- With sync off, or a server without sync, everything wakes at once, as it did before sync.
 
 ## Settings
 
@@ -86,7 +103,7 @@ Kind `setting`, one record per setting, the newest change wins. Only settings th
 | saved-key flags, last-used account | They say what is on this device. The keys sync as `saved-key`. |
 | mail kept, calendar time zone, send and apply pacing, auto-apply switches | Depend on the disk, the place or the machine, or can send mail. |
 
-The main account, the default sender and the Craigslist accounts travel as addresses. An empty main account is never sent.
+The main account, the default sender and the Craigslist accounts travel as addresses. An empty main account is never sent. A Craigslist account this device does not have stays in the list as its address.
 
 ## Accounts and sign-ins
 
@@ -121,14 +138,14 @@ A mailbox added this way gets the account first, with `needsSignIn`, then its si
 
 ## First merge
 
-The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.
+The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. One the cloud has deleted is kept too, but isn't sent. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.
 
 ## Profiles, templates, rules, job data, contacts, events
 
 | Kind | What travels | What stays on the device |
 | --- | --- | --- |
 | `template` | the whole template | |
-| `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider |
+| `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider, a starter rule nobody edited |
 | `profile` | the profile, its accounts as addresses, also those of mailboxes this device doesn't have | export folder (a path), cached weather |
 | `applicant-details` | the answers, mailboxes keyed by address | passwords, the resume file's name |
 | `job` | the job's fields; id is `profile|address|url key` | the local id, "resume made" (a file here) |
@@ -136,7 +153,9 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | `event` | events made in the app for an account with no provider calendar | linked conversation; invite copies, provider events and repeating events |
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
-- An item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
+- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves or arrives, triggers on `accounts` swap its id and its address (`scope.js`). An empty scope would mean every mailbox.
+- Removing a mailbox drops the unsent changes to the events made in the app for it, so the removal isn't taken for deleting them.
+- Any other item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
 - A profile or applicant details don't wait for a mailbox that was removed, here or everywhere. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here again, `nameAgain` puts it back in the item.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 

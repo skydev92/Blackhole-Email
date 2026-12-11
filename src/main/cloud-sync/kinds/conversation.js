@@ -1,8 +1,9 @@
 import { accountOfEmail, accountEmailSql, emailOfAccount } from "../accounts.js";
-import { mergeByField, readClocks, writeClocks } from "../clock.js";
+import { clocksOf, markLeftSql, mergeByField, readClocks, writeClocks } from "../clock.js";
+import { onlyKeys, parse } from "../payload-kind.js";
 import { fieldsHash } from "../record.js";
 
-const KIND = "conversation";
+export const KIND = "conversation";
 const FIELDS = ["labels", "category", "muted", "setAside", "snoozedUntil", "reminderAt", "comments", "assignment"];
 const DEFAULTS = { labels: [], category: null, muted: false, setAside: false, snoozedUntil: null, reminderAt: null, comments: [], assignment: null };
 const EMPTY_STATE = fieldsHash(DEFAULTS);
@@ -10,15 +11,7 @@ const SNOOZABLE = new Set(["inbox", "pins", "archive", "set_aside", "reminders",
 const GMAIL_IDS = "gm-thr-%";
 const OUTLOOK_IDS = "ms-thr-%";
 
-const parse = (payload) => {
-  try {
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-};
-
-const stateOf = (thread) => ({
+export const stateOf = (thread) => ({
   labels: Array.isArray(thread.labels) ? thread.labels : [],
   category: thread.categoryChosen ? (thread.smartCategory ?? null) : null,
   muted: thread.isMuted === true,
@@ -29,6 +22,7 @@ const stateOf = (thread) => ({
   assignment: thread.assignment ?? null
 });
 
+const same = (a, b) => fieldsHash(a) === fieldsHash(b);
 const baseOf = (threadId) => (threadId.includes("~") ? threadId.slice(0, threadId.indexOf("~")) : threadId);
 
 function stateSql(row) {
@@ -53,7 +47,9 @@ const hasState = (row) => `(json_valid(${row}.payload) AND json_extract(${row}.p
 const syncIdSql = (row) => `CASE WHEN ${row}.id LIKE '${GMAIL_IDS}' OR ${row}.id LIKE '${OUTLOOK_IDS}'
   THEN ${accountEmailSql(`${row}.account_id`)} || '|' || CASE WHEN instr(${row}.id, '~') > 0 THEN substr(${row}.id, 1, instr(${row}.id, '~') - 1) ELSE ${row}.id END END`;
 
-function threadOf(db, id) {
+export const conversationId = (db, thread) => `${emailOfAccount(db, thread.accountId)}|${baseOf(thread.id)}`;
+
+export function threadOf(db, id) {
   const cut = id.indexOf("|");
   const accountId = cut > 0 ? accountOfEmail(db, id.slice(0, cut)) : null;
   if (!accountId) return null;
@@ -64,10 +60,23 @@ function threadOf(db, id) {
 const hasClocks = (db, id) => Boolean(db.prepare("SELECT 1 FROM sync_clocks WHERE kind = ? AND id = ?").get(KIND, id));
 const changedAt = (db, id) => db.prepare("SELECT at FROM sync_dirty WHERE kind = ? AND id = ?").get(KIND, id)?.at ?? new Date().toISOString();
 
-function withState(thread, fields) {
+const wokenHere = (db, id, state) => clocksOf(db, KIND, id).filter(({ field, mark }) => mark === "woken" && state[field] === null);
+
+function sharedState(db, id, thread) {
+  const state = stateOf(thread);
+  for (const { field, value } of wokenHere(db, id, state)) state[field] = value;
+  return state;
+}
+
+function toProvider(next, { mailbox, folderId } = { mailbox: "inbox" }) {
+  next.mailbox = mailbox;
+  if (mailbox === "folder" && folderId) next.folderId = folderId;
+  else delete next.folderId;
+}
+
+function withState(thread, fields, now = stateOf(thread)) {
   const next = { ...thread };
-  const now = stateOf(thread);
-  const differs = (name) => fieldsHash(now[name]) !== fieldsHash(fields[name]);
+  const differs = (name) => !same(now[name], fields[name]);
   if (differs("labels")) fields.labels.length ? (next.labels = fields.labels) : delete next.labels;
   if (differs("comments")) fields.comments.length ? (next.comments = fields.comments) : delete next.comments;
   if (differs("category")) {
@@ -83,13 +92,33 @@ function withState(thread, fields) {
       Object.assign(next, { mailbox: "snoozed", snoozedUntil: fields.snoozedUntil });
       delete next.folderId;
     } else if (!fields.snoozedUntil) {
-      const back = thread.serverState?.mailbox ?? "inbox";
-      Object.assign(next, { mailbox: back, snoozedUntil: null });
-      if (back === "folder" && thread.serverState?.folderId) next.folderId = thread.serverState.folderId;
-      else delete next.folderId;
+      next.snoozedUntil = null;
+      toProvider(next, thread.serverState);
     }
   }
   return next;
+}
+
+function save(db, row, next) {
+  row.payload = JSON.stringify(next);
+  db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(row.payload, row.id);
+}
+
+function putBack(db, id, row) {
+  const left = clocksOf(db, KIND, id).filter(({ hash }) => hash === "");
+  const thread = left.length ? parse(row.payload) : null;
+  if (!thread) return;
+  const now = stateOf(thread);
+  const fields = { ...now };
+  const times = {};
+  for (const { field, value, at } of left) {
+    if (same(now[field], DEFAULTS[field])) fields[field] = value;
+    else if (Array.isArray(value)) fields[field] = [...value, ...now[field].filter((item) => !value.some((kept) => same(kept, item)))];
+    times[field] = same(fields[field], value) ? at : changedAt(db, id);
+  }
+  const next = withState(thread, fields);
+  save(db, row, next);
+  writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(times)), times);
 }
 
 export default {
@@ -101,10 +130,10 @@ export default {
       columns: ["payload"],
       id: syncIdSql,
       when: (row) => `(${hasState(row)} OR EXISTS (SELECT 1 FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)}))`,
-      changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`,
-      onDelete: (row) => `DELETE FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)};`
+      changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`
     }
   ],
+  triggers: [{ on: "BEFORE INSERT ON threads", run: `${markLeftSql(KIND, syncIdSql("NEW"))} AND NOT EXISTS (SELECT 1 FROM threads WHERE id = NEW.id)` }],
   ids: (db) => {
     const emails = new Map();
     const emailOf = (accountId) => (emails.has(accountId) ? emails.get(accountId) : emails.set(accountId, emailOfAccount(db, accountId)).get(accountId));
@@ -115,9 +144,10 @@ export default {
   },
   read: (db, id) => {
     const row = threadOf(db, id);
+    if (row) putBack(db, id, row);
     const thread = row && parse(row.payload);
     if (!thread) return undefined;
-    const state = stateOf(thread);
+    const state = sharedState(db, id, thread);
     if (fieldsHash(state) === EMPTY_STATE && !hasClocks(db, id)) return undefined;
     return { ...state, t: readClocks(db, KIND, id, state, DEFAULTS, changedAt(db, id)) };
   },
@@ -125,11 +155,29 @@ export default {
     const row = threadOf(db, id);
     const thread = row && parse(row.payload);
     if (!thread) return false;
-    const wanted = { ...DEFAULTS, ...fields };
-    const next = withState(thread, wanted);
-    db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(JSON.stringify(next), row.id);
-    writeClocks(db, KIND, id, stateOf(next), wanted.t);
+    const state = sharedState(db, id, thread);
+    const wanted = { ...state, ...fields };
+    const next = withState(thread, wanted, state);
+    const woken = wokenHere(db, id, stateOf(thread));
+    const stays = woken.filter(({ field, value }) => same(wanted[field], value));
+    if (stays.length < woken.length && thread.mailbox === "inbox" && thread.serverState) {
+      Object.assign(next, { isUnread: thread.serverState.isUnread, isPinned: thread.serverState.isPinned });
+      if (next.mailbox !== "snoozed") toProvider(next, thread.serverState);
+    }
+    save(db, row, next);
+    const after = { ...stateOf(next), ...Object.fromEntries(stays.map(({ field, value }) => [field, value])) };
+    writeClocks(db, KIND, id, onlyKeys(after, Object.keys(fields)), fields.t);
   },
   remove: () => {},
+  ready: (db, ids) => {
+    const accounts = new Map();
+    const here = db.prepare("SELECT 1 FROM threads WHERE id IN (?, ?) AND account_id = ?");
+    return ids.filter((id) => {
+      const [email, base] = id.split("|");
+      if (!accounts.has(email)) accounts.set(email, accountOfEmail(db, email));
+      const accountId = accounts.get(email);
+      return accountId && here.get(base, `${base}~${accountId}`, accountId);
+    });
+  },
   merge: mergeByField(FIELDS)
 };

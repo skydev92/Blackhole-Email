@@ -22,7 +22,9 @@ export { merge };
 
 const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const CACHES = new Set(["ai-result", "event-note"]);
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
+const OPTIONAL_FUNCTIONS = ["ready", "untouched"];
 
 export const KINDS = [account, aiResult, applicantDetails, applicantPassword, contact, conversation, employerSignIn, event, eventNote, job, profile, proxy, rule, savedKey, setting, signIn, template];
 
@@ -30,7 +32,7 @@ function checkSource(kind, source) {
   const where = `The sync kind “${kind}”`;
   if (!SQL_NAME.test(source?.table ?? "")) throw new Error(`${where} has a source without a table name.`);
   if (typeof source.id !== "function" && typeof source.fanOut !== "function") throw new Error(`${where} needs an id function on its ${source.table} source.`);
-  for (const name of ["when", "changed", "onDelete"]) {
+  for (const name of ["when", "changed"]) {
     if (source[name] !== undefined && typeof source[name] !== "function") throw new Error(`${where} has a ${name} on its ${source.table} source that isn’t a function.`);
   }
   if (source.columns && !source.columns.every((column) => SQL_NAME.test(column))) throw new Error(`${where} lists a column of ${source.table} that isn’t a plain name.`);
@@ -42,10 +44,16 @@ export function defineKind(definition) {
   if (!Number.isInteger(version) || version < 1) throw new Error(`The sync kind “${kind}” needs a version of 1 or more.`);
   if (!Array.isArray(sources) || !sources.length) throw new Error(`The sync kind “${kind}” needs at least one source table.`);
   sources.forEach((source) => checkSource(kind, source));
+  for (const { on, run } of definition.triggers ?? []) {
+    if (!/^(BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON [a-z_]+$/.test(on) || typeof run !== "string") throw new Error(`The sync kind “${kind}” has a trigger that isn’t one.`);
+  }
   for (const name of KIND_FUNCTIONS) {
     if (typeof definition[name] !== "function") throw new Error(`The sync kind “${kind}” needs a ${name} function.`);
   }
-  return Object.freeze({ ...definition });
+  for (const name of OPTIONAL_FUNCTIONS) {
+    if (definition[name] !== undefined && typeof definition[name] !== "function") throw new Error(`The sync kind “${kind}” has a ${name} that isn’t a function.`);
+  }
+  return Object.freeze({ ...definition, cache: CACHES.has(kind) });
 }
 
 export function createKindRegistry(kinds = KINDS) {
