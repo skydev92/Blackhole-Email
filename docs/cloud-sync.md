@@ -131,4 +131,16 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 - **What a receiving device applies.** The category (unless the conversation's or the sender's category is yours), the rules' labels, priority and mute, and "skipped". Never archive, trash, pin, unread, or a provider patch.
 - **Two answers.** The first stored stays. A device that analysed the same email alone takes the stored answer and undoes only what its own answer had done.
 - **Past work.** The first time the kinds are scanned, `ai-result` and `event-note` are filled from the conversations the AI has already sorted and the notes it has written, so a device that joins uploads them.
-- **Not covered.** The conversation brief written when a conversation is opened, the agent tool `mail_generate_brief`, and everything the user asks for (compose help, ask AI, event from mail, holiday text, connection test).
+- **Sorting switched off.** A device with AI sorting off, and cloud sync on, still applies the results that other devices paid for: when records arrive, and each time mail is stored (`AiSortingWorker.kick`). It never asks an AI. Switching sorting on later finds those emails already sorted, and the ones not yet sorted take their result from the cloud before any request.
+- **Not covered.** Everything the user asks for (compose help, ask AI, event from mail, holiday text, connection test).
+
+## Conversation brief
+
+Kind `ai-brief`, kept in `ai_shared_briefs`. The window asks for a brief 800 ms after a conversation opens with none, through `writeBrief`, which the agent tool `mail_generate_brief` uses too.
+
+- **Id.** The account address plus the id of the conversation's newest message (the same ids as an email result). The app counts a brief as current when `forMessageId` is the newest message, so new mail gives a new id, and an old brief can't replace a newer one: it is only applied to a conversation whose newest message it names.
+- **Fields.** Summary, urgency, steps, quick replies and the provider's name, inside the encrypted record. `forMessageId` stays local, because IMAP message ids differ between devices.
+- **Before the AI.** `writeBrief` takes the stored brief for the conversation's state if there is one. After the AI, the answer is kept with `ON CONFLICT DO NOTHING` (the first one stored stays) and the conversation takes the stored one. There is no reservation: two devices that open the same email within the same minute may both ask.
+- **Receiving.** A downloaded brief waits (`waiting = 1`) until a conversation with that newest message exists. It is put in place when the records arrive and after each mail store (`adoptShared`), so the window finds `aiBrief` and doesn't ask. It looks at the 100 newest waiting briefs, in conversations whose last message is within an hour of the brief's newest message, at most every 20 seconds after a mail store and at once when records arrive. A brief older than 90 days stops waiting; opening the conversation still finds it.
+- **No loop.** Putting a brief in a conversation changes none of the fields the conversation kind syncs, and only the brief's own `waiting` flag is written in the shared table, which is not synced.
+- **Past work.** The first scan fills the table from conversations whose brief is current.

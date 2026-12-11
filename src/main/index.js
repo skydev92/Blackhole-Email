@@ -4088,7 +4088,9 @@ class AiSortingWorker {
   asking;
   /** Sorts what is waiting, unless sorting is off, already running, or waiting to retry. */
   kick() {
-    if (this.stopped || this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
+    if (this.stopped) return;
+    this.once?.adoptShared();
+    if (this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
     this.running = true;
     this.publish();
     void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
@@ -4391,7 +4393,7 @@ function readBriefAnswer(answer, forMessageId, writtenBy) {
     writtenBy
   };
 }
-async function writeBrief(db, threadId) {
+async function writeBrief(db, threadId, once = aiOnce) {
   let provider = "The AI";
   try {
     const settings = db.getSettings();
@@ -4399,6 +4401,8 @@ async function writeBrief(db, threadId) {
     const thread2 = db.getThreadById(threadId);
     const latest = thread2?.messages.at(-1);
     if (!thread2 || !latest) return { thread: null };
+    const shared = once?.sharedBrief(thread2);
+    if (shared) return { thread: db.saveThreadAiBrief(threadId, shared) };
     const account = db.getAccountById(thread2.accountId);
     const answer = await completeWithProvider(
       db,
@@ -4406,31 +4410,31 @@ async function writeBrief(db, threadId) {
       buildBriefPrompt(thread2, account ? { name: account.displayName, email: account.email } : null)
     );
     const brief = readBriefAnswer(answer, latest.id, aiProviderName(defaultAiChoice(settings)));
-    return { thread: db.saveThreadAiBrief(threadId, brief) };
+    return { thread: db.saveThreadAiBrief(threadId, once?.recordBrief(thread2, brief) ?? brief) };
   } catch (err) {
     return { thread: null, error: `${provider} couldn't summarize this: ${describeError(err, String(err))}` };
   }
 }
 const briefsInFlight = /* @__PURE__ */ new Map();
 let waitingBrief = null;
-function startBrief(db, threadId) {
-  const run2 = writeBrief(db, threadId).finally(() => {
+function startBrief(db, threadId, once) {
+  const run2 = writeBrief(db, threadId, once).finally(() => {
     briefsInFlight.delete(threadId);
     const next = waitingBrief;
     if (!next) return;
     waitingBrief = null;
-    void requestThreadBrief(db, next.threadId).then(next.resolve, () => next.resolve({ thread: null }));
+    void requestThreadBrief(db, next.threadId, next.once).then(next.resolve, () => next.resolve({ thread: null }));
   });
   briefsInFlight.set(threadId, run2);
   return run2;
 }
-function requestThreadBrief(db, threadId) {
+function requestThreadBrief(db, threadId, once = aiOnce) {
   const inFlight2 = briefsInFlight.get(threadId);
   if (inFlight2) return inFlight2;
-  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId);
+  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId, once);
   waitingBrief?.resolve({ thread: null });
   return new Promise((resolve) => {
-    waitingBrief = { threadId, resolve };
+    waitingBrief = { threadId, once, resolve };
   });
 }
 const MOST_COUNTED = 1e6;
@@ -29445,4 +29449,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, requestThreadBrief, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };

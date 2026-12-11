@@ -9,6 +9,12 @@ export const AI_SHARED_SCHEMA = `
     id TEXT PRIMARY KEY,
     payload TEXT NOT NULL
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS ai_shared_briefs (
+    id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    waiting INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_ai_shared_briefs_waiting ON ai_shared_briefs(waiting) WHERE waiting = 1;
 `;
 
 const RESULTS = "ai-result";
@@ -21,6 +27,11 @@ const BUSY_MS = 60_000;
 const ALONE_MS = 60_000;
 const FLUSH_MS = 30_000;
 const LOOK_AGAIN_MS = [15_000, 30_000];
+const DAY_MS = 24 * 60 * 60_000;
+const BRIEF_WAIT_MS = 90 * DAY_MS;
+const BRIEF_NEAR_MS = 60 * 60_000;
+const BRIEF_LOOK_MS = 20_000;
+const BRIEFS_PER_LOOK = 100;
 const PROVIDER_MESSAGE = /^(gm|ms)-msg-/;
 
 export function sharedMessageId(account, message) {
@@ -40,6 +51,15 @@ const parse = (text) => {
 
 const withoutId = ({ id: _id, ...entry }) => entry;
 
+const briefOf = ({ sentAt: _at, quickReplies, ...rest }, forMessageId) => ({
+  oneLiner: rest.oneLiner,
+  urgency: rest.urgency,
+  actionItems: rest.actionItems,
+  ...(quickReplies ? { quickReplies } : {}),
+  forMessageId,
+  writtenBy: rest.writtenBy
+});
+
 export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, now = Date.now }) {
   const holds = new Map();
   const resting = new Map();
@@ -51,6 +71,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
   let lookTimers = [];
   let topUp = null;
   let unflushed = false;
+  let lookedAt = 0;
 
   const keyOf = (kind, id) => `${kind}\0${id}`;
   const isHeld = (kind, id) => (holds.get(keyOf(kind, id)) ?? 0) > now();
@@ -320,12 +341,89 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       if (!arrived && !recovered) return;
       waiting = false;
       reconcile();
-      if (store.getSettings().aiSorting && countAdopted(store.adoptQueuedSharedAiResults())) changed?.();
+      if (countAdopted(store.adoptQueuedSharedAiResults()) + adoptBriefs(true)) changed?.();
     } catch (err) {
       console.warn(`[ai once] couldn't use the results that arrived: ${err?.message ?? err}`);
     }
     kickSorting?.();
     kickNotes?.();
+  }
+
+  function briefKey(thread) {
+    const latest = thread.messages.at(-1);
+    const id = latest && sharedMessageId(store.accountsById().get(thread.accountId), latest);
+    return id ? { id, latest } : null;
+  }
+
+  function sharedBrief(thread) {
+    try {
+      const key = engine() && briefKey(thread);
+      const fields = key && rowsOf("ai_shared_briefs", [key.id]).get(key.id);
+      return fields ? briefOf(fields, key.latest.id) : null;
+    } catch (err) {
+      console.warn(`[ai once] couldn't look for a brief from the other devices: ${err?.message ?? err}`);
+      return null;
+    }
+  }
+
+  function recordBrief(thread, brief) {
+    try {
+      const key = engine() && briefKey(thread);
+      if (!key || key.latest.id !== brief.forMessageId) return brief;
+      const { forMessageId: _for, ...fields } = brief;
+      store.db.prepare("INSERT INTO ai_shared_briefs (id, payload) VALUES (?, ?) ON CONFLICT (id) DO NOTHING").run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt }));
+      flushSoon();
+      return sharedBrief(thread) ?? brief;
+    } catch (err) {
+      console.warn(`[ai once] couldn't keep the brief for the other devices: ${err?.message ?? err}`);
+      return brief;
+    }
+  }
+
+  function adoptBriefs(arrived) {
+    if (!engine() || (!arrived && now() - lookedAt < BRIEF_LOOK_MS)) return 0;
+    const rows = store.db.prepare("SELECT id, payload FROM ai_shared_briefs WHERE waiting = 1 ORDER BY rowid DESC LIMIT ?").all(BRIEFS_PER_LOOK);
+    if (!rows.length) return 0;
+    lookedAt = now();
+    const byEmail = new Map([...store.accountsById().values()].map((account) => [account.email?.trim().toLowerCase(), account]));
+    const near = store.db.prepare(
+      `SELECT id FROM threads WHERE account_id = ? AND last_message_at BETWEEN ? AND ?
+         AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.messages[#-1].id') = ? OR json_extract(payload, '$.messages[#-1].rfcMessageId') = ? END`
+    );
+    const settle = store.db.prepare("UPDATE ai_shared_briefs SET waiting = 0 WHERE id = ?");
+    let applied = 0;
+    store.inTransaction(() => {
+      for (const row of rows) {
+        const fields = parse(row.payload);
+        const sentAt = Date.parse(fields?.sentAt ?? "");
+        if (!Number.isFinite(sentAt) || sentAt < now() - BRIEF_WAIT_MS) {
+          settle.run(row.id);
+          continue;
+        }
+        const account = byEmail.get(row.id.slice(0, row.id.indexOf("|")));
+        if (!account) continue;
+        const span = [account.id, new Date(sentAt - BRIEF_NEAR_MS).toISOString(), new Date(sentAt + BRIEF_NEAR_MS).toISOString()];
+        const part = row.id.slice(row.id.indexOf("|") + 1);
+        const thread = near.all(...span, part, part).map((one) => store.getThreadById(one.id)).find((one) => one && sharedMessageId(account, one.messages.at(-1)) === row.id);
+        if (!thread) continue;
+        settle.run(row.id);
+        const brief = briefOf(fields, thread.messages.at(-1).id);
+        if (JSON.stringify(thread.aiBrief) === JSON.stringify(brief)) continue;
+        store.saveThreadAiBrief(thread.id, brief);
+        applied++;
+      }
+    });
+    return applied;
+  }
+
+  function adoptShared(arrived = false) {
+    if (!engine()) return;
+    try {
+      const results = store.getSettings().aiSorting ? 0 : countAdopted(store.adoptQueuedSharedAiResults());
+      if (results + adoptBriefs(arrived)) changed?.();
+    } catch (err) {
+      console.warn(`[ai once] couldn't use the results that arrived: ${err?.message ?? err}`);
+    }
   }
 
   return {
@@ -342,6 +440,9 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       flushNow();
     },
     afterSync,
+    adoptShared,
+    sharedBrief,
+    recordBrief,
     note: (basis) => (engine() ? (rowsOf("ai_shared_notes", [basis]).get(basis) ?? null) : null)
   };
 }
