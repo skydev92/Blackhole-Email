@@ -218,6 +218,7 @@ function TurnOn({ status, backup }) {
           </button>
         </div>
       )}
+      {status.lastError && !needsKey && !enabling && <Problem tone="warning">{status.lastError}</Problem>}
       {needsKey && <RecoveryKeyEntry backup={backup} email={main?.email} onCancel={() => setNeedsKey(false)} />}
       {enabling && (
         <div role="status" className="flex flex-col items-center gap-1 text-center text-[11px] text-muted-foreground">

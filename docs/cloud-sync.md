@@ -49,6 +49,14 @@ defineKind({
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
 - No server, or a server without sync routes (404 or 503), leaves the app as it was: state `unsupported`, retried every 30 minutes. `holdAiMs()` is 10 minutes at most, and only after a network error from a server that has answered before.
 
+## One key for a vault
+
+Every device of a vault uses the same key, so all of them can open its backup and its records.
+
+- A device makes a new key only for a vault with no backup and no records.
+- It sends no record before the vault holds a first full backup. Two devices turned on at the same moment each make a key and a first backup; the server accepts one. The other device checks its key against that backup, gives its own key up when it doesn't open it, turns sync off and asks for the recovery key.
+- A key from the app folder or typed in is checked against the backup, or a record when there is no backup, before it is used. A new key goes to the app folder only after the first backup was tried and no other device's was there.
+
 ## Turning sync off and on
 
 Turning sync off, or "Sign in again", keeps the sync tables and their triggers when the cloud copy is kept, so what changes meanwhile is still noted. When sync is on again the device downloads what it missed and sends what changed, and the newest change wins as usual: it is not a first merge. The tables are dropped only with "Delete the cloud copy", for another vault, or by a restore.
