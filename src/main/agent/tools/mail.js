@@ -377,7 +377,7 @@ export function mailReadTools(ctx) {
       output: { threadId: z.string(), brief: z.looseObject({}).nullable() },
       async run(args, call) {
         const thread = call.thread(args.threadId);
-        const written = await call.ctx.services.ai.threadBrief(thread.id);
+        const written = await call.ctx.services.ai.threadBrief(thread.id, { fresh: true });
         if (written?.error) throw new AgentError("provider_error", written.error);
         if (!written?.thread) throw new AgentError("provider_error", "The AI didn’t write this brief: it was busy with others. Try again in a moment.");
         return { result: { threadId: thread.id, brief: briefOf(written.thread.aiBrief) }, summary: "Brief written.", targets: [thread.id] };

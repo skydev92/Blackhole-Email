@@ -10496,7 +10496,7 @@ const createUiSlice = (e, t) => ({
       e((r) => ({
         aiPanelThreadId: r.aiPanelThreadId === o ? null : o,
       })),
-    requestAiBrief: async (o) => {
+    requestAiBrief: async (o, fresh = false) => {
       const r = centralControlApi.generateThreadBrief;
       if (!r || t().aiBriefPending[o]) return;
       e((l) => {
@@ -10511,7 +10511,7 @@ const createUiSlice = (e, t) => ({
       });
       let s;
       try {
-        s = await r(o);
+        s = await r(o, fresh);
       } catch (l) {
         s = {
           thread: null,
@@ -17232,7 +17232,7 @@ function BackButton({ onClick }) {
 }
 function AddAccountPanel({
   title = "Add an account",
-  subtitle = `Sign-in details stay on this PC, encrypted by ${PLATFORM_NAME}.`,
+  subtitle = `Sign-in details are encrypted by ${PLATFORM_NAME} and stay on this device unless you turn on Cloud sync.`,
   className = "rounded-2xl border border-border bg-secondary/25 p-5",
 }) {
   const connectOAuth = useAppStore((ne) => ne.connectOAuth),
@@ -17611,11 +17611,11 @@ function WelcomeView() {
               <>
                 <AddAccountPanel
                   title="Let’s add your email"
-                  subtitle="The first account you add becomes your main account. Everything stays on this PC."
+                  subtitle="The first account you add becomes your main account. Everything stays on this device unless you turn on Cloud sync."
                   className="home-glass rounded-[26px] p-6"
                 />
                 <p className="mt-3 text-center text-[11px] text-foreground/70">
-                  {"Used Blackhole Email on another Mac? "}
+                  {"Used Blackhole Email on another device? "}
                   <button
                     type="button"
                     onClick={() => setRestoring(true)}
@@ -19961,7 +19961,7 @@ function ThreadReadingPane() {
                   <button
                     type="button"
                     onClick={() => {
-                      requestAiBrief(e.id);
+                      requestAiBrief(e.id, true);
                     }}
                     className="rounded font-semibold text-ai hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >

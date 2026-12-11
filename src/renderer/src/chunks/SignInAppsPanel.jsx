@@ -193,7 +193,7 @@ export function SignInAppsPanel() {
   return (
     <div className="flex flex-col gap-5">
       <p className="text-[11px] text-muted-foreground">
-        The apps new Gmail and Outlook sign-ins go through. Secrets are encrypted by macOS and stay on this PC.
+        The apps new Gmail and Outlook sign-ins go through. Secrets are encrypted by macOS and stay on this device unless you turn on Cloud sync.
       </p>
       <section aria-label="Gmail" className="flex flex-col gap-2">
         <span className="text-xs font-bold text-foreground">Gmail</span>

@@ -22,7 +22,7 @@ const ERROR_KINDS = [
   ERROR_WORDS = {
     "no-backup": {
       title: "No backup found",
-      text: "Blackhole cloud has no backup for that account. Check that you chose the same provider, and signed in with the same account, that you used as your main account when you turned cloud backup on.",
+      text: "Blackhole cloud has no backup for that account. Check that you chose the same provider, and signed in with the same account, that you used as your main account when you turned cloud sync on.",
     },
     offline: {
       title: "Can’t reach Blackhole cloud",
@@ -152,7 +152,7 @@ export function CloudRestore({ onBack }) {
               Back
             </button>
             <Heading title="Restore from Blackhole cloud">
-              Choose the account you used as your main account when you turned on cloud backup. Your mailboxes, settings
+              Choose the account you used as your main account when you turned on cloud sync. Your mailboxes, settings
               and data come back, and you won’t sign in to each mailbox again.
             </Heading>
             {error && <Problem error={error} />}
@@ -214,7 +214,7 @@ export function CloudRestore({ onBack }) {
             <Heading title="Enter your recovery key">
               {"Found a backup for "}
               <span translate="no">{found?.email}</span>
-              {", but its key isn’t in your account’s app folder. Enter the recovery key you saved when you turned cloud backup on."}
+              {", but its key isn’t in your account’s app folder. Enter the recovery key you saved when you turned cloud sync on."}
             </Heading>
             <input
               value={recoveryKey}
@@ -255,8 +255,8 @@ export function CloudRestore({ onBack }) {
               </ul>
             )}
             <p className="text-center text-[11px] text-muted-foreground">
-              Restoring brings these mailboxes back without signing in again. Their mail is downloaded again from each
-              provider, which takes a little while.
+              Restoring brings these mailboxes back without signing in again, with everything your devices have synced
+              since. Their mail is downloaded again from each provider, which takes a little while.
             </p>
             {error && <Problem error={error} />}
             <AppButton size="lg" onClick={finish}>
@@ -266,7 +266,7 @@ export function CloudRestore({ onBack }) {
         )}
         {step === "restoring" && (
           <>
-            <Heading title="Restoring">Putting your mailboxes, settings and data back. This only takes a moment.</Heading>
+            <Heading title="Restoring">Putting your mailboxes, settings and data back, and getting what your devices have synced since.</Heading>
             <div role="status" className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
               <Spinner size={14} />
               Restoring…

@@ -28,7 +28,15 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { eventBriefBasis } from "./cloud-sync/ai-ids.js";
+import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
+import { noteSignIn } from "./cloud-sync/accounts.js";
+import { keepState } from "./cloud-sync/kinds/conversation.js";
+import { useStarterRules } from "./cloud-sync/kinds/rule.js";
+import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
+import { nameAgain, removeKeepingNames, removeOnRequest, signOutOfAll } from "./cloud-sync/removal.js";
+import { waitForDownload, wakingOf } from "./cloud-sync/waking.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -2563,10 +2571,10 @@ const VAULT_SCRIPT = [
   "[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password)))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
   "exit 3}"
 ].join(";");
+const WINDOWS_POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 async function readSignInWithPowerShell(script, input) {
-  const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const result = await runCommand(
-    { file: powershell, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
+    { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
     [],
     { input, timeoutMs: SIGN_IN_TIMEOUT_MS }
   );
@@ -3895,6 +3903,7 @@ const STARTER_RULES = {
     actions: []
   }
 };
+useStarterRules(STARTER_RULES);
 function ruleWeekKey(date = /* @__PURE__ */ new Date()) {
   const sunday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
   const mm = String(sunday.getMonth() + 1).padStart(2, "0");
@@ -4046,13 +4055,29 @@ function groupRulesByProvider(rules, sortingChoice) {
 function ruleNames(rules) {
   return rules.map((rule) => `“${rule.name}”`).join(", ");
 }
+const SKIPPED_AI_RESULT = { category: null, ruleCategory: null, rules: [], priority: false, mute: false, skipped: true };
+function sharedAiResult(decision, rules, accountId) {
+  const matched = rules.filter((rule) => decision.ruleIds.includes(rule.id) && rule.enabled && ruleWatchesAccount(rule, accountId));
+  const actions = matched.flatMap((rule) => RULE_ACTIONS.filter((action) => rule.actions?.includes(action)));
+  return {
+    category: decision.category ?? null,
+    ruleCategory: actions.findLast((action) => action === "priority" || RULE_CATEGORY_ACTIONS.has(action)) ?? null,
+    rules: matched.map((rule) => ({ id: rule.id, name: rule.name })),
+    priority: actions.includes("priority"),
+    mute: actions.includes("mute"),
+    skipped: false
+  };
+}
 class AiSortingWorker {
-  constructor(db, onUpdate) {
+  constructor(db, onUpdate, once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
+    this.once = once;
   }
   db;
   onUpdate;
+  once;
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -4068,14 +4093,25 @@ class AiSortingWorker {
   asking;
   /** Sorts what is waiting, unless sorting is off, already running, or waiting to retry. */
   kick() {
-    if (this.stopped || this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
+    if (this.stopped) return;
+    this.once?.adoptShared();
+    if (this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
     this.running = true;
     this.publish();
     void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
       this.asking = void 0;
+      this.once?.giveBackEmails();
       this.publish();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The AI settings changed: try again now instead of at the scheduled retry. */
   retryNow() {
@@ -4092,7 +4128,9 @@ class AiSortingWorker {
   stop() {
     this.stopped = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once the queue is empty or sorting has paused; for tests. */
   idle() {
@@ -4138,7 +4176,22 @@ class AiSortingWorker {
       );
       const local = groups.some((group) => group.choice.provider === "ollama");
       const full = local ? OLLAMA_SORTING_BATCH : SORTING_BATCH;
-      const batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      let batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      if (this.once && batch.length) {
+        const arranged = await this.once.arrangeEmails(batch, { take: (n) => this.db.takeAiSortingBatch(n), size: full }).catch((err) => {
+          console.warn(`[ai once] sorting without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: batch, progress: 0 };
+        });
+        if (this.stopped) return;
+        if (arranged.progress) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        if (arranged.deferred) this.kickLater(65e3);
+        if (!arranged.mine.length) {
+          if (arranged.progress) continue;
+          return this.kickLater(65e3);
+        }
+        batch = arranged.mine;
+      }
       if (!batch.length) {
         this.narrowTo = void 0;
         this.singles = 0;
@@ -4215,8 +4268,10 @@ class AiSortingWorker {
       const held = this.holdBackHiding(decisions, groups.flatMap((group) => group.rules));
       decisions = decisions.filter((d) => !held.has(d.threadId));
       const answered = new Set(decisions.map((d) => d.threadId));
+      const marks = this.once?.marksBefore(batch);
       this.db.finishAiSorting(decisions);
-      const leftAsTheyAre = this.db.retryAiSortingLater(
+      this.share(batch, decisions, marks);
+      const leftAsTheyAre = this.retryLater(
         batch.filter(({ thread: thread2 }) => !answered.has(thread2.id) && !held.has(thread2.id)).map(({ thread: thread2, message }) => ({ threadId: thread2.id, messageId: message.id }))
       );
       this.db.noteAiSortingBatch(decisions.length + leftAsTheyAre.length, Date.now() - askedAt, sent[0]);
@@ -4231,6 +4286,30 @@ class AiSortingWorker {
       this.failures = 0;
       this.error = void 0;
     }
+  }
+  share(batch, decisions, marks) {
+    if (!this.once) return;
+    try {
+      const rules = this.db.listRules();
+      const byThread = new Map(batch.map((item) => [item.thread.id, item]));
+      this.once.recordEmails(decisions.flatMap((decision) => {
+        const item = byThread.get(decision.threadId);
+        return item ? [{ ...item, had: marks?.get(decision.threadId), result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
+      }));
+    } catch (err) {
+      console.warn(`[ai once] couldn't keep the answers for the other devices: ${describeError(err, String(err))}`);
+    }
+  }
+  retryLater(items) {
+    const skipped = this.db.retryAiSortingLater(items);
+    if (this.once && skipped.length) {
+      try {
+        this.once.recordEmails(skipped.map((thread2) => ({ thread: thread2, message: thread2.messages.find((m) => m.id === thread2.aiTriage.messageId), result: SKIPPED_AI_RESULT })).filter((entry) => entry.message));
+      } catch (err) {
+        console.warn(`[ai once] couldn't keep the skipped emails for the other devices: ${describeError(err, String(err))}`);
+      }
+    }
+    return skipped;
   }
   /**
    * Past the few emails one answer may hide through rules, the rest are kept back, still queued,
@@ -4260,7 +4339,7 @@ class AiSortingWorker {
       return true;
     }
     const [{ thread: thread2, message }] = batch;
-    this.db.retryAiSortingLater([{ threadId: thread2.id, messageId: message.id }]);
+    this.retryLater([{ threadId: thread2.id, messageId: message.id }]);
     this.narrowTo = void 0;
     this.onUpdate();
     return ++this.refusalsInARow < REFUSALS_IN_A_ROW$1;
@@ -4320,7 +4399,7 @@ function readBriefAnswer(answer, forMessageId, writtenBy) {
     writtenBy
   };
 }
-async function writeBrief(db, threadId) {
+async function writeBrief(db, threadId, once = aiOnce, fresh = false) {
   let provider = "The AI";
   try {
     const settings = db.getSettings();
@@ -4328,6 +4407,8 @@ async function writeBrief(db, threadId) {
     const thread2 = db.getThreadById(threadId);
     const latest = thread2?.messages.at(-1);
     if (!thread2 || !latest) return { thread: null };
+    const shared = fresh ? null : once?.sharedBrief(thread2);
+    if (shared) return { thread: db.saveThreadAiBrief(threadId, shared) };
     const account = db.getAccountById(thread2.accountId);
     const answer = await completeWithProvider(
       db,
@@ -4335,31 +4416,31 @@ async function writeBrief(db, threadId) {
       buildBriefPrompt(thread2, account ? { name: account.displayName, email: account.email } : null)
     );
     const brief = readBriefAnswer(answer, latest.id, aiProviderName(defaultAiChoice(settings)));
-    return { thread: db.saveThreadAiBrief(threadId, brief) };
+    return { thread: db.saveThreadAiBrief(threadId, once?.recordBrief(thread2, brief, fresh) ?? brief) };
   } catch (err) {
     return { thread: null, error: `${provider} couldn't summarize this: ${describeError(err, String(err))}` };
   }
 }
 const briefsInFlight = /* @__PURE__ */ new Map();
 let waitingBrief = null;
-function startBrief(db, threadId) {
-  const run2 = writeBrief(db, threadId).finally(() => {
+function startBrief(db, threadId, once, fresh) {
+  const run2 = writeBrief(db, threadId, once, fresh).finally(() => {
     briefsInFlight.delete(threadId);
     const next = waitingBrief;
     if (!next) return;
     waitingBrief = null;
-    void requestThreadBrief(db, next.threadId).then(next.resolve, () => next.resolve({ thread: null }));
+    void requestThreadBrief(db, next.threadId, next.once, next.fresh).then(next.resolve, () => next.resolve({ thread: null }));
   });
   briefsInFlight.set(threadId, run2);
   return run2;
 }
-function requestThreadBrief(db, threadId) {
+function requestThreadBrief(db, threadId, once = aiOnce, fresh = false) {
   const inFlight2 = briefsInFlight.get(threadId);
   if (inFlight2) return inFlight2;
-  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId);
+  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId, once, fresh);
   waitingBrief?.resolve({ thread: null });
   return new Promise((resolve) => {
-    waitingBrief = { threadId, resolve };
+    waitingBrief = { threadId, once, fresh, resolve };
   });
 }
 const MOST_COUNTED = 1e6;
@@ -4509,6 +4590,9 @@ const FIRST_LOOK_MS = 3e4;
 const LOOK_EVERY_MS = 4 * 36e5;
 const DUE_CHECK_MS = 30 * 6e4;
 const PROGRESS_EVERY_MS = 500;
+function offerKey(found) {
+  return JSON.stringify([found.version, found.files.map((file) => file.sha512).sort()]);
+}
 class AppUpdates {
   constructor(options) {
     this.options = options;
@@ -4531,6 +4615,8 @@ class AppUpdates {
   progressToldAt = -Infinity;
   reopen = false;
   held = false;
+  refused = null;
+  restarting = false;
   timers = [];
   get current() {
     return this.status;
@@ -4567,21 +4653,46 @@ class AppUpdates {
     await this.looking;
     return this.status;
   }
-  /** Downloads the version found: by itself, or Download with automatic downloads off. */
-  async download() {
+  /** Downloads the version found: by itself, or when the user asks (`byHand`). */
+  async download(byHand = false) {
     const found = this.found;
     if (!found || this.status.unsupported || this.status.state === "ready") return this.status;
+    if (byHand) this.refused = null;
+    else if (this.refusedStill(found)) return this.status;
     this.fetching ??= this.fetchNow(found).finally(() => {
       this.fetching = null;
     });
     await this.fetching;
     return this.status;
   }
-  /** Restart Now: the app quits as Quit does, installs what was downloaded and opens again. */
-  restart() {
-    if (this.status.state !== "ready") return;
+  /** Restart Now: the app quits as Quit does, installs what was downloaded and opens again; when the update is refused it stays open and says why. */
+  async restart() {
+    if (this.status.state !== "ready" || this.restarting) return;
+    const verify = this.engineMade?.verify;
+    if (verify && this.found) {
+      this.restarting = true;
+      try {
+        await verify(this.found.version);
+      } catch (err) {
+        if (err?.code !== "ERR_UPDATE_NOT_SIGNED") throw err;
+        this.refuse(this.found, err);
+        return;
+      } finally {
+        this.restarting = false;
+      }
+      if (this.status.state !== "ready") return;
+    }
     this.reopen = true;
     this.options.quit();
+  }
+  refusedStill(found) {
+    return this.refused !== null && this.refused.key === offerKey(found);
+  }
+  refuse(found, err) {
+    const message = describeUpdateError(err, true);
+    console.warn(`[update] ${found.version} was refused: ${message}`);
+    this.refused = { key: offerKey(found), message };
+    this.set({ state: "available", downloaded: void 0, size: void 0, error: message });
   }
   /** Windows or macOS is shutting down, which could stop an installer halfway: what's downloaded waits for the next quit. */
   hold() {
@@ -4597,8 +4708,14 @@ class AppUpdates {
     const { version } = this.status;
     const reopen = this.reopen;
     console.info(`[update] installing ${version} as the app quits${reopen ? ", then opening it" : ""}`);
-    return () => {
-      if (!engine.install(reopen)) console.warn(`[update] ${version} couldn't start installing`);
+    return async () => {
+      try {
+        if (!await engine.install(reopen, { version, stillWanted: () => !this.held })) console.warn(`[update] ${version} couldn't start installing`);
+      } catch (err) {
+        if (err?.code !== "ERR_UPDATE_NOT_SIGNED") throw err;
+        if (this.found) this.refuse(this.found, err);
+        if (reopen) this.options.relaunch?.();
+      }
     };
   }
   wontLook() {
@@ -4606,7 +4723,10 @@ class AppUpdates {
   }
   async lookNow(asked) {
     this.lookedAt = this.now();
-    if (asked) this.set({ state: "checking" });
+    if (asked) {
+      this.refused = null;
+      this.set({ state: "checking" });
+    }
     try {
       const found = await (await this.engineNow()).find();
       const checkedAt = new Date(this.now()).toISOString();
@@ -4616,7 +4736,7 @@ class AppUpdates {
         return;
       }
       if (this.status.version !== found.version) console.info(`[update] ${found.version} is out`);
-      this.set({ state: "available", version: found.version, error: void 0, checkedAt });
+      this.set({ state: "available", version: found.version, error: this.refusedStill(found) ? this.refused.message : void 0, checkedAt });
     } catch (err) {
       const error = describeUpdateError(err);
       console.warn(`[update] looking for a new version failed: ${error}`);
@@ -4632,6 +4752,10 @@ class AppUpdates {
       console.info(`[update] ${found.version} downloaded; it installs as the app quits`);
       this.set({ state: "ready", downloaded: void 0, size: void 0 });
     } catch (err) {
+      if (err?.code === "ERR_UPDATE_NOT_SIGNED") {
+        this.refuse(found, err);
+        return;
+      }
       const error = describeUpdateError(err, true);
       console.warn(`[update] downloading ${found.version} failed: ${error}`);
       const { downloaded: downloaded2, size } = this.status;
@@ -8721,6 +8845,35 @@ class AiSortingStore {
       if (batch.length === limit || dropped === 0) return batch;
     }
   }
+  applyRuleActions(rule, next, remote) {
+    const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
+    for (const action of actions) {
+      switch (action) {
+        case "pin":
+          next.isPinned = remote.isPinned = true;
+          break;
+        case "priority":
+          next.isPriority = true;
+          next.smartCategory = "priority";
+          break;
+        case "read":
+          next.isUnread = remote.isUnread = false;
+          break;
+        case "mute":
+          next.isMuted = true;
+          break;
+        case "archive":
+        case "trash":
+          if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
+            next.mailbox = remote.mailbox = action;
+          }
+          break;
+        default:
+          next.smartCategory = action;
+      }
+    }
+    return actions;
+  }
   /**
    * Applies what the AI provider decided: the category, unless you chose one for the conversation
    * or its sender, and the actions of each rule it matched. A matched rule also labels the
@@ -8762,32 +8915,7 @@ class AiSortingStore {
           if (!matched.has(rule.id) || !rule.enabled || !ruleWatchesAccount(rule, thread2.accountId)) {
             continue;
           }
-          const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
-          for (const action of actions) {
-            switch (action) {
-              case "pin":
-                next.isPinned = remote.isPinned = true;
-                break;
-              case "priority":
-                next.isPriority = true;
-                next.smartCategory = "priority";
-                break;
-              case "read":
-                next.isUnread = remote.isUnread = false;
-                break;
-              case "mute":
-                next.isMuted = true;
-                break;
-              case "archive":
-              case "trash":
-                if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
-                  next.mailbox = remote.mailbox = action;
-                }
-                break;
-              default:
-                next.smartCategory = action;
-            }
-          }
+          const actions = this.applyRuleActions(rule, next, remote);
           if (labels.has(rule.name)) continue;
           labels.add(rule.name);
           hits.set(rule.id, (hits.get(rule.id) ?? 0) + 1);
@@ -8874,6 +9002,78 @@ class AiSortingStore {
     const next = { ...thread2, aiBrief: brief };
     this.needs.writeThread(next);
     return next;
+  }
+  deferAiSorting(threadIds, untilMs) {
+    const postpone = this.db.prepare("UPDATE ai_triage_queue SET next_attempt_at = ? WHERE thread_id = ?");
+    const until = new Date(untilMs).toISOString();
+    this.needs.inTransaction(() => {
+      for (const threadId of threadIds) postpone.run(until, threadId);
+    });
+  }
+  categoryIsYours(thread2) {
+    const contact = this.needs.getContact(thread2.senderEmail.toLowerCase());
+    return Boolean(thread2.categoryChosen || contact?.category || contact?.isPriority);
+  }
+  ruleForAnswer(thread2, messageId) {
+    const message = thread2.messages.find((m) => m.id === messageId);
+    if (!message || !this.needs.answersQueuedMail(thread2, message)) return null;
+    return this.needs.listRules().find((rule) => rule.id === CRAIGSLIST_REPLY_RULE_ID && rule.enabled && ruleWatchesAccount(rule, thread2.accountId)) ?? null;
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    const dequeue = this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id = ? AND message_id = ?");
+    const sortStarts = this.needs.aiSortStarts();
+    const threads = [];
+    this.needs.inTransaction(() => {
+      for (const { threadId, messageId, result } of items) {
+        dequeue.run(threadId, messageId);
+        const thread2 = this.needs.getThreadById(threadId);
+        if (!thread2 || this.messageToSort(thread2, sortStarts, now2.getTime())?.id !== messageId) continue;
+        const next = { ...thread2, aiTriage: { messageId, at: now2.toISOString(), ...result.skipped ? { skipped: true } : {} } };
+        if (!result.skipped) {
+          if (!this.categoryIsYours(thread2)) {
+            if (result.category && !thread2.aiTriage) next.smartCategory = result.category;
+            if (result.ruleCategory) next.smartCategory = result.ruleCategory;
+          }
+          if (result.priority) next.isPriority = true;
+          if (result.mute) next.isMuted = true;
+          const answering = this.ruleForAnswer(thread2, messageId);
+          const remote = {};
+          if (answering) this.applyRuleActions(answering, next, remote);
+          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name), ...answering ? [answering.name] : []])];
+          if (labels.length) next.labels = labels;
+          next.messages = withMessageFlags(thread2.messages, remote);
+          if (answering) this.needs.queueRemoteThreadPatch(next, remote);
+        }
+        this.needs.writeThread(next);
+        threads.push(next);
+      }
+    });
+    return { threads };
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    const rows = this.db.prepare(
+      `SELECT q.thread_id AS threadId, q.message_id AS messageId, r.payload AS payload FROM ai_triage_queue q
+         JOIN threads t ON t.id = q.thread_id JOIN accounts a ON a.id = t.account_id
+         JOIN ai_shared_results r ON r.id = lower(json_extract(a.payload, '$.email')) || '|' || q.message_id`
+    ).all();
+    return rows.length ? this.adoptSharedAiResults(rows.map((row) => ({ threadId: row.threadId, messageId: row.messageId, result: JSON.parse(row.payload) })), now2) : { threads: [] };
+  }
+  reapplySharedAiResult({ threadId, from, to }) {
+    const thread2 = this.needs.getThreadById(threadId);
+    if (!thread2?.aiTriage) return;
+    const categoryOf = (result) => result.ruleCategory ?? result.category;
+    const next = { ...thread2, aiTriage: { messageId: thread2.aiTriage.messageId, at: thread2.aiTriage.at, ...to.skipped ? { skipped: true } : {} } };
+    if (!to.skipped) {
+      const [had, has] = [from, to].map((result) => result.rules.map((rule) => rule.name));
+      const undone = new Set(from.added.labels.filter((name) => !has.includes(name)));
+      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label)), ...has.filter((name) => !had.includes(name))])];
+      if (!this.categoryIsYours(thread2) && thread2.smartCategory === categoryOf(from) && categoryOf(to)) next.smartCategory = categoryOf(to);
+      for (const [mark, field] of [["priority", "isPriority"], ["mute", "isMuted"]]) {
+        if (to[mark] && !from[mark]) next[field] = true;
+        else if (!to[mark] && from.added[mark]) next[field] = false;
+      }
+    }
+    if (JSON.stringify(next) !== JSON.stringify(thread2)) this.needs.writeThread(next);
   }
 }
 const CONTACT_COLORS = [
@@ -9858,20 +10058,6 @@ function eventBriefLines(text2) {
 function tidyEventBrief(text2) {
   return text2.split(/\r?\n/).map((line2) => line2.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, EVENT_BRIEF_MAX_LINES).join("\n").slice(0, EVENT_BRIEF_MAX_CHARS).trim();
 }
-const BRIEF_ASKING = 1;
-function eventBriefBasis(event) {
-  const said = [
-    BRIEF_ASKING,
-    event.accountId,
-    event.title.trim(),
-    event.notes?.trim() ?? "",
-    event.location?.trim() ?? "",
-    event.organizer?.trim().toLowerCase() ?? "",
-    event.attendees.map((a) => a.trim().toLowerCase()).sort(),
-    event.linkedThreadId ?? ""
-  ];
-  return createHash("sha256").update(JSON.stringify(said)).digest("base64url").slice(0, 24);
-}
 function shown({ attempts: _attempts, ...brief }) {
   return brief;
 }
@@ -10562,6 +10748,7 @@ function initializeDatabaseSchema(db, inTransaction) {
     CREATE INDEX IF NOT EXISTS idx_jobs_owner_added ON jobs(profile_id, account_id, added_at DESC);
     CREATE INDEX IF NOT EXISTS idx_jobs_url_key ON jobs(url_key);
   `);
+  db.exec(AI_SHARED_SCHEMA);
   addThreadColumns(db);
 }
 function indexSearchRows(db) {
@@ -13634,7 +13821,11 @@ ${a.id}`);
     this.db.prepare("INSERT OR REPLACE INTO thread_search_rows (thread_id, search_rowid) VALUES (?, ?)").run(thread2.id, lastInsertRowid);
   }
   async saveAccountSecret(accountId, secret2) {
-    this.storeEncryptedSecret(accountId, await this.encryptedSecret(secret2));
+    const cipher = await this.encryptedSecret(secret2);
+    this.inTransaction(() => {
+      this.storeEncryptedSecret(accountId, cipher);
+      noteSignIn(this.db, this.getAccountById(accountId));
+    });
   }
   /**
    * Keeps a refreshed sign-in only in place of the one its refresh started from (`from`): the same
@@ -14129,6 +14320,7 @@ ${a.id}`);
     if (threadIds.length === 0) return;
     const ids = JSON.stringify(threadIds);
     this.inTransaction(() => {
+      keepState(this.db, threadIds);
       this.removeSearchRows(threadIds);
       for (const table of ["message_html", "message_text", "message_files", "inline_images", "ai_triage_queue"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE thread_id IN (SELECT value FROM json_each(?))`).run(ids);
@@ -15779,6 +15971,7 @@ class AccountsStore extends CalendarStore {
     this.db.prepare(
       "INSERT INTO accounts (id, sort_order, payload) VALUES (?, 0, ?)"
     ).run(added.id, JSON.stringify(added));
+    nameAgain(this.db, added.id);
     return added;
   }
   /**
@@ -15840,6 +16033,7 @@ class AccountsStore extends CalendarStore {
     return false;
   }
   deleteAccountData(accountId) {
+    keepState(this.db, this.listThreadIds(accountId));
     this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)").run(accountId);
     this.db.prepare("DELETE FROM account_credentials WHERE account_id = ?").run(accountId);
     this.db.prepare("DELETE FROM sync_state WHERE account_id = ?").run(accountId);
@@ -15882,6 +16076,7 @@ class AccountsStore extends CalendarStore {
     return this.inTransaction(() => {
       const saved = this.upsertAccount(account);
       this.storeEncryptedSecret(account.id, cipher);
+      noteSignIn(this.db, saved);
       this.registerConnectedAccount(account.id);
       return saved;
     });
@@ -15905,9 +16100,21 @@ class AccountsStore extends CalendarStore {
     return this.updateSettings({ mainAccountId: accountId });
   }
   signOutAllAccounts() {
-    for (const account of this.getAllAccounts()) {
-      if (isRealAccount(account)) this.removeAccount(account.id);
-    }
+    signOutOfAll(this);
+  }
+  accountsForSync() {
+    return {
+      newId: (connector, email) => mailboxAccountId(this, connector, email),
+      mainId: () => resolveMainAccount(this.getAllAccounts(), this.getSettings().mainAccountId)?.id ?? null,
+      add: (account) => {
+        this.upsertAccount(account);
+        this.registerConnectedAccount(account.id);
+      },
+      remove: (accountId) => {
+        removeKeepingNames(this, accountId);
+        this.db.prepare("INSERT OR REPLACE INTO thread_changes (thread_id, removed) SELECT id, 1 FROM threads WHERE account_id = ?").run(accountId);
+      }
+    };
   }
   recordLastUsedFrom(accountId) {
     if (this.getSettings().lastUsedFromAccountId !== accountId) {
@@ -17506,6 +17713,18 @@ class LocalCockpitDatabase extends MailStore {
   saveThreadAiBrief(threadId, brief) {
     return this.aiSorting.saveThreadAiBrief(threadId, brief);
   }
+  deferAiSorting(threadIds, untilMs) {
+    this.aiSorting.deferAiSorting(threadIds, untilMs);
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptSharedAiResults(items, now2);
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptQueuedSharedAiResults(now2);
+  }
+  reapplySharedAiResult(change) {
+    this.aiSorting.reapplySharedAiResult(change);
+  }
   /** Rules, templates, profiles and their Application Details: a store of their own (db-rules-profiles.ts). */
   rulesAndProfiles = new RulesAndProfilesStore({
     connection: () => this.db,
@@ -17914,9 +18133,14 @@ class LocalCockpitDatabase extends MailStore {
     ).all(nowIso);
     const wokeThreads = [];
     const dueReminderThreads = [];
+    const waking = wakingOf(this.db);
+    let waiting2 = false;
+    for (const { thread: thread2, patch } of waking.nowTellable()) this.queueRemoteThreadPatch(thread2, patch);
     for (const r of [...snoozedRows, ...reminderRows]) {
       const t = JSON.parse(r.payload);
-      if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
+      if (!waking.mayWake(t, t.mailbox === "snoozed" ? "snoozedUntil" : "reminderAt")) {
+        waiting2 = true;
+      } else if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
         const updated = {
           ...t,
           mailbox: "inbox",
@@ -17924,8 +18148,9 @@ class LocalCockpitDatabase extends MailStore {
           snoozedUntil: null,
           lastMessageAt: nowIso
         };
+        const everywhere = waking.wakeEverywhere(t, "snoozedUntil");
         this.writeThread(updated, nowIso);
-        this.queueRemoteThreadPatch(t, { mailbox: "inbox", isUnread: true });
+        if (everywhere) this.queueRemoteThreadPatch(t, { mailbox: "inbox", isUnread: true });
         wokeThreads.push(updated);
       } else if (t.reminderAt && t.reminderAt <= nowIso && t.mailbox !== "trash" && t.mailbox !== "scheduled" && t.mailbox !== "snoozed") {
         const updated = {
@@ -17936,8 +18161,9 @@ class LocalCockpitDatabase extends MailStore {
           reminderAt: null,
           lastMessageAt: nowIso
         };
+        const everywhere = waking.wakeEverywhere(t, "reminderAt");
         this.writeThread(updated, nowIso);
-        this.queueRemoteThreadPatch(t, {
+        if (everywhere) this.queueRemoteThreadPatch(t, {
           mailbox: "inbox",
           isUnread: true,
           isPinned: true
@@ -17945,7 +18171,7 @@ class LocalCockpitDatabase extends MailStore {
         dueReminderThreads.push(updated);
       }
     }
-    return { wokeThreads, dueReminderThreads };
+    return { wokeThreads, dueReminderThreads, waiting: waiting2 };
   }
   listDueScheduledThreads() {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
@@ -18574,15 +18800,19 @@ function startOfToday(now2) {
   return new Date(day2.getFullYear(), day2.getMonth(), day2.getDate()).getTime();
 }
 class EventBriefWriter {
-  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit)) {
+  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit), once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
     this.rank = rank;
+    this.once = once;
     db.clearEventBriefsWriting();
   }
   db;
   onUpdate;
   rank;
+  once;
+  waitingOn = /* @__PURE__ */ new Map();
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -18605,7 +18835,16 @@ class EventBriefWriter {
     this.running = true;
     void this.drain().catch((err) => this.pause(`Notes stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
+      this.once?.giveBackNotes();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The calendar changed, as a sync or an edit does: looked at in a moment, once for a run of changes. */
   soon() {
@@ -18655,8 +18894,10 @@ class EventBriefWriter {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.soonTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
     this.soonTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once nothing is left to write or writing has paused; for tests. */
   idle() {
@@ -18693,7 +18934,7 @@ class EventBriefWriter {
       const choice = aiChoiceFor("sorting", settings);
       const compact = choice.provider === "ollama";
       const full = compact ? OLLAMA_BRIEF_BATCH : BRIEF_BATCH;
-      const { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
+      let { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
       if (this.stopped) return;
       if (!batch.length && more) {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -18704,6 +18945,24 @@ class EventBriefWriter {
         this.failures = 0;
         this.error = void 0;
         return;
+      }
+      if (this.once) {
+        const own = batch.filter((item) => !this.rewriting.has(item.event.id));
+        const arranged = await this.once.arrangeNotes(own).catch((err) => {
+          console.warn(`[ai once] writing notes without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: own, shared: [], later: [] };
+        });
+        if (this.stopped) return;
+        for (const { item, note } of arranged.shared) {
+          this.db.saveAiEventBrief(item.event.id, item.basis, { text: note.text, ...note.writtenBy ? { writtenBy: note.writtenBy } : {} });
+          this.settle(item.event.id);
+        }
+        if (arranged.shared.length) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        for (const item of arranged.later) this.waitingOn.set(item.event.id, Date.now() + 65e3);
+        if (arranged.later.length) this.kickLater(65e3);
+        batch = [...batch.filter((item) => this.rewriting.has(item.event.id)), ...arranged.mine];
+        if (!batch.length) continue;
       }
       const accounts = this.db.getAllAccounts();
       const prompt = buildBriefsPrompt(batch, {
@@ -18748,6 +19007,7 @@ class EventBriefWriter {
         const note = notes.get(event.id);
         if (note !== void 0) {
           this.db.saveAiEventBrief(event.id, basis, { text: note, writtenBy });
+          this.once?.recordNotes([{ event, text: tidyEventBrief(note), writtenBy }]);
           this.settle(event.id);
           continue;
         }
@@ -18847,13 +19107,14 @@ class EventBriefWriter {
         changed = true;
         continue;
       }
-      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis);
+      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(event);
       if (twin) {
         this.db.saveAiEventBrief(event.id, basis, { text: twin.text, ...twin.writtenBy ? { writtenBy: twin.writtenBy } : {} });
         this.settle(event.id);
         changed = true;
         continue;
       }
+      if ((this.waitingOn.get(event.id) ?? 0) > now2) continue;
       const threads = await this.mailAbout(
         event,
         { mailboxes: mailboxesOf(event.accountId), own, ownNames },
@@ -22868,8 +23129,22 @@ async function signInForCloudBackup(db, { provider, nonce, loginHint }, hooks = 
     folderGranted: (tokens.scope ?? "").toLowerCase().includes(MICROSOFT_FOLDER_SCOPE.toLowerCase())
   };
 }
+function followSyncedAccounts(db, host, changes) {
+  const idsOf = (what) => new Set(changes.filter((change) => change.what === what).map((change) => change.accountId));
+  const removed = [...idsOf("removed")].filter((accountId) => !db.getAccountById(accountId));
+  for (const accountId of removed) syncProgress.forget(accountId);
+  if (removed.length) host.deleteRemovedAccountsMail();
+  if (idsOf("sort").size) {
+    db.queueUnsortedMailForAi();
+    host.kickAiSorting();
+  }
+  for (const accountId of idsOf("signed-in")) {
+    if (db.getAccountById(accountId)?.needsSignIn === false) finishFirstSync(host, host.inSyncTurn(() => syncSignedInAccount(db, accountId)));
+  }
+}
 const CLOUD_BACKUP_TICK_MS = 60e3;
 function registerCloudBackupHandlers(db, host, accounts) {
+  useSettingDefaults(createDefaultSettings());
   const backup = createCloudBackup({
     store: db,
     seal: (text) => encryptSecret(text),
@@ -22889,10 +23164,34 @@ function registerCloudBackupHandlers(db, host, accounts) {
       host.sendChanges();
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
-    onChange: (status) => tellWindow("cloud-backup:status-changed", status)
+    onChange: (status) => {
+      tellWindow("cloud-backup:status-changed", status);
+      aiOnce?.afterSync();
+    },
+    onApplied: (accountChanges) => {
+      followSyncedAccounts(db, host, accountChanges);
+      host.sendChanges();
+    },
+    backupDatabase: async () => {
+      const folder = backupFolder(app.getPath("userData"));
+      await mkdir(folder, { recursive: true });
+      const file = join(folder, `blackhole-email-before-sync-${new Date().toISOString().replace(/[:.]/g, "-")}.sqlite`);
+      await rm(`${file}.partial`, { force: true });
+      await db.backupTo(`${file}.partial`).catch(async (err) => {
+        await rm(`${file}.partial`, { force: true });
+        throw err;
+      });
+      await rename(`${file}.partial`, file);
+      return file;
+    }
   });
+  cloudBackup = backup;
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
-  handleIpc("cloud-backup:enable", () => backup.enable());
+  handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));
+  handleIpc("cloud-backup:sync-now", () => backup.syncNow());
+  handleIpc("cloud-backup:dismiss-first-merge", () => backup.dismissFirstMerge());
+  handleIpc("cloud-backup:remove-device", (_e, deviceId) => backup.removeDevice(String(deviceId ?? "")));
+  handleIpc("cloud-backup:make-backup-device", () => backup.makeBackupDevice());
   handleIpc("cloud-backup:backup-now", () => backup.backupNow());
   handleIpc("cloud-backup:show-recovery-key", () => backup.showRecoveryKey());
   handleIpc("cloud-backup:resolve-conflict", (_e, choice) => backup.resolveConflict(choice));
@@ -22902,6 +23201,7 @@ function registerCloudBackupHandlers(db, host, accounts) {
   handleIpc("cloud-backup:restore-finish", () => backup.restoreFinish());
   const timer = setInterval(() => void backup.tick().catch(() => void 0), CLOUD_BACKUP_TICK_MS);
   timer.unref();
+  void backup.start();
   return backup;
 }
 /**
@@ -22958,6 +23258,15 @@ async function syncCalendars(db, target) {
     }
   });
 }
+function syncMailbox(db, account, secret2) {
+  return secret2.kind === "imap" ? syncImapAccount(db, account, secret2) : secret2.provider === "gmail" ? syncGoogleAccount(db, account, secret2) : syncMicrosoftAccount(db, account, secret2);
+}
+async function syncSignedInAccount(db, accountId) {
+  const account = db.getAccountById(accountId);
+  const read = await db.readAccountSecret(accountId);
+  if (!account || read.state !== "ok" || db.countThreads(accountId) > 0) return syncAccountsOrchestrator(db, accountId);
+  return runAs("sync", () => runFirstSync(db, account, syncPlanOf(read.secret), () => syncMailbox(db, account, read.secret)));
+}
 async function syncAccounts(db, target) {
   const accounts = target === "all" ? db.getAllAccounts() : [db.getAccountById(target)].filter((a) => Boolean(a));
   const allNewArrivals = [];
@@ -22986,7 +23295,7 @@ async function syncAccounts(db, target) {
       return;
     }
     const { secret: secret2 } = read;
-    const syncOnce = () => secret2.kind === "imap" ? syncImapAccount(db, acc, secret2) : secret2.provider === "gmail" ? syncGoogleAccount(db, acc, secret2) : syncMicrosoftAccount(db, acc, secret2);
+    const syncOnce = () => syncMailbox(db, acc, secret2);
     db.updateAccount(acc.id, { syncStatus: "syncing" });
     try {
       const arrived = await syncAccountTracked(
@@ -23919,7 +24228,7 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
   );
   handleIpc("cockpit:remove-account", (_e, accountId) => {
     syncProgress.forget(accountId);
-    db.removeAccount(accountId);
+    removeOnRequest(db, accountId);
     host.deleteRemovedAccountsMail();
   });
   handleIpc("cockpit:reorder-accounts", (_e, accountIds) => {
@@ -24312,7 +24621,7 @@ function aiProgressSender(sender, requestId) {
 function aiServices(db) {
   return {
     composeAssist: (input, onProgress) => runAiComposeAssist(db, input, onProgress),
-    threadBrief: (threadId) => requestThreadBrief(db, threadId)
+    threadBrief: (threadId, { fresh = false } = {}) => requestThreadBrief(db, threadId, aiOnce, fresh)
   };
 }
 function registerAiHandlers(db, host, ai = aiServices(db)) {
@@ -24329,7 +24638,7 @@ function registerAiHandlers(db, host, ai = aiServices(db)) {
     "cockpit:ai-compose-assist",
     (e, input) => ai.composeAssist(input, aiProgressSender(e.sender, input.requestId))
   );
-  handleIpc("cockpit:ai-thread-brief", (_e, threadId) => ai.threadBrief(threadId));
+  handleIpc("cockpit:ai-thread-brief", (_e, threadId, fresh) => ai.threadBrief(threadId, { fresh: fresh === true }));
   handleIpc("cockpit:prepare-ai", () => prepareAiProvider(db));
   handleIpc("cockpit:ai-usage", (_e, force) => readAiUsage(db, force === true));
   handleIpc("cockpit:detect-ai-clis", () => detectAiClis());
@@ -27927,7 +28236,98 @@ function logoNetwork(userAgent) {
 }
 const run = promisify(execFile);
 const UPDATE_FEED_URL = "https://blackholecopilot.com/api/v1/email/update/";
-const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"e82cf6c4c81b8910bcaaedd648c84057f5b73f55"`;
+const UPDATE_SIGNER_SHA1 = "E82CF6C4C81B8910BCAAEDD648C84057F5B73F55";
+const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"${UPDATE_SIGNER_SHA1.toLowerCase()}"`;
+const SIGNATURE_CHECK_MS = 6e4;
+const SIGNATURE_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "try{$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))",
+  "$s=Get-AuthenticodeSignature -LiteralPath $p",
+  "$i=(Get-Item -LiteralPath $p).VersionInfo",
+  "$c=$s.SignerCertificate",
+  "$t=if($c){[string]$c.Thumbprint}else{''}",
+  "$u=([string]$s.StatusMessage) -ceq [ComponentModel.Win32Exception]::new(-2146762487).Message",
+  "[Console]::Out.Write((ConvertTo-Json -Compress @{status=[string]$s.Status;thumbprint=$t;untrustedRoot=$u;productName=[string]$i.ProductName;productVersion=[string]$i.ProductVersion;fileVersion=[string]$i.FileVersion}))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
+  "exit 3}"
+].join(";");
+function windowsSignerVerdict(answer, pinned = UPDATE_SIGNER_SHA1) {
+  const refuse = (message) => ({ ok: false, message });
+  let seen;
+  try {
+    seen = JSON.parse(typeof answer === "string" ? answer.trim() : "");
+  } catch {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (!seen || typeof seen !== "object" || Array.isArray(seen) || typeof seen.status !== "string" || typeof seen.thumbprint !== "string") {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (seen.status === "NotSigned") return refuse("The update isn’t signed, so it wasn’t installed");
+  if (seen.status === "HashMismatch") return refuse("The update was changed after it was signed, so it wasn’t installed");
+  const signedByUs = /^[0-9A-Fa-f]{40}$/.test(seen.thumbprint) && seen.thumbprint.toUpperCase() === pinned.toUpperCase();
+  if (!signedByUs) return refuse("The update isn’t signed by Blackhole Copilot, so it wasn’t installed");
+  const intact = seen.status === "Valid" || seen.status === "UnknownError" && seen.untrustedRoot === true;
+  return intact ? { ok: true } : refuse("The update’s signature couldn’t be confirmed, so it wasn’t installed");
+}
+const UPDATE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
+const UPDATE_BUILD_NUMBER = /^[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*$/;
+function parseUpdateVersion(text2) {
+  const found = typeof text2 === "string" ? UPDATE_VERSION.exec(text2) : null;
+  return found ? { core: [found[1], found[2], found[3]], pre: found[4] === void 0 ? [] : found[4].split(".") } : null;
+}
+function compareDigits(a, b) {
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function compareUpdateVersions(a, b) {
+  for (let part = 0; part < 3; part++) {
+    const order = compareDigits(a.core[part], b.core[part]);
+    if (order) return order;
+  }
+  if (!a.pre.length || !b.pre.length) return Math.sign(b.pre.length - a.pre.length);
+  for (let at = 0; at < Math.min(a.pre.length, b.pre.length); at++) {
+    const [x, y] = [a.pre[at], b.pre[at]];
+    const [xNumber, yNumber] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    const order = xNumber && yNumber ? compareDigits(x, y) : xNumber ? -1 : yNumber ? 1 : x < y ? -1 : x > y ? 1 : 0;
+    if (order) return order;
+  }
+  return Math.sign(a.pre.length - b.pre.length);
+}
+function windowsInstallerVerdict(answer, offered, pinned = UPDATE_SIGNER_SHA1) {
+  const signer = windowsSignerVerdict(answer, pinned);
+  if (!signer.ok) return signer;
+  const refuse = (message) => ({ ok: false, message });
+  const seen = JSON.parse(answer.trim());
+  if (seen.productName !== WINDOWS_APP.name) return refuse("The update isn’t Blackhole Email, so it wasn’t installed");
+  const version = parseUpdateVersion(offered?.version);
+  const running = parseUpdateVersion(offered?.running);
+  if (!version || !running) return refuse("The update’s version couldn’t be checked, so it wasn’t installed");
+  const named = (text2) => text2 === offered.version || typeof text2 === "string" && text2.startsWith(`${offered.version}.`) && UPDATE_BUILD_NUMBER.test(text2.slice(offered.version.length + 1));
+  if (seen.productVersion !== offered.version || !named(seen.fileVersion)) {
+    return refuse("The update isn’t the version that was offered, so it wasn’t installed");
+  }
+  if (compareUpdateVersions(version, running) <= 0) return refuse("The update isn’t newer than this version, so it wasn’t installed");
+  return { ok: true };
+}
+async function readInstallerSignature(file, send = runCommand) {
+  try {
+    const result = await send(
+      { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SIGNATURE_SCRIPT], env: {} },
+      [],
+      { input: Buffer.from(file, "utf8").toString("base64"), timeoutMs: SIGNATURE_CHECK_MS }
+    );
+    return result.code === 0 && !result.timedOut ? result.stdout : "";
+  } catch {
+    return "";
+  }
+}
+async function requireOwnSignature(file, expectedSha512, offered, read = readInstallerSignature) {
+  const refuse = (message) => Object.assign(new Error(message), { code: "ERR_UPDATE_NOT_SIGNED" });
+  const before = await sha512Of(file).catch(() => null);
+  if (before === null || before !== expectedSha512) throw refuse("The update isn’t the file that was downloaded, so it wasn’t installed");
+  const verdict = windowsInstallerVerdict(await read(file), offered);
+  if (!verdict.ok) throw refuse(verdict.message);
+  if (await sha512Of(file).catch(() => null) !== before) throw refuse("The update changed while it was being checked, so it wasn’t installed");
+}
 function macBundleOf(execPath) {
   const bundle = dirname(dirname(dirname(execPath)));
   return bundle.endsWith(".app") ? bundle : null;
@@ -28149,6 +28549,20 @@ async function makeUpdateEngine() {
     };
   };
   if (process.platform === "darwin") return { find, ...macEngine() };
+  const refused = (message) => Object.assign(new Error(message), { code: "ERR_UPDATE_NOT_SIGNED" });
+  const refuseUnlessOwn = async (version) => {
+    const helper = updater.downloadedUpdateHelper;
+    const file = updater.installerPath;
+    const expected = helper?.downloadedFileInfo?.sha512;
+    try {
+      if (!file || !expected) throw refused("There is no downloaded update to install");
+      await requireOwnSignature(file, expected, { version, running: app.getVersion() });
+    } catch (err) {
+      await helper?.clear().catch(() => void 0);
+      throw err;
+    }
+    return file;
+  };
   return {
     find,
     async fetch(found, progress) {
@@ -28158,20 +28572,39 @@ async function makeUpdateEngine() {
       const downloads2 = join(cache.root, "download");
       const own = join(downloads2, basename(installer.url));
       await clearExcept(downloads2, `${basename(own)}.part`);
+      let ready = false;
       if (!existsSync(`${own}.part`) && existsSync(join(cache.root, "installer.exe"))) {
         try {
           await watchedDownload(updater, progress, installer.size);
-          return;
+          ready = true;
         } catch (err) {
           console.info(`[update] the whole installer comes instead of what changed: ${describeUpdateError(err, true)}`);
         }
       }
-      await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
-      await handToElectronUpdater(own, cache.pending, installer);
-      await watchedDownload(updater, progress);
+      if (!ready) {
+        await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
+        await handToElectronUpdater(own, cache.pending, installer);
+        await watchedDownload(updater, progress);
+      }
+      await refuseUnlessOwn(found.version);
     },
+    verify: refuseUnlessOwn,
     // Silently, as the app has quit: the installer waits for it to end, and opens the new version with `reopen`.
-    install: (reopen) => updater.install(true, reopen)
+    async install(reopen, { version, stillWanted }) {
+      try {
+        const checked = await refuseUnlessOwn(version);
+        if (!stillWanted()) {
+          console.info("[update] the system is shutting down, so the update waits for the next quit");
+          return false;
+        }
+        if (updater.installerPath !== checked) throw refused("The update changed while it was being checked, so it wasn’t installed");
+        return updater.install(true, reopen);
+      } catch (err) {
+        if (err?.code === "ERR_UPDATE_NOT_SIGNED") throw err;
+        console.warn(`[update] ${describeUpdateError(err, true)}`);
+        return false;
+      }
+    }
   };
 }
 async function updaterCache(updater) {
@@ -28336,6 +28769,8 @@ function stopAgents() {
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
+let cloudBackup = null;
+let aiOnce = null;
 let appUpdates = null;
 let databaseThread = null;
 let eventBriefsTimer = null;
@@ -28634,7 +29069,8 @@ function runLocalReminders(db) {
     const today = (/* @__PURE__ */ new Date()).toDateString();
     const extended = seriesExtendedOn !== today && db.extendCalendarSeries() > 0;
     seriesExtendedOn = today;
-    const { wokeThreads, dueReminderThreads } = db.wakeDueSnoozedAndReminders();
+    const { wokeThreads, dueReminderThreads, waiting: waiting2 } = db.wakeDueSnoozedAndReminders();
+    if (waiting2) cloudBackup?.syncEngine()?.nudge();
     for (const t of wokeThreads) {
       notifications.notify("reminder", {
         title: `Snoozed · ${t.senderName}`,
@@ -28833,7 +29269,7 @@ function registerIpcHandlers(db, services = createServices(db)) {
   });
   handleIpc("cockpit:app-update", () => appUpdates?.current ?? null);
   handleIpc("cockpit:check-for-updates", () => appUpdates?.look(true) ?? null);
-  handleIpc("cockpit:download-update", () => appUpdates?.download() ?? null);
+  handleIpc("cockpit:download-update", () => appUpdates?.download(true) ?? null);
   handleIpc("cockpit:restart-to-update", () => appUpdates?.restart());
   return services;
 }
@@ -29000,14 +29436,22 @@ app.whenReady().then(async () => {
   );
   const reminder = notifications.watchAiSorting(db);
   sortingReminder = reminder;
+  aiOnce = createAiOnce({
+    store: db,
+    engine: () => cloudBackup?.syncEngine() ?? null,
+    kickSorting: () => aiSorting?.kick(),
+    kickNotes: () => eventBriefs?.soon(),
+    changed: () => sendChangesToRenderer(db)
+  });
   aiSorting = new AiSortingWorker(db, () => {
     reminder.check();
     sendChangesToRenderer(db);
-  });
+  }, aiOnce);
   eventBriefs = new EventBriefWriter(
     db,
     () => sendChangesToRenderer(db),
-    (words, limit) => rankThreads(db, databaseThread, words, limit)
+    (words, limit) => rankThreads(db, databaseThread, words, limit),
+    aiOnce
   );
   const services = registerIpcHandlers(cockpitDb);
   agents = startAgentIntegration(db, services);
@@ -29023,7 +29467,8 @@ app.whenReady().then(async () => {
     autoDownload: () => cockpitDb?.getSettings().autoUpdate !== false,
     online: () => net.isOnline(),
     tell: (status) => tellWindow("cockpit:app-update", status),
-    quit: quitApp
+    quit: quitApp,
+    relaunch: () => app.relaunch()
   });
   appUpdates.start();
   onOutboxSendFailed(({ subject, error }) => {
@@ -29132,6 +29577,7 @@ app.whenReady().then(async () => {
   }, 1e3).unref();
   powerMonitor.on("suspend", () => {
     sleptSinceBeat = true;
+    if (cockpitDb) waitForDownload(cockpitDb.db);
   });
   powerMonitor.on("shutdown", () => appUpdates?.hold());
   powerMonitor.on("resume", () => {
@@ -29139,6 +29585,7 @@ app.whenReady().then(async () => {
     tellWindow("cockpit:woke");
     connection.wake();
     if (cockpitDb) {
+      waitForDownload(cockpitDb.db);
       runLocalReminders(cockpitDb);
       void runFastSchedulerTick(cockpitDb);
       void runPeriodicDeltaSync(cockpitDb);
@@ -29181,12 +29628,12 @@ app.on("window-all-closed", () => {
   ]).catch(() => void 0).then(() => databaseThread?.stop()).finally(() => {
     db?.close();
     const install = appUpdates?.installAsTheAppQuits();
-    void stopLogFile().finally(() => {
-      install?.();
+    void stopLogFile().finally(async () => {
+      await install?.();
       app.quit();
     });
   });
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, requestThreadBrief, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress, windowsSignerVerdict, windowsInstallerVerdict, compareUpdateVersions, parseUpdateVersion, requireOwnSignature, readInstallerSignature, UPDATE_SIGNER, SIGNATURE_SCRIPT, AppUpdates, offerKey };
