@@ -60,6 +60,13 @@ const markDirty = (kind, ids, guard = "1") =>
   `INSERT INTO sync_dirty (kind, id, at) SELECT '${kind}', x.id, ${NOW_SQL} FROM (${ids}) x WHERE ${guard} AND x.id IS NOT NULL
     ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at;`;
 
+const SAVE_RECORD = `INSERT INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT (kind, id) DO UPDATE SET key = excluded.key, version = excluded.version, hash = excluded.hash, deleted = excluded.deleted
+    WHERE (key, version, hash, deleted) IS NOT (excluded.key, excluded.version, excluded.hash, excluded.deleted)`;
+const PARK = `INSERT INTO sync_waiting (kind, id, key, version, data) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (kind, id) DO UPDATE SET key = excluded.key, version = excluded.version, data = excluded.data
+    WHERE (key, version, data) IS NOT (excluded.key, excluded.version, excluded.data)`;
+
 function triggersOf(kinds) {
   const triggers = [];
   for (const { kind, sources } of kinds) {
@@ -172,9 +179,10 @@ export function createTracker({ db, inTransaction }) {
     record: (kind, id) => recordOf(db.prepare("SELECT kind, id, key, version, hash, deleted FROM sync_records WHERE kind = ? AND id = ?").get(kind, id)) ?? null,
     recordByKey: (key) => recordOf(db.prepare("SELECT kind, id, key, version, hash, deleted FROM sync_records WHERE key = ?").get(key)) ?? null,
     saveRecord: ({ kind, id, key, version, hash = null, deleted = false }) =>
-      void db.prepare("INSERT OR REPLACE INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, key, version, hash, deleted ? 1 : 0),
-    park: ({ kind, id, key, version, data }) => void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, data) VALUES (?, ?, ?, ?, ?)").run(kind, id, key, version, data),
-    parked: () => db.prepare("SELECT kind, id, key, version, data FROM sync_waiting ORDER BY kind, id").all(),
+      void db.prepare(SAVE_RECORD).run(kind, id, key, version, hash, deleted ? 1 : 0),
+    park: ({ kind, id, key, version, data }) => void db.prepare(PARK).run(kind, id, key, version, data),
+    parked: (kind) => db.prepare("SELECT id FROM sync_waiting WHERE kind = ? ORDER BY id").all(kind).map((row) => row.id),
+    parkedRow: (kind, id) => db.prepare("SELECT kind, id, key, version, data FROM sync_waiting WHERE kind = ? AND id = ?").get(kind, id),
     isRestored: () => get(RESTORED_META) === "1",
     markRestored: (restored) => set(RESTORED_META, restored ? "1" : "0"),
     unknownToCloud: () => db.prepare("SELECT kind, id FROM sync_records WHERE version = 0").all(),

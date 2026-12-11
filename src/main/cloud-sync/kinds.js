@@ -24,7 +24,7 @@ const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CACHES = new Set(["ai-result", "event-note"]);
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
-const OPTIONAL_FUNCTIONS = ["untouched"];
+const OPTIONAL_FUNCTIONS = ["ready", "untouched"];
 
 export const KINDS = [account, aiResult, applicantDetails, applicantPassword, contact, conversation, employerSignIn, event, eventNote, job, profile, proxy, rule, savedKey, setting, signIn, template];
 

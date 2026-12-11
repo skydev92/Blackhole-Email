@@ -124,5 +124,15 @@ export default {
     writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(fields)), fields.t);
   },
   remove: () => {},
+  ready: (db, ids) => {
+    const accounts = new Map();
+    const here = db.prepare("SELECT 1 FROM threads WHERE id IN (?, ?) AND account_id = ?");
+    return ids.filter((id) => {
+      const [email, base] = id.split("|");
+      if (!accounts.has(email)) accounts.set(email, accountOfEmail(db, email));
+      const accountId = accounts.get(email);
+      return accountId && here.get(base, `${base}~${accountId}`, accountId);
+    });
+  },
   merge: mergeByField(FIELDS)
 };

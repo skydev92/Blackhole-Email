@@ -3,7 +3,7 @@ import { payloadKind } from "../payload-kind.js";
 const category = (row) => `CASE WHEN json_valid(${row}.payload) THEN json_extract(${row}.payload, '$.category') END`;
 const priority = (row) => `CASE WHEN json_valid(${row}.payload) THEN json_extract(${row}.payload, '$.isPriority') END`;
 
-export default payloadKind({
+const contact = payloadKind({
   kind: "contact",
   table: "contacts",
   key: "email",
@@ -22,3 +22,5 @@ export default payloadKind({
   write: (db, id, payload) => void db.prepare("INSERT OR REPLACE INTO contacts (email, domain, last_interaction_at, payload) VALUES (?, ?, ?, ?)").run(id, payload.domain, payload.lastInteractionAt, JSON.stringify(payload)),
   remove: () => {}
 });
+
+export default { ...contact, ready: (db, ids) => ids.filter((email) => db.prepare("SELECT 1 FROM contacts WHERE email = ?").get(email)) };

@@ -12,6 +12,7 @@ function partsOf(db, id) {
   return accountId === null ? null : { profileId, accountId, urlKey: rest.join("|") };
 }
 
+const canKeep = (db, parts) => Boolean(parts) && (!parts.profileId || Boolean(db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(parts.profileId)));
 const rowOf = (db, parts) => db.prepare("SELECT * FROM jobs WHERE profile_id = ? AND account_id = ? AND url_key = ?").get(parts.profileId, parts.accountId, parts.urlKey);
 
 export default {
@@ -30,7 +31,7 @@ export default {
   },
   apply: (db, id, fields) => {
     const parts = partsOf(db, id);
-    if (!parts || (parts.profileId && !db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(parts.profileId))) return false;
+    if (!canKeep(db, parts)) return false;
     const sent = COLUMNS.filter((column) => fields[column] !== undefined);
     const values = sent.map((column) => fields[column]);
     const row = rowOf(db, parts);
@@ -41,5 +42,6 @@ export default {
     const parts = partsOf(db, id);
     if (parts) db.prepare("DELETE FROM jobs WHERE profile_id = ? AND account_id = ? AND url_key = ?").run(parts.profileId, parts.accountId, parts.urlKey);
   },
+  ready: (db, ids) => ids.filter((id) => canKeep(db, partsOf(db, id))),
   merge: merge.newest
 };

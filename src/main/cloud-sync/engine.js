@@ -3,6 +3,7 @@ import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord, secre
 import { SecretNotReady, readySecrets } from "./secrets.js";
 
 const PAGE_RECORDS = 500;
+const SLICE_RECORDS = 100;
 const UPLOAD_RECORDS = 200;
 const UPLOAD_BYTES = 700 * 1024;
 const MOST_ROUNDS = 50;
@@ -26,6 +27,7 @@ const DELETED = { deleted: true };
 const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
 const isDeleted = (fields) => fields.deleted === true && Object.keys(fields).length === 1;
+const breathe = () => new Promise(setImmediate);
 const progressed = (sent, before) => sent.progress > before;
 
 export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onFirstMerge, onSignedOut }) {
@@ -64,11 +66,17 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     }
   }
 
+  function goOn() {
+    if (stopped) throw new Error("Cloud sync was turned off.");
+  }
+
   async function withSecrets(records, run) {
+    goOn();
     if (!secretKinds.length) return run();
     const texts = records.flatMap(secretsIn);
     for (let tries = 1; ; tries++) {
       await readySecrets(db, secretKinds.flatMap((kind) => kind.ciphers(db)), texts);
+      goOn();
       try {
         return run();
       } catch (err) {
@@ -157,7 +165,13 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     if (kind) integrate(kind, content, wire, found);
   }
 
-  function each(records, found, run) {
+  function parkFailed(wire) {
+    if (wire.deleted) return;
+    const { kind, id } = open(wire);
+    tracker.park({ kind, id, key: wire.key, version: wire.version, data: wire.data });
+  }
+
+  function each(records, found, run, onFail) {
     for (const wire of records) {
       db.exec("SAVEPOINT sync_record");
       try {
@@ -168,19 +182,33 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
         db.exec("RELEASE sync_record");
         if (err instanceof SecretNotReady) throw err;
         found.failed.push(err.message);
+        onFail?.(wire);
       }
     }
   }
 
-  function retryParked(found) {
-    const rows = tracker.parked().filter((row) => registry.get(row.kind));
-    if (!rows.length) return;
-    return withSecrets(rows, () => inTransaction(() => each(rows, found, (row) => integrate(registry.get(row.kind), open(row), row, found))));
+  async function inSlices(items, run) {
+    let from = 0;
+    while (from + SLICE_RECORDS < items.length) {
+      await run(items.slice(from, (from += SLICE_RECORDS)), false);
+      await breathe();
+    }
+    await run(items.slice(from), true);
+  }
+
+  async function retryParked(found) {
+    for (const kind of registry.all) {
+      await inSlices(tracker.parked(kind.kind), async (ids) => {
+        goOn();
+        const rows = (kind.ready?.(db, ids) ?? ids).map((id) => tracker.parkedRow(kind.kind, id));
+        if (rows.length) await withSecrets(rows, () => inTransaction(() => each(rows, found, (row) => integrate(kind, open(row), row, found))));
+      });
+    }
   }
 
   function receiveAll(records, found, { cursor = null } = {}) {
     return withSecrets(records, () => inTransaction(() => {
-      each(records, found, (wire) => receive(wire, found));
+      each(records, found, (wire) => receive(wire, found), parkFailed);
       if (cursor !== null) tracker.setCursor(cursor);
     }));
   }
@@ -189,23 +217,28 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     const waiting = registry.all.filter((kind) => !tracker.isMerged(kind));
     if (!onFirstMerge || !waiting.length || tracker.backedUp(registry)) return;
     if (waiting.some((kind) => kind.ids(db).length)) await onFirstMerge({ kinds: waiting.map((kind) => kind.kind) });
+    goOn();
     tracker.markBackedUp(registry);
   }
 
   async function download(found) {
+    let restarted = false;
     for (;;) {
       const after = tracker.cursor();
       const page = await client.records({ after, limit: PAGE_RECORDS });
-      if (page.last < after) {
+      goOn();
+      const last = Math.max(0, Number(page.last) || 0);
+      if (last < after && !restarted) {
+        restarted = true;
         tracker.reset(registry);
         unanswered.clear();
         continue;
       }
       if (page.records.length) await backUpBeforeFirstMerge();
-      await receiveAll(page.records, found, { cursor: page.last });
+      await inSlices(page.records, (records, done) => receiveAll(records, found, done ? { cursor: last } : {}));
       found.received += page.records.length;
       received += page.records.length;
-      if (!page.more || page.last <= after) return;
+      if (!page.more || last <= after) return;
     }
   }
 
@@ -289,6 +322,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       const flush = async () => {
         if (!chunk.length) return;
         const { results } = await client.postRecords(chunk.map(({ key, base, wireDelete, data }) => ({ key, base, deleted: wireDelete, ...(data ? { data } : {}) })));
+        goOn();
         if ((results ?? []).some((result) => result.status === "conflict")) await backUpBeforeFirstMerge();
         const byKey = new Map((results ?? []).map((result) => [result.key, result]));
         for (const item of chunk) await settle(item, byKey.get(item.key), found, sent, conflicts);
@@ -407,10 +441,12 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       } finally {
         if (found.applied) onApplied?.();
       }
+      goOn();
       tracker.markMerged(registry);
       succeeded(found, sent);
     } catch (err) {
-      failed(err);
+      if (stopped) setState("idle");
+      else failed(err);
     }
     answered = true;
     for (const resolve of firstAnswer.splice(0)) resolve();
