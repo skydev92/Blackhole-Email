@@ -52,3 +52,20 @@ Kind `conversation` syncs labels, a category the person chose, mute, set aside, 
 - Each field has its own time (`t` in the record). The newest wins per field; a tie goes to the larger value, so both devices pick the same one.
 - A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete, and it clears the item's times, so one that returns blank is not read as "everything cleared".
 - A snooze applies only from a mailbox it can come from, and a cleared snooze puts the conversation back where the provider has it.
+
+## Settings
+
+Kind `setting`, one record per setting, the newest change wins. Only settings the person chose count: a value equal to the app's default that this device never synced is not an edit, so a device that never touched a setting never overwrites another device's choice. `SYNCED_SETTINGS` and `DEVICE_SETTINGS` in `kinds/setting.js` list every key `createDefaultSettings` makes; a key in neither stays on the device.
+
+| Stays on the device | Why |
+| --- | --- |
+| text size, notifications (and which accounts), close button, badge, auto-update | The plan's list of device choices. |
+| Ollama address and options, AI sorting, event notes | The plan's list, and the same switch for event notes. |
+| AI provider, model, effort and the provider picked for each job step | They name an API key or a local model that is not synced. |
+| sign-in registrations, client secrets, saved-key flags | Secrets and sign-ins wait for E7. |
+| main, default and last-used account, Craigslist accounts | Local account ids. They sync with accounts in E7. |
+| mail kept, calendar time zone, send and apply pacing, auto-apply switches | Depend on the disk, the place or the machine, or can send mail. |
+
+## First merge
+
+The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.

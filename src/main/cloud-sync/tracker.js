@@ -6,6 +6,8 @@ const SIGNATURE_META = "kinds_signature";
 const TRIGGERS_META = "triggers_signature";
 const CURSOR_META = "cursor";
 const scannedMeta = (kind) => `scanned:${kind}`;
+const mergedMeta = (kind) => `merged:${kind}`;
+const BACKUP_META = "first_merge_backup";
 
 const TABLES = `
   CREATE TABLE IF NOT EXISTS sync_dirty (
@@ -150,6 +152,10 @@ export function createTracker({ db, inTransaction }) {
       void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, at, by, fields) VALUES (?, ?, ?, ?, ?, ?, ?)").run(kind, id, key, version, at, by, JSON.stringify(fields)),
     parked: () => db.prepare("SELECT kind, id, key, version, at, by, fields FROM sync_waiting ORDER BY kind, id").all().map((row) => ({ ...row, fields: JSON.parse(row.fields) })),
     unpark: (kind, id) => void db.prepare("DELETE FROM sync_waiting WHERE kind = ? AND id = ?").run(kind, id),
+    isMerged: (kind) => get(mergedMeta(kind.kind)) === String(kind.version),
+    markMerged: (registry) => registry.all.forEach((kind) => set(mergedMeta(kind.kind), kind.version)),
+    backedUp: (registry) => get(BACKUP_META) === registry.signature,
+    markBackedUp: (registry) => set(BACKUP_META, registry.signature),
     countRecords: (kind) => db.prepare("SELECT count(*) AS n FROM sync_records WHERE kind = ? AND deleted = 0").get(kind).n
   };
 }

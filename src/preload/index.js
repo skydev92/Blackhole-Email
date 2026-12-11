@@ -162,6 +162,7 @@ const shared = {
   cloudBackupEnable: (input) => ipcRenderer.invoke("cloud-backup:enable", input),
   cloudBackupNow: () => ipcRenderer.invoke("cloud-backup:backup-now"),
   cloudBackupSyncNow: () => ipcRenderer.invoke("cloud-backup:sync-now"),
+  cloudBackupDismissFirstMerge: () => ipcRenderer.invoke("cloud-backup:dismiss-first-merge"),
   cloudBackupRemoveDevice: (deviceId) => ipcRenderer.invoke("cloud-backup:remove-device", deviceId),
   cloudBackupMakeBackupDevice: () => ipcRenderer.invoke("cloud-backup:make-backup-device"),
   cloudBackupRecoveryKey: () => ipcRenderer.invoke("cloud-backup:show-recovery-key"),

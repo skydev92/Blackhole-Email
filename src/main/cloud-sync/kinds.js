@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { merge } from "./merge.js";
 import conversation from "./kinds/conversation.js";
+import setting from "./kinds/setting.js";
 
 export { merge };
 
@@ -8,7 +9,7 @@ const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
 
-export const KINDS = [conversation];
+export const KINDS = [conversation, setting];
 
 function checkSource(kind, source) {
   const where = `The sync kind “${kind}”`;

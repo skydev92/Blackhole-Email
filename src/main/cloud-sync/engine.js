@@ -23,7 +23,7 @@ const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
 const progressed = (sent, before) => sent.progress > before;
 
-export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onSignedOut }) {
+export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onFirstMerge, onSignedOut }) {
   let running = null;
   let timer = null;
   let stopped = false;
@@ -70,7 +70,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     let result = content.fields;
     if (pending && localHash !== remoteHash) {
       const entry = tracker.dirtyEntry(kind.kind, content.id);
-      result = kind.merge({ fields: local, at: entry?.at ?? "", by: deviceId }, { fields: content.fields, at: content.at, by: content.by });
+      result = tracker.isMerged(kind) ? kind.merge({ fields: local, at: entry?.at ?? "", by: deviceId }, { fields: content.fields, at: content.at, by: content.by }) : content.fields;
     }
     if (fieldsHash(result) !== localHash && kind.apply(db, content.id, result) === false) {
       tracker.park({ kind: kind.kind, id: content.id, key, version, at: content.at, by: content.by, fields: content.fields });
@@ -139,6 +139,13 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     });
   }
 
+  async function backUpBeforeFirstMerge() {
+    const waiting = registry.all.filter((kind) => !tracker.isMerged(kind));
+    if (!onFirstMerge || !waiting.length || tracker.backedUp(registry)) return;
+    if (waiting.some((kind) => kind.ids(db).length)) await onFirstMerge({ kinds: waiting.map((kind) => kind.kind) });
+    tracker.markBackedUp(registry);
+  }
+
   async function download(found) {
     for (;;) {
       const after = tracker.cursor();
@@ -148,6 +155,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
         unanswered.clear();
         continue;
       }
+      if (page.records.length) await backUpBeforeFirstMerge();
       receiveAll(page.records, found, { cursor: page.last });
       found.received += page.records.length;
       if (!page.more || page.last <= after) return;
@@ -230,6 +238,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       const flush = async () => {
         if (!chunk.length) return;
         const { results } = await client.postRecords(chunk.map(({ key, base, deleted, data }) => ({ key, base, deleted, ...(data ? { data } : {}) })));
+        if ((results ?? []).some((result) => result.status === "conflict")) await backUpBeforeFirstMerge();
         const byKey = new Map((results ?? []).map((result) => [result.key, result]));
         for (const item of chunk) settle(item, byKey.get(item.key), found, sent, conflicts);
         chunk = [];
@@ -299,6 +308,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       await download(found);
       retryParked(found);
       if (at() >= fullUntil) await uploadUnlessFull(found, sent);
+      tracker.markMerged(registry);
       succeeded(found, sent);
       if (found.applied) onApplied?.();
     } catch (err) {
