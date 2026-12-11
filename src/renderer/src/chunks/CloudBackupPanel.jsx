@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Cloud, Copy, KeyRound, Laptop, Monitor, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Cloud, Copy, KeyRound, Laptop, Monitor, RefreshCw, Sparkles } from "lucide-react";
 import React from "react";
 import {
   AppButton,
@@ -35,6 +35,7 @@ const PROVIDER_LABELS = {
   NOTE_CLASS = "text-[11px] text-muted-foreground",
   BADGE_CLASS = "inline-flex h-[18px] shrink-0 items-center rounded-md px-1.5 text-[11px] font-semibold",
   ALERT_CLASS = "flex items-start gap-2 rounded-lg px-3 py-2 text-[11px]",
+  INPUT_CLASS = "field h-9 w-full rounded-lg bg-card px-3 font-mono text-xs uppercase",
   LINK_BUTTON_CLASS =
     "w-fit rounded-sm text-[11px] font-semibold underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   TONE_CLASSES = {
@@ -111,6 +112,52 @@ function Intro() {
   );
 }
 
+function RecoveryKeyEntry({ backup, email, onCancel }) {
+  const [value, setValue] = React.useState(""),
+    joining = backup.busy === "enable",
+    submit = (event) => {
+      event.preventDefault();
+      backup.run("enable", () => centralControlApi.cloudBackupEnable({ recoveryKey: value }), "Cloud sync couldn’t be turned on.");
+    };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
+      <div className="flex items-start gap-2">
+        <KeyRound aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-primary" />
+        <div className="min-w-0">
+          <h4 className="text-xs font-semibold text-foreground">Enter your recovery key</h4>
+          <p className={NOTE_CLASS + " mt-0.5"}>
+            {"Cloud sync is already on for "}
+            <span translate="no">{email}</span>
+            {", but this device doesn’t have its key. Enter the recovery key you saved on your other device. You sign in once more to finish."}
+          </p>
+        </div>
+      </div>
+      <input
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder="XXXX-XXXX-XXXX-…"
+        aria-label="Recovery key"
+        autoComplete="off"
+        spellCheck={false}
+        autoFocus={true}
+        disabled={joining}
+        className={INPUT_CLASS}
+      />
+      <div className="flex items-center gap-2">
+        <AppButton type="submit" size="sm" disabled={joining || !value.trim()}>
+          {joining ? <Spinner size={14} tone="current" /> : null}
+          {joining ? "Joining…" : "Join"}
+        </AppButton>
+        {!joining && (
+          <AppButton type="button" size="sm" variant="ghost" onClick={onCancel}>
+            Cancel
+          </AppButton>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function TurnOn({ status, backup }) {
   const accounts = useAppStore((s) => s.accounts),
     mainAccountId = useAppStore((s) => s.settings.mainAccountId),
@@ -118,6 +165,7 @@ function TurnOn({ status, backup }) {
     main = resolveMainMailAccount(accounts, mainAccountId),
     family = main?.authMode === "oauth" ? MAIN_PROVIDER_FAMILIES[main.provider] : null,
     [signedIn, setSignedIn] = React.useState(false),
+    [needsKey, setNeedsKey] = React.useState(false),
     cancelled = React.useRef(false),
     enabling = backup.busy === "enable";
   React.useEffect(() => centralControlApi.onSignInAuthorized?.(() => setSignedIn(true)), []);
@@ -126,6 +174,7 @@ function TurnOn({ status, backup }) {
     setSignedIn(false);
     const done = await backup.run("enable", () => centralControlApi.cloudBackupEnable(), "Cloud sync couldn’t be turned on.");
     if (!done && cancelled.current) backup.clearError();
+    if (done?.needsRecoveryKey) setNeedsKey(true);
   };
   return (
     <section aria-labelledby="cloud-backup-main" className={CARD_CLASS}>
@@ -149,7 +198,7 @@ function TurnOn({ status, backup }) {
             <p className={NOTE_CLASS}>Nothing leaves this device.</p>
           )}
         </div>
-        {family && !enabling && (
+        {family && !enabling && !needsKey && (
           <AppButton size="sm" onClick={turnOn}>
             Turn on
           </AppButton>
@@ -169,6 +218,7 @@ function TurnOn({ status, backup }) {
           </button>
         </div>
       )}
+      {needsKey && <RecoveryKeyEntry backup={backup} email={main?.email} onCancel={() => setNeedsKey(false)} />}
       {enabling && (
         <div role="status" className="flex flex-col items-center gap-1 text-center text-[11px] text-muted-foreground">
           <span className="flex items-center gap-1.5">
@@ -191,7 +241,7 @@ function TurnOn({ status, backup }) {
           )}
         </div>
       )}
-      {status.email && !status.enabled && (
+      {status.email && !status.enabled && !needsKey && (
         <p className={NOTE_CLASS}>
           {"The cloud copy for "}
           <span translate="no">{status.email}</span>
@@ -301,6 +351,44 @@ function describeSync(sync, syncing) {
   return { tone: "ok", title: "Your devices are in sync", text: since };
 }
 
+function AiSavings({ count }) {
+  return (
+    <p className="flex items-start gap-2 rounded-lg bg-success-soft px-3 py-2 text-[11px] text-success-soft-foreground">
+      <Sparkles aria-hidden="true" className="mt-px size-3 shrink-0" />
+      <span className="min-w-0">
+        <b className="font-semibold">{`Other devices have already sorted ${count.toLocaleString()} ${count === 1 ? "email" : "emails"} for this one.`}</b>{" "}
+        This device didn’t have to.
+      </span>
+    </p>
+  );
+}
+
+function FirstMerge({ merge, backup }) {
+  const [hidden, setHidden] = React.useState(false),
+    dismiss = async () => {
+      setHidden(true);
+      await backup.run("dismiss", () => centralControlApi.cloudBackupDismissFirstMerge?.(), "That couldn’t be done.");
+    };
+  if (hidden) return null;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg bg-secondary px-3 py-2.5 text-[11px] text-foreground">
+      <span>
+        <b className="block text-xs">This device was joined to your cloud copy.</b>
+        {"Where both had the same item, the cloud copy was used. Nothing on this device was deleted. A backup of this device’s data from before is saved here"}
+        {merge.backupFile ? ":" : "."}
+        {merge.backupFile && (
+          <code className="mt-1 block break-all font-mono select-all" translate="no">
+            {merge.backupFile}
+          </code>
+        )}
+      </span>
+      <AppButton size="sm" variant="outline" className="w-fit" disabled={backup.busy !== null} onClick={dismiss}>
+        Got it
+      </AppButton>
+    </div>
+  );
+}
+
 function SyncCard({ status, backup }) {
   const sync = status.sync ?? {},
     signedOut = sync.state === "signed-out",
@@ -353,6 +441,8 @@ function SyncCard({ status, backup }) {
         </Fact>
         <Fact label="Key kept in">{KEY_LOCATION_LABELS[status.keyLocation] ?? "Unknown"}</Fact>
       </dl>
+      {sync.aiFromOthers > 0 && <AiSavings count={sync.aiFromOthers} />}
+      {sync.firstMerge && <FirstMerge merge={sync.firstMerge} backup={backup} />}
     </section>
   );
 }
@@ -421,7 +511,71 @@ function BackupCard({ status, backup }) {
   );
 }
 
+function RemoveDeviceDialog({ device, onClose, backup }) {
+  const [error, setError] = React.useState(null),
+    [working, setWorking] = React.useState(false),
+    close = () => {
+      if (working) return;
+      setError(null);
+      onClose();
+    },
+    remove = async () => {
+      setWorking(true);
+      setError(null);
+      try {
+        backup.apply(await centralControlApi.cloudBackupRemoveDevice(device.id));
+        onClose();
+      } catch (err) {
+        setError(getIpcErrorMessage(err, "That device couldn’t be removed."));
+      } finally {
+        setWorking(false);
+      }
+    };
+  return (
+    <DialogRoot open={Boolean(device)} onOpenChange={(next) => !next && close()}>
+      <AppDialogContent hideClose={true} className="max-w-sm rounded-[24px] p-5">
+        <DialogHeader>
+          <DialogTitle className="text-[16px] text-pretty">
+            {"Remove "}
+            <span translate="no">{device?.name}</span>?
+          </DialogTitle>
+          <DialogDescription className="text-[13px] text-pretty">
+            It stops getting new data from your other devices. It does not erase anything: its mail, settings and data stay
+            on it. It can join again by signing in to cloud sync.
+            {device?.backup ? " It is the backup device. Until you choose another, no device makes backups." : ""}
+          </DialogDescription>
+        </DialogHeader>
+        {error && (
+          <div className="mt-3">
+            <Problem>{error}</Problem>
+          </div>
+        )}
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={working}
+            onClick={close}
+            className="pressable h-8 rounded-full px-3.5 text-xs font-semibold text-foreground hover:bg-secondary cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            autoFocus={true}
+            disabled={working}
+            onClick={remove}
+            className="pressable flex h-8 items-center gap-1.5 rounded-full bg-destructive px-3.5 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {working ? <Spinner size={14} tone="current" /> : null}Remove device
+          </button>
+        </div>
+      </AppDialogContent>
+    </DialogRoot>
+  );
+}
+
 function Devices({ devices, backup }) {
+  const [removing, setRemoving] = React.useState(null);
   return (
     <section aria-label="Devices" className="flex flex-col gap-1.5">
       <span className="text-xs font-bold text-foreground">Your devices</span>
@@ -452,10 +606,23 @@ function Devices({ devices, backup }) {
                     .join(" · ")}
                 </span>
               </span>
+              {!device.current && (
+                <AppButton
+                  size="sm"
+                  variant="ghost"
+                  className="shrink-0 text-destructive hover:text-destructive"
+                  disabled={backup.busy !== null}
+                  aria-label={`Remove ${device.name}`}
+                  onClick={() => setRemoving(device)}
+                >
+                  Remove
+                </AppButton>
+              )}
             </li>
           );
         })}
       </ul>
+      <RemoveDeviceDialog key={removing?.id} device={removing} onClose={() => setRemoving(null)} backup={backup} />
     </section>
   );
 }
