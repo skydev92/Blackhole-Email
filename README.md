@@ -211,7 +211,7 @@ UI libraries come from npm at the versions that shipped: React 19.3.1, radix-ui 
 
 ### Commands
 
-Building needs Node.js 24 or later.
+Building needs Node.js 24 or later. `vite` is pinned to 7 because Vite 8 bundles with Rolldown, which lays out the output differently.
 
 ```bash
 npm ci
@@ -269,12 +269,6 @@ Do not use `electron-vite dev`: even with `--rendererOnly` it starts Electron on
 
 - `verify-against-app.sh` compares the packaged app with the installed one: main process (same code after renaming locals), date-holidays chunk, preload, `package.json`, every `node_modules` file, Info.plist, entitlements, bundle id, update feed and icon.
 - `ui-harness/check.sh` runs the installed app's UI and the built UI side by side in Electron, on sample data in a private folder under `.harness/ui/` (never your real data folder), takes 20 screenshots of each (inbox, home, calendar, AI agents, all settings tabs, compose, command menu, dark mode) and compares them pixel by pixel. `TOLERANCE` (default 60 pixels) absorbs one inbox view whose hover fade varies between runs.
-
-### Pinned versions
-
-`package-lock.json` holds the exact versions that shipped in 3.4.1, including nested ones. Use `npm ci` to keep them. `npm install` or `npm update` may move to newer versions inside the `^` ranges, and the app will then differ from 3.4.1.
-
-`vite` is pinned to 7 because Vite 8 bundles with Rolldown, which lays out the output differently.
 
 ## License
 
