@@ -1,4 +1,4 @@
-import { VaultError } from "../cloud-backup/vault-client.js";
+import { VaultError, saysNoSync } from "../cloud-backup/vault-client.js";
 import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord, secretHash } from "./record.js";
 import { SecretNotReady, readySecrets } from "./secrets.js";
 import { downloaded } from "./waking.js";
@@ -25,7 +25,6 @@ const LAST_SYNCED = "last_synced_at";
 const AI_FROM_OTHERS = "ai_from_others";
 const DELETED = { deleted: true };
 
-const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
 const isDeleted = (fields) => fields.deleted === true && Object.keys(fields).length === 1;
 const breathe = () => new Promise(setImmediate);
@@ -355,7 +354,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
 
   function failed(err) {
     if (!(err instanceof VaultError)) return setState("idle", err.message);
-    if (NO_SYNC_STATUSES.has(err.status)) {
+    if (saysNoSync(err, serverWorked || lastSyncedAt !== null)) {
       serverWorked = false;
       downSince = null;
       tracker.meta.set(SERVER_HAS_SYNC, "0");

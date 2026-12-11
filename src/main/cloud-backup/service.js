@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BackupFormatError, backupKeyFromRecoveryKey, newBackupKey, openSnapshot, recoveryKeyOf, sealSnapshot } from "./format.js";
 import { GOOGLE_FOLDER_SCOPE, KeyStoreError, MICROSOFT_FOLDER_SCOPE, googleDriveKeyStore, keyDocument, onedriveKeyStore, parseKeyDocument } from "./keystore.js";
 import { KEY_META, STATE_META, exportPayload, fingerprint, importPayload } from "./snapshot.js";
-import { VaultConflict, VaultError, createVaultClient } from "./vault-client.js";
+import { VaultConflict, VaultError, createVaultClient, saysNoSync } from "./vault-client.js";
 import { hostAccounts } from "../cloud-sync/accounts.js";
 import { createSyncEngine } from "../cloud-sync/engine.js";
 import { KINDS, createKindRegistry } from "../cloud-sync/kinds.js";
@@ -228,7 +228,7 @@ export function createCloudBackup(deps) {
       const { records, last } = await client.records({ after: 0, limit: 50 });
       return last > 0 ? (records.find((record) => record.data) ?? {}) : null;
     } catch (err) {
-      if (err instanceof VaultError && (err.status === 404 || err.status === 503)) return null;
+      if (saysNoSync(err, false)) return null;
       throw err;
     }
   }

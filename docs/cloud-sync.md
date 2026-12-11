@@ -53,7 +53,8 @@ defineKind({
 - A delete is sent only for an item this device synced before. A kind whose local items are empty while more than 5 synced items are known sends no deletes.
 - A local edit made while the other device deleted the item survives and is sent again.
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
-- No server, or a server without sync routes (404 or 503), leaves the app as it was: state `unsupported`, retried every 30 minutes. `holdAiMs()` is 10 minutes at most, and only after a network error from a server that has answered before.
+- Only JMS can say that it has no sync (`saysNoSync` in `cloud-backup/vault-client.js`): a 503 with the code `SYNC_DISABLED`, or a 404 without JMS's JSON error from a server that never answered sync before. The app then works as it did before sync: state `unsupported`, retried every 30 minutes. Sync, snoozes and the AI all go by that state.
+- Any other 404 or 503 comes from something in between and is an outage, like a 500 or no network: state `offline`, retried every minute. `holdAiMs()` is 10 minutes at most, and only in an outage of a server that has answered before.
 
 ## One key for a vault
 
