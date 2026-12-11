@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Cloud, Copy, KeyRound, Laptop, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Cloud, Copy, KeyRound, Laptop, Monitor, RefreshCw } from "lucide-react";
 import React from "react";
 import {
   AppButton,
@@ -21,12 +21,14 @@ const PROVIDER_LABELS = {
     "microsoft-personal": "Microsoft",
     "microsoft-work": "Microsoft work or school",
   },
+  PLATFORM_LABELS = { darwin: "Mac", win32: "Windows", linux: "Linux" },
   KEY_LOCATION_LABELS = {
     "google-appdata": "Your Google Drive app folder, which only Blackhole Email can see",
     "onedrive-approot": "Your OneDrive app folder, which only Blackhole Email can see",
     "recovery-only": "Your recovery key only",
   },
   MAIN_PROVIDER_FAMILIES = { gmail: "Google", outlook: "Microsoft" },
+  STALE_BACKUP_MS = 3 * 24 * 60 * 60 * 1000,
   RECOVERY_KEY_NOTE =
     "The recovery key is your sync key written in groups of four letters and digits, with a last group that checks for typing mistakes. Keep it somewhere safe, such as a password manager or a printout. Anyone with it can read your synced data and backup, and without it a new device can’t join on a work or school Microsoft account or if the app folder is lost.",
   CARD_CLASS = "flex flex-col gap-3 rounded-xl border border-border bg-secondary/20 p-4",
@@ -34,7 +36,12 @@ const PROVIDER_LABELS = {
   BADGE_CLASS = "inline-flex h-[18px] shrink-0 items-center rounded-md px-1.5 text-[11px] font-semibold",
   ALERT_CLASS = "flex items-start gap-2 rounded-lg px-3 py-2 text-[11px]",
   LINK_BUTTON_CLASS =
-    "w-fit rounded-sm text-[11px] font-semibold underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "w-fit rounded-sm text-[11px] font-semibold underline-offset-2 hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+  TONE_CLASSES = {
+    ok: "bg-success-soft text-success-soft-foreground",
+    warning: "bg-warning-soft text-warning-soft-foreground",
+    info: "bg-secondary text-muted-foreground",
+  };
 
 function useCloudBackup() {
   const [status, setStatus] = React.useState(null),
@@ -252,30 +259,202 @@ function RecoveryKey({ backup, mustSave }) {
   );
 }
 
-function Devices({ devices }) {
+function describeSync(sync, syncing) {
+  const since = sync.lastSyncedAt ? `Last synced ${formatRelativeTime(sync.lastSyncedAt)}.` : "";
+  if (syncing || sync.state === "syncing") {
+    return { tone: "info", title: "Syncing…", text: "Your devices are catching up.", spinning: true };
+  }
+  if (sync.state === "offline") {
+    return {
+      tone: "warning",
+      title: "Can’t reach Blackhole cloud",
+      text: `Your changes wait on this device and are sent when it is back. ${since}`.trim(),
+    };
+  }
+  if (sync.state === "signed-out") {
+    return {
+      tone: "warning",
+      title: "Signed out of cloud sync",
+      text: "Your sign-in has expired, so nothing is syncing. Sign in again to carry on. Nothing on this device is lost.",
+    };
+  }
+  if (sync.state === "full") {
+    return {
+      tone: "warning",
+      title: "Blackhole cloud is full",
+      text: `There is no room for new changes. They stay on this device and nothing is lost. ${since}`.trim(),
+    };
+  }
+  if (sync.state === "unsupported") {
+    return {
+      tone: "info",
+      title: "Sync isn’t ready yet",
+      text: "Blackhole cloud hasn’t been updated for sync yet. Nothing is wrong on this device. Your data stays here, and sync starts by itself when it is ready.",
+    };
+  }
+  if (sync.error) {
+    return { tone: "warning", title: "Some items didn’t sync", text: sync.error };
+  }
+  if (!sync.lastSyncedAt) {
+    return { tone: "info", title: "Waiting for the first sync", text: "It starts on its own. Sync now starts it at once." };
+  }
+  return { tone: "ok", title: "Your devices are in sync", text: since };
+}
+
+function SyncCard({ status, backup }) {
+  const sync = status.sync ?? {},
+    signedOut = sync.state === "signed-out",
+    syncing = backup.busy === "sync" || sync.state === "syncing",
+    words = describeSync(sync, syncing),
+    signInAgain = () =>
+      backup.run(
+        "sign-in-again",
+        async () => {
+          await centralControlApi.cloudBackupDisable({ deleteCloudCopy: false });
+          return centralControlApi.cloudBackupEnable();
+        },
+        "Cloud sync couldn’t sign in again.",
+      );
+  return (
+    <section aria-labelledby="cloud-sync-on" className={CARD_CLASS}>
+      <div className="flex items-center gap-3">
+        <span className={`flex size-8 shrink-0 items-center justify-center rounded-full ${TONE_CLASSES[words.tone]}`}>
+          {words.spinning ? (
+            <Spinner size={16} />
+          ) : words.tone === "ok" ? (
+            <Check aria-hidden="true" className="size-4" />
+          ) : words.tone === "warning" ? (
+            <AlertTriangle aria-hidden="true" className="size-4" />
+          ) : (
+            <Cloud aria-hidden="true" className="size-4" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1" role="status">
+          <h3 id="cloud-sync-on" className="text-sm font-semibold text-foreground">
+            {words.title}
+          </h3>
+          <p className={NOTE_CLASS}>{words.text}</p>
+        </div>
+        {signedOut ? (
+          <AppButton size="sm" disabled={backup.busy !== null} onClick={signInAgain}>
+            {backup.busy === "sign-in-again" ? <Spinner size={14} tone="current" /> : null}Sign in again
+          </AppButton>
+        ) : (
+          <AppButton size="sm" variant="outline" disabled={backup.busy !== null || syncing} onClick={() => backup.run("sync", () => centralControlApi.cloudBackupSyncNow(), "Sync couldn’t run.")}>
+            {syncing ? <Spinner size={14} tone="current" /> : <RefreshCw aria-hidden="true" />}
+            {syncing ? "Syncing…" : "Sync now"}
+          </AppButton>
+        )}
+      </div>
+      <dl className="flex flex-col gap-1.5 border-t border-border pt-3">
+        <Fact label="Syncs for">
+          <span translate="no">{status.email}</span>
+          {status.provider ? ` (${PROVIDER_LABELS[status.provider] ?? status.provider})` : ""}
+        </Fact>
+        <Fact label="Key kept in">{KEY_LOCATION_LABELS[status.keyLocation] ?? "Unknown"}</Fact>
+      </dl>
+    </section>
+  );
+}
+
+function BackupCard({ status, backup }) {
+  const sync = status.sync ?? {},
+    owner = sync.role !== "member",
+    lastAt = status.lastBackupAt,
+    stale = !owner && lastAt && Date.now() - Date.parse(lastAt) > STALE_BACKUP_MS,
+    backingUp = backup.busy === "backup",
+    taking = backup.busy === "make-backup-device",
+    last = lastAt ? (
+      <span title={new Date(lastAt).toLocaleString()}>
+        {formatRelativeTime(lastAt)}
+        {owner && status.lastSizeBytes ? `, ${formatFileSize(status.lastSizeBytes)}` : ""}
+      </span>
+    ) : (
+      "Not yet"
+    ),
+    takeOver = () =>
+      backup.run("make-backup-device", () => centralControlApi.cloudBackupMakeBackupDevice(), "This device couldn’t become the backup device.");
+  return (
+    <section aria-labelledby="cloud-sync-backup" className={CARD_CLASS}>
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 id="cloud-sync-backup" className="text-sm font-semibold text-foreground">
+            {owner ? "This is the backup device" : "Another device makes the backups"}
+          </h3>
+          <p className={NOTE_CLASS}>
+            {owner
+              ? "It saves a full backup a couple of minutes after changes settle, and at least once a day."
+              : "Only one device at a time makes backups. If you choose this one, the other stops."}
+          </p>
+        </div>
+        {owner ? (
+          <AppButton
+            size="sm"
+            variant="outline"
+            disabled={backup.busy !== null || sync.state === "signed-out"}
+            onClick={() => backup.run("backup", () => centralControlApi.cloudBackupNow(), "The backup couldn’t be made.")}
+          >
+            {backingUp ? <Spinner size={14} tone="current" /> : <RefreshCw aria-hidden="true" />}
+            {backingUp ? "Backing up…" : "Back up now"}
+          </AppButton>
+        ) : (
+          !stale && (
+            <AppButton size="sm" variant="outline" disabled={backup.busy !== null} onClick={takeOver}>
+              {taking ? <Spinner size={14} tone="current" /> : null}Make this the backup device
+            </AppButton>
+          )
+        )}
+      </div>
+      <dl className="flex flex-col gap-1.5 border-t border-border pt-3">
+        <Fact label="Last backup">{last}</Fact>
+      </dl>
+      {stale && (
+        <div className="flex flex-col gap-2">
+          <Problem tone="warning">{`No device has backed up since ${new Date(lastAt).toLocaleDateString(void 0, { month: "long", day: "numeric" })}.`}</Problem>
+          <AppButton size="sm" className="w-fit" disabled={backup.busy !== null} onClick={takeOver}>
+            {taking ? <Spinner size={14} tone="current" /> : null}Make this the backup device
+          </AppButton>
+        </div>
+      )}
+      {sync.state !== "signed-out" && status.lastError && <Problem>{status.lastError}</Problem>}
+    </section>
+  );
+}
+
+function Devices({ devices, backup }) {
   return (
     <section aria-label="Devices" className="flex flex-col gap-1.5">
       <span className="text-xs font-bold text-foreground">Your devices</span>
       <ul className="flex flex-col gap-1.5">
-        {devices.map((device) => (
-          <li
-            key={device.id}
-            className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs"
-          >
-            <Laptop aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1">
-              <span translate="no" className="block truncate font-medium text-foreground">
-                {device.name}
+        {devices.map((device) => {
+          const DeviceIcon = device.platform === "win32" ? Monitor : Laptop;
+          return (
+            <li
+              key={device.id}
+              className="flex items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+            >
+              <DeviceIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span translate="no" className="truncate font-medium text-foreground">
+                    {device.name}
+                  </span>
+                  {device.current && <span className={`${BADGE_CLASS} bg-accent text-accent-foreground`}>This device</span>}
+                  {device.backup && <span className={`${BADGE_CLASS} bg-success-soft text-success-soft-foreground`}>Backup device</span>}
+                </span>
+                <span className={NOTE_CLASS}>
+                  {[
+                    PLATFORM_LABELS[device.platform] ?? device.platform,
+                    device.appVersion ? `Version ${device.appVersion}` : null,
+                    device.current ? "Active now" : device.lastSeenAt ? `Last seen ${formatRelativeTime(device.lastSeenAt)}` : "Not seen yet",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
               </span>
-              <span className={NOTE_CLASS}>
-                {device.lastSeenAt ? `Last seen ${formatRelativeTime(device.lastSeenAt)}` : "Not seen yet"}
-              </span>
-            </span>
-            {device.current && (
-              <span className={`${BADGE_CLASS} bg-accent text-accent-foreground`}>This device</span>
-            )}
-          </li>
-        ))}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -392,59 +571,14 @@ function TurnOffDialog({ open, onClose, backup, email }) {
 
 function TurnedOn({ status, backup }) {
   const [turningOff, setTurningOff] = React.useState(false),
-    failed = status.state === "error",
-    mustSave = status.keyLocation === "recovery-only",
-    backingUp = backup.busy === "backup";
+    devices = status.sync?.devices?.length ? status.sync.devices : (status.devices ?? []),
+    mustSave = status.keyLocation === "recovery-only";
   return (
     <div className="flex flex-col gap-4">
-      <section aria-labelledby="cloud-backup-on" className={CARD_CLASS}>
-        <div className="flex items-center gap-3">
-          <span
-            className={`flex size-8 shrink-0 items-center justify-center rounded-full ${failed ? "bg-warning-soft text-warning-soft-foreground" : "bg-success-soft text-success-soft-foreground"}`}
-          >
-            {failed ? (
-              <AlertTriangle aria-hidden="true" className="size-4" />
-            ) : (
-              <Check aria-hidden="true" className="size-4" />
-            )}
-          </span>
-          <div className="min-w-0 flex-1">
-            <h3 id="cloud-backup-on" className="text-sm font-semibold text-foreground">
-              {failed ? "Backup needs attention" : "Cloud sync is on"}
-            </h3>
-            <p className={NOTE_CLASS}>Changes are backed up a couple of minutes after they settle, and at least once a day.</p>
-          </div>
-          <AppButton
-            size="sm"
-            variant="outline"
-            disabled={backup.busy !== null}
-            onClick={() => backup.run("backup", () => centralControlApi.cloudBackupNow(), "The backup couldn’t be made.")}
-          >
-            {backingUp ? <Spinner size={14} tone="current" /> : <RefreshCw aria-hidden="true" />}
-            {backingUp ? "Backing up…" : "Back up now"}
-          </AppButton>
-        </div>
-        <dl className="flex flex-col gap-1.5 border-t border-border pt-3">
-          <Fact label="Backs up for">
-            <span translate="no">{status.email}</span>
-            {status.provider ? ` (${PROVIDER_LABELS[status.provider] ?? status.provider})` : ""}
-          </Fact>
-          <Fact label="Last backup">
-            {status.lastBackupAt ? (
-              <span title={new Date(status.lastBackupAt).toLocaleString()}>
-                {formatRelativeTime(status.lastBackupAt)}
-                {status.lastSizeBytes ? `, ${formatFileSize(status.lastSizeBytes)}` : ""}
-              </span>
-            ) : (
-              "Not yet"
-            )}
-          </Fact>
-          <Fact label="Key kept in">{KEY_LOCATION_LABELS[status.keyLocation] ?? "Unknown"}</Fact>
-        </dl>
-        {status.lastError && <Problem>{status.lastError}</Problem>}
-      </section>
+      <SyncCard status={status} backup={backup} />
+      {devices.length > 0 && <Devices devices={devices} backup={backup} />}
+      <BackupCard status={status} backup={backup} />
       <RecoveryKey backup={backup} mustSave={mustSave} />
-      {status.devices?.length > 0 && <Devices devices={status.devices} />}
       <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
         <p className={NOTE_CLASS}>Turning off stops this device syncing. You choose whether the cloud copy stays.</p>
         <AppButton
