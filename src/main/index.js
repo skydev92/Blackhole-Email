@@ -2567,10 +2567,10 @@ const VAULT_SCRIPT = [
   "[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password)))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
   "exit 3}"
 ].join(";");
+const WINDOWS_POWERSHELL = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 async function readSignInWithPowerShell(script, input) {
-  const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const result = await runCommand(
-    { file: powershell, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
+    { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], env: {} },
     [],
     { input, timeoutMs: SIGN_IN_TIMEOUT_MS }
   );
@@ -4580,6 +4580,9 @@ const FIRST_LOOK_MS = 3e4;
 const LOOK_EVERY_MS = 4 * 36e5;
 const DUE_CHECK_MS = 30 * 6e4;
 const PROGRESS_EVERY_MS = 500;
+function offerKey(found) {
+  return JSON.stringify([found.version, found.files.map((file) => file.sha512).sort()]);
+}
 class AppUpdates {
   constructor(options) {
     this.options = options;
@@ -4602,6 +4605,8 @@ class AppUpdates {
   progressToldAt = -Infinity;
   reopen = false;
   held = false;
+  refused = null;
+  restarting = false;
   timers = [];
   get current() {
     return this.status;
@@ -4638,21 +4643,46 @@ class AppUpdates {
     await this.looking;
     return this.status;
   }
-  /** Downloads the version found: by itself, or Download with automatic downloads off. */
-  async download() {
+  /** Downloads the version found: by itself, or when the user asks (`byHand`). */
+  async download(byHand = false) {
     const found = this.found;
     if (!found || this.status.unsupported || this.status.state === "ready") return this.status;
+    if (byHand) this.refused = null;
+    else if (this.refusedStill(found)) return this.status;
     this.fetching ??= this.fetchNow(found).finally(() => {
       this.fetching = null;
     });
     await this.fetching;
     return this.status;
   }
-  /** Restart Now: the app quits as Quit does, installs what was downloaded and opens again. */
-  restart() {
-    if (this.status.state !== "ready") return;
+  /** Restart Now: the app quits as Quit does, installs what was downloaded and opens again; when the update is refused it stays open and says why. */
+  async restart() {
+    if (this.status.state !== "ready" || this.restarting) return;
+    const verify = this.engineMade?.verify;
+    if (verify && this.found) {
+      this.restarting = true;
+      try {
+        await verify(this.found.version);
+      } catch (err) {
+        if (err?.code !== "ERR_UPDATE_NOT_SIGNED") throw err;
+        this.refuse(this.found, err);
+        return;
+      } finally {
+        this.restarting = false;
+      }
+      if (this.status.state !== "ready") return;
+    }
     this.reopen = true;
     this.options.quit();
+  }
+  refusedStill(found) {
+    return this.refused !== null && this.refused.key === offerKey(found);
+  }
+  refuse(found, err) {
+    const message = describeUpdateError(err, true);
+    console.warn(`[update] ${found.version} was refused: ${message}`);
+    this.refused = { key: offerKey(found), message };
+    this.set({ state: "available", downloaded: void 0, size: void 0, error: message });
   }
   /** Windows or macOS is shutting down, which could stop an installer halfway: what's downloaded waits for the next quit. */
   hold() {
@@ -4668,8 +4698,14 @@ class AppUpdates {
     const { version } = this.status;
     const reopen = this.reopen;
     console.info(`[update] installing ${version} as the app quits${reopen ? ", then opening it" : ""}`);
-    return () => {
-      if (!engine.install(reopen)) console.warn(`[update] ${version} couldn't start installing`);
+    return async () => {
+      try {
+        if (!await engine.install(reopen, { version, stillWanted: () => !this.held })) console.warn(`[update] ${version} couldn't start installing`);
+      } catch (err) {
+        if (err?.code !== "ERR_UPDATE_NOT_SIGNED") throw err;
+        if (this.found) this.refuse(this.found, err);
+        if (reopen) this.options.relaunch?.();
+      }
     };
   }
   wontLook() {
@@ -4677,7 +4713,10 @@ class AppUpdates {
   }
   async lookNow(asked) {
     this.lookedAt = this.now();
-    if (asked) this.set({ state: "checking" });
+    if (asked) {
+      this.refused = null;
+      this.set({ state: "checking" });
+    }
     try {
       const found = await (await this.engineNow()).find();
       const checkedAt = new Date(this.now()).toISOString();
@@ -4687,7 +4726,7 @@ class AppUpdates {
         return;
       }
       if (this.status.version !== found.version) console.info(`[update] ${found.version} is out`);
-      this.set({ state: "available", version: found.version, error: void 0, checkedAt });
+      this.set({ state: "available", version: found.version, error: this.refusedStill(found) ? this.refused.message : void 0, checkedAt });
     } catch (err) {
       const error = describeUpdateError(err);
       console.warn(`[update] looking for a new version failed: ${error}`);
@@ -4703,6 +4742,10 @@ class AppUpdates {
       console.info(`[update] ${found.version} downloaded; it installs as the app quits`);
       this.set({ state: "ready", downloaded: void 0, size: void 0 });
     } catch (err) {
+      if (err?.code === "ERR_UPDATE_NOT_SIGNED") {
+        this.refuse(found, err);
+        return;
+      }
       const error = describeUpdateError(err, true);
       console.warn(`[update] downloading ${found.version} failed: ${error}`);
       const { downloaded: downloaded2, size } = this.status;
@@ -28173,7 +28216,98 @@ function logoNetwork(userAgent) {
 }
 const run = promisify(execFile);
 const UPDATE_FEED_URL = "https://blackholecopilot.com/api/v1/email/update/";
-const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"e82cf6c4c81b8910bcaaedd648c84057f5b73f55"`;
+const UPDATE_SIGNER_SHA1 = "E82CF6C4C81B8910BCAAEDD648C84057F5B73F55";
+const UPDATE_SIGNER = `identifier "${WINDOWS_APP.appId}" and certificate leaf = H"${UPDATE_SIGNER_SHA1.toLowerCase()}"`;
+const SIGNATURE_CHECK_MS = 6e4;
+const SIGNATURE_SCRIPT = [
+  "$ErrorActionPreference='Stop'",
+  "try{$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))",
+  "$s=Get-AuthenticodeSignature -LiteralPath $p",
+  "$i=(Get-Item -LiteralPath $p).VersionInfo",
+  "$c=$s.SignerCertificate",
+  "$t=if($c){[string]$c.Thumbprint}else{''}",
+  "$u=([string]$s.StatusMessage) -ceq [ComponentModel.Win32Exception]::new(-2146762487).Message",
+  "[Console]::Out.Write((ConvertTo-Json -Compress @{status=[string]$s.Status;thumbprint=$t;untrustedRoot=$u;productName=[string]$i.ProductName;productVersion=[string]$i.ProductVersion;fileVersion=[string]$i.FileVersion}))}catch{[Console]::Error.Write($_.Exception.GetBaseException().Message)",
+  "exit 3}"
+].join(";");
+function windowsSignerVerdict(answer, pinned = UPDATE_SIGNER_SHA1) {
+  const refuse = (message) => ({ ok: false, message });
+  let seen;
+  try {
+    seen = JSON.parse(typeof answer === "string" ? answer.trim() : "");
+  } catch {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (!seen || typeof seen !== "object" || Array.isArray(seen) || typeof seen.status !== "string" || typeof seen.thumbprint !== "string") {
+    return refuse("The update’s signature couldn’t be checked, so it wasn’t installed");
+  }
+  if (seen.status === "NotSigned") return refuse("The update isn’t signed, so it wasn’t installed");
+  if (seen.status === "HashMismatch") return refuse("The update was changed after it was signed, so it wasn’t installed");
+  const signedByUs = /^[0-9A-Fa-f]{40}$/.test(seen.thumbprint) && seen.thumbprint.toUpperCase() === pinned.toUpperCase();
+  if (!signedByUs) return refuse("The update isn’t signed by Blackhole Copilot, so it wasn’t installed");
+  const intact = seen.status === "Valid" || seen.status === "UnknownError" && seen.untrustedRoot === true;
+  return intact ? { ok: true } : refuse("The update’s signature couldn’t be confirmed, so it wasn’t installed");
+}
+const UPDATE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
+const UPDATE_BUILD_NUMBER = /^[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*$/;
+function parseUpdateVersion(text2) {
+  const found = typeof text2 === "string" ? UPDATE_VERSION.exec(text2) : null;
+  return found ? { core: [found[1], found[2], found[3]], pre: found[4] === void 0 ? [] : found[4].split(".") } : null;
+}
+function compareDigits(a, b) {
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function compareUpdateVersions(a, b) {
+  for (let part = 0; part < 3; part++) {
+    const order = compareDigits(a.core[part], b.core[part]);
+    if (order) return order;
+  }
+  if (!a.pre.length || !b.pre.length) return Math.sign(b.pre.length - a.pre.length);
+  for (let at = 0; at < Math.min(a.pre.length, b.pre.length); at++) {
+    const [x, y] = [a.pre[at], b.pre[at]];
+    const [xNumber, yNumber] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    const order = xNumber && yNumber ? compareDigits(x, y) : xNumber ? -1 : yNumber ? 1 : x < y ? -1 : x > y ? 1 : 0;
+    if (order) return order;
+  }
+  return Math.sign(a.pre.length - b.pre.length);
+}
+function windowsInstallerVerdict(answer, offered, pinned = UPDATE_SIGNER_SHA1) {
+  const signer = windowsSignerVerdict(answer, pinned);
+  if (!signer.ok) return signer;
+  const refuse = (message) => ({ ok: false, message });
+  const seen = JSON.parse(answer.trim());
+  if (seen.productName !== WINDOWS_APP.name) return refuse("The update isn’t Blackhole Email, so it wasn’t installed");
+  const version = parseUpdateVersion(offered?.version);
+  const running = parseUpdateVersion(offered?.running);
+  if (!version || !running) return refuse("The update’s version couldn’t be checked, so it wasn’t installed");
+  const named = (text2) => text2 === offered.version || typeof text2 === "string" && text2.startsWith(`${offered.version}.`) && UPDATE_BUILD_NUMBER.test(text2.slice(offered.version.length + 1));
+  if (seen.productVersion !== offered.version || !named(seen.fileVersion)) {
+    return refuse("The update isn’t the version that was offered, so it wasn’t installed");
+  }
+  if (compareUpdateVersions(version, running) <= 0) return refuse("The update isn’t newer than this version, so it wasn’t installed");
+  return { ok: true };
+}
+async function readInstallerSignature(file, send = runCommand) {
+  try {
+    const result = await send(
+      { file: WINDOWS_POWERSHELL, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SIGNATURE_SCRIPT], env: {} },
+      [],
+      { input: Buffer.from(file, "utf8").toString("base64"), timeoutMs: SIGNATURE_CHECK_MS }
+    );
+    return result.code === 0 && !result.timedOut ? result.stdout : "";
+  } catch {
+    return "";
+  }
+}
+async function requireOwnSignature(file, expectedSha512, offered, read = readInstallerSignature) {
+  const refuse = (message) => Object.assign(new Error(message), { code: "ERR_UPDATE_NOT_SIGNED" });
+  const before = await sha512Of(file).catch(() => null);
+  if (before === null || before !== expectedSha512) throw refuse("The update isn’t the file that was downloaded, so it wasn’t installed");
+  const verdict = windowsInstallerVerdict(await read(file), offered);
+  if (!verdict.ok) throw refuse(verdict.message);
+  if (await sha512Of(file).catch(() => null) !== before) throw refuse("The update changed while it was being checked, so it wasn’t installed");
+}
 function macBundleOf(execPath) {
   const bundle = dirname(dirname(dirname(execPath)));
   return bundle.endsWith(".app") ? bundle : null;
@@ -28395,6 +28529,20 @@ async function makeUpdateEngine() {
     };
   };
   if (process.platform === "darwin") return { find, ...macEngine() };
+  const refused = (message) => Object.assign(new Error(message), { code: "ERR_UPDATE_NOT_SIGNED" });
+  const refuseUnlessOwn = async (version) => {
+    const helper = updater.downloadedUpdateHelper;
+    const file = updater.installerPath;
+    const expected = helper?.downloadedFileInfo?.sha512;
+    try {
+      if (!file || !expected) throw refused("There is no downloaded update to install");
+      await requireOwnSignature(file, expected, { version, running: app.getVersion() });
+    } catch (err) {
+      await helper?.clear().catch(() => void 0);
+      throw err;
+    }
+    return file;
+  };
   return {
     find,
     async fetch(found, progress) {
@@ -28404,20 +28552,39 @@ async function makeUpdateEngine() {
       const downloads2 = join(cache.root, "download");
       const own = join(downloads2, basename(installer.url));
       await clearExcept(downloads2, `${basename(own)}.part`);
+      let ready = false;
       if (!existsSync(`${own}.part`) && existsSync(join(cache.root, "installer.exe"))) {
         try {
           await watchedDownload(updater, progress, installer.size);
-          return;
+          ready = true;
         } catch (err) {
           console.info(`[update] the whole installer comes instead of what changed: ${describeUpdateError(err, true)}`);
         }
       }
-      await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
-      await handToElectronUpdater(own, cache.pending, installer);
-      await watchedDownload(updater, progress);
+      if (!ready) {
+        await downloadChecked(releaseFileUrl(installer.url), own, installer, progress);
+        await handToElectronUpdater(own, cache.pending, installer);
+        await watchedDownload(updater, progress);
+      }
+      await refuseUnlessOwn(found.version);
     },
+    verify: refuseUnlessOwn,
     // Silently, as the app has quit: the installer waits for it to end, and opens the new version with `reopen`.
-    install: (reopen) => updater.install(true, reopen)
+    async install(reopen, { version, stillWanted }) {
+      try {
+        const checked = await refuseUnlessOwn(version);
+        if (!stillWanted()) {
+          console.info("[update] the system is shutting down, so the update waits for the next quit");
+          return false;
+        }
+        if (updater.installerPath !== checked) throw refused("The update changed while it was being checked, so it wasn’t installed");
+        return updater.install(true, reopen);
+      } catch (err) {
+        if (err?.code === "ERR_UPDATE_NOT_SIGNED") throw err;
+        console.warn(`[update] ${describeUpdateError(err, true)}`);
+        return false;
+      }
+    }
   };
 }
 async function updaterCache(updater) {
@@ -29081,7 +29248,7 @@ function registerIpcHandlers(db, services = createServices(db)) {
   });
   handleIpc("cockpit:app-update", () => appUpdates?.current ?? null);
   handleIpc("cockpit:check-for-updates", () => appUpdates?.look(true) ?? null);
-  handleIpc("cockpit:download-update", () => appUpdates?.download() ?? null);
+  handleIpc("cockpit:download-update", () => appUpdates?.download(true) ?? null);
   handleIpc("cockpit:restart-to-update", () => appUpdates?.restart());
   return services;
 }
@@ -29279,7 +29446,8 @@ app.whenReady().then(async () => {
     autoDownload: () => cockpitDb?.getSettings().autoUpdate !== false,
     online: () => net.isOnline(),
     tell: (status) => tellWindow("cockpit:app-update", status),
-    quit: quitApp
+    quit: quitApp,
+    relaunch: () => app.relaunch()
   });
   appUpdates.start();
   onOutboxSendFailed(({ subject, error }) => {
@@ -29437,12 +29605,12 @@ app.on("window-all-closed", () => {
   ]).catch(() => void 0).then(() => databaseThread?.stop()).finally(() => {
     db?.close();
     const install = appUpdates?.installAsTheAppQuits();
-    void stopLogFile().finally(() => {
-      install?.();
+    void stopLogFile().finally(async () => {
+      await install?.();
       app.quit();
     });
   });
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress, windowsSignerVerdict, windowsInstallerVerdict, compareUpdateVersions, parseUpdateVersion, requireOwnSignature, readInstallerSignature, UPDATE_SIGNER, SIGNATURE_SCRIPT, AppUpdates, offerKey };
