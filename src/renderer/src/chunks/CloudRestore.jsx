@@ -255,8 +255,8 @@ export function CloudRestore({ onBack }) {
               </ul>
             )}
             <p className="text-center text-[11px] text-muted-foreground">
-              Restoring brings these mailboxes back without signing in again. Their mail is downloaded again from each
-              provider, which takes a little while.
+              Restoring brings these mailboxes back without signing in again, with everything your devices have synced
+              since. Their mail is downloaded again from each provider, which takes a little while.
             </p>
             {error && <Problem error={error} />}
             <AppButton size="lg" onClick={finish}>
@@ -266,7 +266,7 @@ export function CloudRestore({ onBack }) {
         )}
         {step === "restoring" && (
           <>
-            <Heading title="Restoring">Putting your mailboxes, settings and data back. This only takes a moment.</Heading>
+            <Heading title="Restoring">Putting your mailboxes, settings and data back, and getting what your devices have synced since.</Heading>
             <div role="status" className="flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
               <Spinner size={14} />
               Restoring…

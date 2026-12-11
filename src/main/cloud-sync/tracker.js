@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { fieldsHash } from "./record.js";
 
 const TRIGGER_PREFIX = "sync:";
 const NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -8,6 +9,7 @@ const CURSOR_META = "cursor";
 const scannedMeta = (kind) => `scanned:${kind}`;
 const mergedMeta = (kind) => `merged:${kind}`;
 const BACKUP_META = "first_merge_backup";
+const RESTORED_META = "restored";
 
 const TABLES = `
   CREATE TABLE IF NOT EXISTS sync_dirty (
@@ -36,10 +38,13 @@ const TABLES = `
     id TEXT NOT NULL,
     key TEXT NOT NULL,
     version INTEGER NOT NULL,
-    at TEXT NOT NULL,
-    by TEXT NOT NULL,
-    fields TEXT NOT NULL,
+    data TEXT NOT NULL,
     PRIMARY KEY (kind, id)
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS sync_accounts (
+    id TEXT PRIMARY KEY,
+    mark TEXT,
+    signed_in_at TEXT
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sync_clocks (
     kind TEXT NOT NULL,
@@ -125,14 +130,34 @@ export function createTracker({ db, inTransaction }) {
   function uninstall() {
     inTransaction(() => {
       dropTriggers();
-      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks;");
+      db.exec("DROP TABLE IF EXISTS sync_dirty; DROP TABLE IF EXISTS sync_records; DROP TABLE IF EXISTS sync_meta; DROP TABLE IF EXISTS sync_waiting; DROP TABLE IF EXISTS sync_clocks; DROP TABLE IF EXISTS sync_accounts;");
     });
+  }
+
+  const allDirty = () => new Map(db.prepare("SELECT kind, id, rev FROM sync_dirty").all().map((entry) => [`${entry.kind}\0${entry.id}`, entry]));
+
+  function quietly(registry, run) {
+    const before = allDirty();
+    const result = run();
+    for (const [key, { kind: name, id }] of allDirty()) {
+      const kind = before.has(key) ? null : registry.get(name);
+      if (!kind || kind.secret) continue;
+      const local = kind.read(db, id);
+      const known = api.record(name, id);
+      if (local === undefined) api.clearDirty(name, id);
+      else if (known) {
+        api.saveRecord({ ...known, hash: local && fieldsHash(local), deleted: local === null });
+        api.clearDirty(name, id);
+      }
+    }
+    return result;
   }
 
   const recordOf = (row) => row && { ...row, deleted: Boolean(row.deleted) };
 
-  return {
+  const api = {
     installed: hasTables,
+    quietly,
     install,
     reset,
     uninstall,
@@ -148,9 +173,12 @@ export function createTracker({ db, inTransaction }) {
     recordByKey: (key) => recordOf(db.prepare("SELECT kind, id, key, version, hash, deleted FROM sync_records WHERE key = ?").get(key)) ?? null,
     saveRecord: ({ kind, id, key, version, hash = null, deleted = false }) =>
       void db.prepare("INSERT OR REPLACE INTO sync_records (kind, id, key, version, hash, deleted) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, key, version, hash, deleted ? 1 : 0),
-    park: ({ kind, id, key, version, at, by, fields }) =>
-      void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, at, by, fields) VALUES (?, ?, ?, ?, ?, ?, ?)").run(kind, id, key, version, at, by, JSON.stringify(fields)),
-    parked: () => db.prepare("SELECT kind, id, key, version, at, by, fields FROM sync_waiting ORDER BY kind, id").all().map((row) => ({ ...row, fields: JSON.parse(row.fields) })),
+    park: ({ kind, id, key, version, data }) => void db.prepare("INSERT OR REPLACE INTO sync_waiting (kind, id, key, version, data) VALUES (?, ?, ?, ?, ?)").run(kind, id, key, version, data),
+    parked: () => db.prepare("SELECT kind, id, key, version, data FROM sync_waiting ORDER BY kind, id").all(),
+    isRestored: () => get(RESTORED_META) === "1",
+    markRestored: (restored) => set(RESTORED_META, restored ? "1" : "0"),
+    unknownToCloud: () => db.prepare("SELECT kind, id FROM sync_records WHERE version = 0").all(),
+    forget: (kind, id) => void db.prepare("DELETE FROM sync_records WHERE kind = ? AND id = ?").run(kind, id),
     unpark: (kind, id) => void db.prepare("DELETE FROM sync_waiting WHERE kind = ? AND id = ?").run(kind, id),
     isMerged: (kind) => get(mergedMeta(kind.kind)) === String(kind.version),
     markMerged: (registry) => registry.all.forEach((kind) => set(mergedMeta(kind.kind), kind.version)),
@@ -158,4 +186,5 @@ export function createTracker({ db, inTransaction }) {
     markBackedUp: (registry) => set(BACKUP_META, registry.signature),
     countRecords: (kind) => db.prepare("SELECT count(*) AS n FROM sync_records WHERE kind = ? AND deleted = 0").get(kind).n
   };
+  return api;
 }

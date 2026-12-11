@@ -29,7 +29,9 @@ import { createAgentTables, installChangeTracking, runAs } from "./agent/changes
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
+import { noteSignIn } from "./cloud-sync/accounts.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
+import { removeOnRequest } from "./cloud-sync/removal.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
   DAY_MS as DAY_MS$4,
@@ -13635,7 +13637,11 @@ ${a.id}`);
     this.db.prepare("INSERT OR REPLACE INTO thread_search_rows (thread_id, search_rowid) VALUES (?, ?)").run(thread2.id, lastInsertRowid);
   }
   async saveAccountSecret(accountId, secret2) {
-    this.storeEncryptedSecret(accountId, await this.encryptedSecret(secret2));
+    const cipher = await this.encryptedSecret(secret2);
+    this.inTransaction(() => {
+      this.storeEncryptedSecret(accountId, cipher);
+      noteSignIn(this.db, this.getAccountById(accountId));
+    });
   }
   /**
    * Keeps a refreshed sign-in only in place of the one its refresh started from (`from`): the same
@@ -15883,6 +15889,7 @@ class AccountsStore extends CalendarStore {
     return this.inTransaction(() => {
       const saved = this.upsertAccount(account);
       this.storeEncryptedSecret(account.id, cipher);
+      noteSignIn(this.db, saved);
       this.registerConnectedAccount(account.id);
       return saved;
     });
@@ -15907,8 +15914,22 @@ class AccountsStore extends CalendarStore {
   }
   signOutAllAccounts() {
     for (const account of this.getAllAccounts()) {
-      if (isRealAccount(account)) this.removeAccount(account.id);
+      if (isRealAccount(account)) removeOnRequest(this, account.id, { onlyHere: true });
     }
+  }
+  accountsForSync() {
+    return {
+      newId: (connector, email) => mailboxAccountId(this, connector, email),
+      mainId: () => resolveMainAccount(this.getAllAccounts(), this.getSettings().mainAccountId)?.id ?? null,
+      add: (account) => {
+        this.upsertAccount(account);
+        this.registerConnectedAccount(account.id);
+      },
+      remove: (accountId) => {
+        this.removeAccount(accountId);
+        this.db.prepare("INSERT OR REPLACE INTO thread_changes (thread_id, removed) SELECT id, 1 FROM threads WHERE account_id = ?").run(accountId);
+      }
+    };
   }
   recordLastUsedFrom(accountId) {
     if (this.getSettings().lastUsedFromAccountId !== accountId) {
@@ -22869,6 +22890,19 @@ async function signInForCloudBackup(db, { provider, nonce, loginHint }, hooks = 
     folderGranted: (tokens.scope ?? "").toLowerCase().includes(MICROSOFT_FOLDER_SCOPE.toLowerCase())
   };
 }
+function followSyncedAccounts(db, host, changes) {
+  const idsOf = (what) => new Set(changes.filter((change) => change.what === what).map((change) => change.accountId));
+  const removed = [...idsOf("removed")].filter((accountId) => !db.getAccountById(accountId));
+  for (const accountId of removed) syncProgress.forget(accountId);
+  if (removed.length) host.deleteRemovedAccountsMail();
+  if (idsOf("sort").size) {
+    db.queueUnsortedMailForAi();
+    host.kickAiSorting();
+  }
+  for (const accountId of idsOf("signed-in")) {
+    if (db.getAccountById(accountId)?.needsSignIn === false) finishFirstSync(host, host.inSyncTurn(() => syncSignedInAccount(db, accountId)));
+  }
+}
 const CLOUD_BACKUP_TICK_MS = 60e3;
 function registerCloudBackupHandlers(db, host, accounts) {
   useSettingDefaults(createDefaultSettings());
@@ -22892,7 +22926,10 @@ function registerCloudBackupHandlers(db, host, accounts) {
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
     onChange: (status) => tellWindow("cloud-backup:status-changed", status),
-    onApplied: () => host.sendChanges(),
+    onApplied: (accountChanges) => {
+      followSyncedAccounts(db, host, accountChanges);
+      host.sendChanges();
+    },
     backupDatabase: async () => {
       const folder = backupFolder(app.getPath("userData"));
       await mkdir(folder, { recursive: true });
@@ -22978,6 +23015,15 @@ async function syncCalendars(db, target) {
     }
   });
 }
+function syncMailbox(db, account, secret2) {
+  return secret2.kind === "imap" ? syncImapAccount(db, account, secret2) : secret2.provider === "gmail" ? syncGoogleAccount(db, account, secret2) : syncMicrosoftAccount(db, account, secret2);
+}
+async function syncSignedInAccount(db, accountId) {
+  const account = db.getAccountById(accountId);
+  const read = await db.readAccountSecret(accountId);
+  if (!account || read.state !== "ok" || db.countThreads(accountId) > 0) return syncAccountsOrchestrator(db, accountId);
+  return runAs("sync", () => runFirstSync(db, account, syncPlanOf(read.secret), () => syncMailbox(db, account, read.secret)));
+}
 async function syncAccounts(db, target) {
   const accounts = target === "all" ? db.getAllAccounts() : [db.getAccountById(target)].filter((a) => Boolean(a));
   const allNewArrivals = [];
@@ -23006,7 +23052,7 @@ async function syncAccounts(db, target) {
       return;
     }
     const { secret: secret2 } = read;
-    const syncOnce = () => secret2.kind === "imap" ? syncImapAccount(db, acc, secret2) : secret2.provider === "gmail" ? syncGoogleAccount(db, acc, secret2) : syncMicrosoftAccount(db, acc, secret2);
+    const syncOnce = () => syncMailbox(db, acc, secret2);
     db.updateAccount(acc.id, { syncStatus: "syncing" });
     try {
       const arrived = await syncAccountTracked(
@@ -23939,7 +23985,7 @@ function registerAccountHandlers(db, host, accounts = accountServices(db, host))
   );
   handleIpc("cockpit:remove-account", (_e, accountId) => {
     syncProgress.forget(accountId);
-    db.removeAccount(accountId);
+    removeOnRequest(db, accountId);
     host.deleteRemovedAccountsMail();
   });
   handleIpc("cockpit:reorder-accounts", (_e, accountIds) => {

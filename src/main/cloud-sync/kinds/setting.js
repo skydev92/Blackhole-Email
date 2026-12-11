@@ -1,3 +1,4 @@
+import { accountOfEmail, accountsOfEmails, emailOfAccount } from "../accounts.js";
 import { fieldsHash } from "../record.js";
 import { merge } from "../merge.js";
 
@@ -13,7 +14,9 @@ export const SYNCED_SETTINGS = [
   "calendarMultiZone",
   "calendarOtherZones",
   "calendarShowAvailability",
+  "craigslistAccountIds",
   "customReplyPrompts",
+  "defaultFromAccountId",
   "defaultSignatureEnabled",
   "hideTaggedPostings",
   "holidayCountries",
@@ -23,6 +26,7 @@ export const SYNCED_SETTINGS = [
   "jobClean",
   "jobCleanAfterDetails",
   "jobDetailsRemoveClosed",
+  "mainAccountId",
   "resumeStyle",
   "resumeStyleRandom",
   "senderLogos",
@@ -51,8 +55,6 @@ export const DEVICE_SETTINGS = [
   "codeNotificationAccounts",
   "codeNotificationKinds",
   "codeNotifications",
-  "craigslistAccountIds",
-  "defaultFromAccountId",
   "eventNotes",
   "googleClientId",
   "googleClientSecret",
@@ -67,7 +69,6 @@ export const DEVICE_SETTINGS = [
   "lastUsedFromAccountId",
   "mailNotificationAccounts",
   "mailNotifications",
-  "mainAccountId",
   "microsoftClientId",
   "notifications",
   "ollamaOptions",
@@ -82,6 +83,7 @@ export const DEVICE_SETTINGS = [
   "textScale"
 ];
 
+const ACCOUNT_SETTINGS = new Set(["craigslistAccountIds", "defaultFromAccountId", "mainAccountId"]);
 const SYNCED = new Set(SYNCED_SETTINGS);
 const KEYS_SQL = SYNCED_SETTINGS.map((key) => `'${key}'`).join(", ");
 let defaults = {};
@@ -99,6 +101,19 @@ function saved(db) {
 }
 
 const isDefault = (key, value) => key in defaults && fieldsHash(value) === fieldsHash(defaults[key]);
+function portable(db, id, value) {
+  if (!ACCOUNT_SETTINGS.has(id)) return value;
+  if (!value) return id === "mainAccountId" ? null : value;
+  if (!Array.isArray(value)) return emailOfAccount(db, value);
+  const emails = value.map((accountId) => emailOfAccount(db, accountId));
+  return emails.includes(null) ? null : emails;
+}
+
+function local(db, id, value) {
+  if (!ACCOUNT_SETTINGS.has(id) || !value) return value;
+  return Array.isArray(value) ? accountsOfEmails(db, value) : accountOfEmail(db, value);
+}
+
 const syncedBefore = (db, id) => Boolean(db.prepare("SELECT 1 FROM sync_records WHERE kind = ? AND id = ?").get(KIND, id));
 
 export default {
@@ -118,11 +133,15 @@ export default {
   read: (db, id) => {
     const all = saved(db);
     if (!SYNCED.has(id) || !(id in all)) return undefined;
-    return isDefault(id, all[id]) && !syncedBefore(db, id) ? undefined : { value: all[id] };
+    if (isDefault(id, all[id]) && !syncedBefore(db, id)) return undefined;
+    const value = portable(db, id, all[id]);
+    return value === null && ACCOUNT_SETTINGS.has(id) ? undefined : { value };
   },
   apply: (db, id, fields) => {
     if (!SYNCED.has(id) || !("value" in fields)) return;
-    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(META_KEY, JSON.stringify({ ...saved(db), [id]: fields.value }));
+    const value = local(db, id, fields.value);
+    if (value === null && ACCOUNT_SETTINGS.has(id)) return false;
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(META_KEY, JSON.stringify({ ...saved(db), [id]: value }));
   },
   remove: () => {},
   merge: merge.newest

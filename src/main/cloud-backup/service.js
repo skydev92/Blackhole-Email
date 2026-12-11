@@ -3,9 +3,11 @@ import { BackupFormatError, backupKeyFromRecoveryKey, newBackupKey, openSnapshot
 import { GOOGLE_FOLDER_SCOPE, KeyStoreError, MICROSOFT_FOLDER_SCOPE, googleDriveKeyStore, keyDocument, onedriveKeyStore, parseKeyDocument } from "./keystore.js";
 import { KEY_META, STATE_META, exportPayload, fingerprint, importPayload } from "./snapshot.js";
 import { VaultConflict, VaultError, createVaultClient } from "./vault-client.js";
+import { hostAccounts } from "../cloud-sync/accounts.js";
 import { createSyncEngine } from "../cloud-sync/engine.js";
 import { KINDS, createKindRegistry } from "../cloud-sync/kinds.js";
 import { recordKeys } from "../cloud-sync/record.js";
+import { openSecrets } from "../cloud-sync/secrets.js";
 import { createTracker } from "../cloud-sync/tracker.js";
 
 export { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE };
@@ -15,6 +17,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const RETRY_MS = 10 * 60_000;
 const DEVICES_FRESH_MS = 30_000;
 const RESTORE_HOLD_MS = 15 * 60_000;
+const RESTORE_SYNC_MS = 30_000;
 
 const FAMILY = { gmail: "google", outlook: "microsoft" };
 const NEEDS_MAIN = "Cloud backup needs a Google or Microsoft account as your main account. Choose one in Settings, then try again.";
@@ -41,7 +44,8 @@ const initialState = () => ({
   lastErrorStatus: null,
   lastAttemptAt: null,
   lastFingerprint: null,
-  firstMerge: null
+  firstMerge: null,
+  restored: false
 });
 
 const sameAddress = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
@@ -65,6 +69,7 @@ export function createCloudBackup(deps) {
   let signingIn = false;
   let sync = null;
   let starting = null;
+  const accountChanges = [];
 
   function readState() {
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(STATE_META);
@@ -402,6 +407,8 @@ export function createCloudBackup(deps) {
       if (state.state === "conflict") state = await joinFromConflict(state);
       const key = await readKey();
       if (!key) return;
+      openSecrets(db, { seal, unseal });
+      if (store.accountsForSync) hostAccounts(db, { ...store.accountsForSync(), note: (what, accountId) => accountChanges.push({ what, accountId }) });
       const registry = createKindRegistry(deps.kinds ?? KINDS);
       const tracker = trackerFor(state, registry);
       const engine = createSyncEngine({
@@ -415,10 +422,11 @@ export function createCloudBackup(deps) {
         deviceId: state.deviceId,
         now,
         onChange: () => deps.onChange?.(statusOf(readState())),
-        onApplied: () => deps.onApplied?.(),
+        onApplied: () => deps.onApplied?.(accountChanges.splice(0)),
         onFirstMerge: deps.backupDatabase ? backUpBeforeFirstMerge : undefined,
         onSignedOut: (err) => saveState({ state: "error", lastError: err.message, lastErrorStatus: 401 })
       });
+      if (state.restored) await engine.adoptRestored(() => writeState({ restored: false }));
       sync = { engine, tracker };
       engine.start();
     })().finally(() => {
@@ -583,13 +591,14 @@ export function createCloudBackup(deps) {
           lastSizeBytes: ready.size,
           lastError: null,
           lastErrorStatus: null,
-          lastFingerprint: fingerprint(db)
+          lastFingerprint: fingerprint(db),
+          restored: true
         });
       }
     });
     release();
     deps.onChange?.(statusOf(next));
-    void startSync().catch(() => void 0);
+    await Promise.race([startSync().then(() => sync?.engine.run()), new Promise((resolve) => setTimeout(resolve, RESTORE_SYNC_MS).unref?.())]).catch(() => void 0);
     deps.startFirstSyncs();
     return statusOf(readState());
   }

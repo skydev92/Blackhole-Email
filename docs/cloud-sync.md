@@ -12,7 +12,9 @@ Devices signed in to the same main account share small encrypted records through
 | `engine.js` | Download, merge, upload, states, timers. |
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
-| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. |
+| `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here. |
+| `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
+| `removal.js` | Removes a mailbox a person asked to remove. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
 | `kinds/` | One file per kind. Each exports a plain definition; `kinds.js` lists them. |
 
@@ -36,6 +38,8 @@ defineKind({
 - `read` returns the fields to sync. `null` means the item is gone (a delete if this device synced it before). `undefined` means there is nothing to sync now, which is neither an upload nor a delete.
 - `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download.
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
+- `secret: true` marks a kind that holds secrets. It adds `ciphers(db)` (every sealed secret it may read) and `secrets(fields)` (every secret it may write). The engine opens and seals these first; `plainSecret` and `sealedSecret` then answer at once, and a step whose secret changed meanwhile is rolled back and run again. `identity(fields)` picks the part that decides whether an item changed.
+- `quiet: true` means that what `apply` changes in other kinds isn't a local edit.
 - Raise `version` when `read` changes shape. The kind is then scanned and uploaded again.
 
 ## Rules
@@ -63,9 +67,38 @@ Kind `setting`, one record per setting, the newest change wins. Only settings th
 | text size, notifications (and which accounts), close button, badge, auto-update | The plan's list of device choices. |
 | Ollama address and options, AI sorting, event notes | The plan's list, and the same switch for event notes. |
 | AI provider, model, effort and the provider picked for each job step | They name an API key or a local model that is not synced. |
-| sign-in registrations, client secrets, saved-key flags | Secrets and sign-ins wait for E7. |
-| main, default and last-used account, Craigslist accounts | Local account ids. They sync with accounts in E7. |
+| saved-key flags, last-used account | They say what is on this device. The keys sync as `saved-key`. |
 | mail kept, calendar time zone, send and apply pacing, auto-apply switches | Depend on the disk, the place or the machine, or can send mail. |
+
+The main account, the default sender and the Craigslist accounts travel as addresses. An empty main account is never sent.
+
+## Accounts and sign-ins
+
+| Kind | What travels | What stays on the device |
+| --- | --- | --- |
+| `account` | name, colours, signature, access level, calendar choices, AI start date; id is `provider|address` | local id, sync state, unread count |
+| `sign-in` | the password or refresh token, and when a person signed in | access tokens, every renewal |
+| `proxy` | the whole proxy | its last check |
+| `saved-key` | AI and Maps keys, the Google key and Microsoft app | the ChatGPT sign-in, which changes at each renewal |
+| `applicant-password`, `employer-sign-in` | the password, by profile and address | a password still being set on an employer's site |
+
+**Removing.** Only a person's press removes a mailbox on another device. `removeOnRequest` marks it `removed` in the same transaction, and `read` then gives `{ removed: true }`. A missing account without that mark sends nothing, so an emptied, rebuilt or restored database removes nothing. The removal is an encrypted record: a record the server only marks deleted removes no account.
+
+| Mark | Meaning |
+| --- | --- |
+| `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
+| `gone` | Removed on this device only: the main account, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
+| `kept` | Removed elsewhere but kept here: it is this device's main account, or this device joined with it. It isn't sent. |
+
+Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
+
+**Sign-ins.** A sign-in is known by the time a person made it. A renewal doesn't change that time, so it is never sent. A sign-in that works here is never replaced: a newer one waits in `sync_waiting`, and is used when the account needs sign-in. One that ended is never sent. The server never sees one, and neither do logs, errors, the window or the sync tables: what waits is kept as the encrypted record, and hashes of secret kinds are keyed with the record key.
+
+A mailbox added this way gets the account first, with `needsSignIn`, then its sign-in, then its first sync.
+
+## Restoring
+
+"Restore from Blackhole cloud" puts the backup back, then reads the records. `adoptRestored` first records every restored item as synced, with version 0, so none counts as a local edit and records newer than the backup win. After the first download, items the cloud has never heard of are sent as new; with no records yet (a backup made by 0.1.2) that is all of them. Without sync on the server the restore is the backup alone, and this waits until sync is there.
 
 ## First merge
 
