@@ -17,13 +17,21 @@ const SYNC_EVERY_MS = 60_000;
 const OFFLINE_RETRY_MS = 60_000;
 const UNSUPPORTED_RETRY_MS = 30 * 60_000;
 const FULL_RETRY_MS = 30 * 60_000;
+const HOUR_MS = 60 * 60_000;
+const PACE = [[450, 240_000], [300, 120_000], [150, 60_000], [60, 20_000], [0, 5_000]];
 const STUCK_RETRY_MS = 60_000;
 const AI_WAIT_MS = 10 * 60_000;
+const OUTAGE_OVER_MS = 30 * 60_000;
+const RESERVE_RETRY_MS = 60_000;
+const BUSY_VAULT_SECONDS = 30;
+const BUSY_RETRY_MS = 5_000;
 const MOST_SECRET_TRIES = 3;
 const SERVER_HAS_SYNC = "server_has_sync";
 const LAST_SYNCED = "last_synced_at";
 const AI_FROM_OTHERS = "ai_from_others";
 const DELETED = { deleted: true };
+const AI_OUTAGE = "ai_outage";
+const FULL_MESSAGE = "Your Blackhole cloud storage is full, so new changes can’t be sent until some is freed.";
 
 const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
@@ -31,27 +39,35 @@ const isDeleted = (fields) => fields.deleted === true && Object.keys(fields).len
 const breathe = () => new Promise(setImmediate);
 const progressed = (sent, before) => sent.progress > before;
 
-export function createSyncEngine({ db, inTransaction, tracker, registry, client, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onFirstMerge, onSignedOut }) {
+export function createSyncEngine({ db, inTransaction, tracker, registry, client: server, keys, vaultId, deviceId, now = () => new Date(), onChange, onApplied, onFirstMerge, onSignedOut }) {
   let running = null;
   let timer = null;
   let stopped = false;
   let state = "idle";
   let error = null;
   let serverWorked = tracker.meta.get(SERVER_HAS_SYNC) === "1";
-  let downSince = null;
+  let cycleDown = false;
+  let outage = JSON.parse(tracker.meta.get(AI_OUTAGE) || "null");
+  let reserveAgainAt = 0;
   let lastSyncedAt = tracker.meta.get(LAST_SYNCED);
   let lastRunAt = 0;
   let retryAt = 0;
   let uploadsAt = 0;
-  let fullUntil = 0;
+  let refusedUntil = 0;
   let limitedUntil = 0;
-  let answered = false;
-  let again = false;
+  let busyTries = 0;
+  let nudged = false;
   let received = 0;
-  const firstAnswer = [];
+  let spent = [];
+  const refused = new Set();
   const unanswered = new Map();
-  let fullMessage = null;
   const at = () => now().getTime();
+  const counted = (name) => (...input) => {
+    spent.push(at());
+    return server[name](...input);
+  };
+  const client = { records: counted("records"), postRecords: counted("postRecords"), reserve: counted("reserve"), release: counted("release") };
+  const itemName = ({ kind, id }) => `${kind}\0${id}`;
   const secretKinds = registry.all.filter((kind) => kind.secret);
   const hashOf = (kind, fields) => (kind.secret ? secretHash(keys, kind.identity ? kind.identity(fields) : fields) : fieldsHash(fields));
   const open = ({ key, version, data }) => openRecord(keys, { vaultId, key, version }, bytesOf(data ?? ""));
@@ -292,17 +308,25 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       tracker.saveRecord({ kind, id, key: item.key, version: result.version, hash: item.hash, deleted: item.deleted });
       tracker.clearDirty(kind, id, rev);
       unanswered.delete(item.key);
+      if (item.deleted) sent.freed = true;
       sent.stored++;
       sent.progress++;
     } else if (result?.status === "conflict") {
       const attempts = (conflicts.get(item.key) ?? 0) + 1;
       conflicts.set(item.key, attempts);
       if (result.current) await receiveAll([result.current], found);
-      if (!result.current) tracker.saveRecord({ kind, id, key: item.key, version: 0 });
-      else if (result.current.deleted && !tracker.record(kind, id)) tracker.saveRecord({ kind, id, key: item.key, version: result.current.version, hash: registry.get(kind).cache ? item.hash : null, deleted: true });
+      if (!result.current && !result.version) tracker.saveRecord({ kind, id, key: item.key, version: 0 });
+      else if (!result.current && tracker.cursor() < result.seq) sent.missed = true;
+      else if (registry.get(kind).cache && !result.current?.deleted && (tracker.record(kind, id)?.version ?? 0) < result.version) tracker.saveRecord({ kind, id, key: item.key, version: result.version });
+      else if (result.current?.deleted && !tracker.record(kind, id)) tracker.saveRecord({ kind, id, key: item.key, version: result.current.version, hash: registry.get(kind).cache ? item.hash : null, deleted: true });
       unanswered.delete(item.key);
       sent.progress++;
       if (attempts >= MOST_CONFLICTS_PER_ITEM) sent.stuck = true;
+    } else if (result?.status === "rejected" && result.reason === "vault-full") {
+      unanswered.delete(item.key);
+      sent.full = true;
+      refuse(item.entry);
+      sent.progress++;
     } else if (result?.status === "rejected") {
       unanswered.delete(item.key);
       sent.rejected.push(`${kind} ${id}: ${result.reason ?? "refused"}`);
@@ -311,10 +335,16 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     }
   }
 
+  function refuse(entry) {
+    refused.add(itemName(entry));
+    refusedUntil = at() + FULL_RETRY_MS;
+  }
+
   async function upload(found, sent) {
     const conflicts = new Map();
-    for (let round = 0; round < MOST_ROUNDS && !sent.stuck; round++) {
-      const batch = tracker.dirty(UPLOAD_RECORDS);
+    if (at() >= refusedUntil) refused.clear();
+    for (let round = 0; round < MOST_ROUNDS && !sent.stuck && !sent.missed; round++) {
+      const batch = tracker.dirty(UPLOAD_RECORDS + refused.size).filter((entry) => !refused.has(itemName(entry))).slice(0, UPLOAD_RECORDS);
       if (!batch.length) return;
       const before = sent.progress;
       const items = await withSecrets([], () => prepareUpload(batch, sent));
@@ -331,6 +361,11 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
         size = 0;
       };
       for (const item of items) {
+        if (sent.full && !item.deleted && registry.get(item.entry.kind).cache) {
+          refuse(item.entry);
+          sent.progress++;
+          continue;
+        }
         if (chunk.length && size + (item.data?.length ?? 0) > UPLOAD_BYTES) await flush();
         chunk.push(item);
         size += item.data?.length ?? 0;
@@ -341,23 +376,38 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     }
   }
 
-  function succeeded(found, sent) {
+  function serverAnswered() {
+    if (!serverWorked) tracker.meta.set(SERVER_HAS_SYNC, "1");
     serverWorked = true;
-    downSince = null;
-    tracker.meta.set(SERVER_HAS_SYNC, "1");
+    if (!outage || at() - outage.failedAt < OUTAGE_OVER_MS) return;
+    outage = null;
+    tracker.meta.set(AI_OUTAGE, "");
+  }
+
+  function serverFailed() {
+    if (!serverWorked) return;
+    outage = { since: outage?.since ?? at(), failedAt: at() };
+    tracker.meta.set(AI_OUTAGE, JSON.stringify(outage));
+  }
+
+  function succeeded(found, sent) {
+    serverAnswered();
+    cycleDown = false;
+    busyTries = 0;
     lastSyncedAt = now().toISOString();
     tracker.meta.set(LAST_SYNCED, lastSyncedAt);
-    if (sent.stuck) uploadsAt = at() + STUCK_RETRY_MS;
+    if (sent.stuck || refused.size) uploadsAt = at() + STUCK_RETRY_MS;
+    if (sent.missed) nudged = true;
+    if (sent.freed) refused.clear();
     const problems = [found.unreadable && `${found.unreadable} synced items couldn’t be opened on this device`, found.failed.length && `${found.failed.length} synced items couldn’t be applied`, sent.rejected.length && `${sent.rejected.length} items couldn’t be sent`].filter(Boolean);
-    const full = at() < fullUntil;
-    setState(full ? "full" : "idle", full ? fullMessage : problems.length ? `${problems.join("; ")}.` : null);
+    setState(refused.size ? "full" : "idle", refused.size ? FULL_MESSAGE : problems.length ? `${problems.join("; ")}.` : null);
   }
 
   function failed(err) {
     if (!(err instanceof VaultError)) return setState("idle", err.message);
     if (NO_SYNC_STATUSES.has(err.status)) {
       serverWorked = false;
-      downSince = null;
+      cycleDown = false;
       tracker.meta.set(SERVER_HAS_SYNC, "0");
       retryAt = at() + UNSUPPORTED_RETRY_MS;
       return setState("unsupported");
@@ -368,37 +418,47 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       return onSignedOut?.(err);
     }
     if (err.status === 429) {
-      retryAt = at() + (err.retryAfter ?? 60) * 1000;
+      const seconds = err.retryAfter ?? 60;
+      if (seconds <= BUSY_VAULT_SECONDS) {
+        retryAt = at() + Math.max(seconds, Math.min(60, 2 ** ++busyTries)) * 1000;
+        return setState("idle");
+      }
+      retryAt = at() + seconds * 1000;
       limitedUntil = retryAt;
     } else {
       retryAt = at() + OFFLINE_RETRY_MS;
-      if (serverWorked) downSince ??= at();
+      cycleDown = true;
+      serverFailed();
     }
     setState("offline", err.message);
   }
 
-  const holdAiMs = () => (serverWorked && downSince !== null ? Math.max(0, AI_WAIT_MS - (at() - downSince)) : 0);
+  const outageLeftMs = () => (serverWorked && outage && outage.since <= at() ? Math.max(0, outage.since + AI_WAIT_MS - at()) : 0);
+  const holdAiMs = () => (cycleDown || reserveAgainAt ? outageLeftMs() : 0);
 
-  async function viaServer(call) {
-    try {
-      const answer = await call();
-      serverWorked = true;
-      downSince = null;
-      tracker.meta.set(SERVER_HAS_SYNC, "1");
-      return answer;
-    } catch (err) {
-      failed(err);
-      throw err;
-    }
+  function aiGate() {
+    if (stopped || state === "unsupported" || state === "signed-out" || at() < limitedUntil) return { go: "alone" };
+    const wait = reserveAgainAt ? outageLeftMs() : 0;
+    if (at() < reserveAgainAt) return wait ? { go: "wait", ms: Math.min(wait, reserveAgainAt - at()) } : { go: "alone" };
+    return reserveAgainAt && !wait ? { go: "alone", probe: true } : { go: "reserve" };
   }
 
-  async function uploadUnlessFull(found, sent) {
+  async function reserve(keysToReserve) {
+    if (reserveAgainAt) reserveAgainAt = at() + RESERVE_RETRY_MS;
     try {
-      await upload(found, sent);
+      const answer = await client.reserve(keysToReserve);
+      serverAnswered();
+      reserveAgainAt = 0;
+      return answer;
     } catch (err) {
-      if (!(err instanceof VaultError && err.status === 413 && err.code === "VAULT_FULL")) throw err;
-      fullUntil = at() + FULL_RETRY_MS;
-      fullMessage = err.message;
+      const busy = err.status === 429 && (err.retryAfter ?? 60) <= BUSY_VAULT_SECONDS;
+      if (NO_SYNC_STATUSES.has(err.status) || err.status === 401) failed(err);
+      else if (err.status === 429 && !busy) limitedUntil = at() + (err.retryAfter ?? 60) * 1000;
+      else {
+        serverFailed();
+        reserveAgainAt = at() + (busy ? BUSY_RETRY_MS : RESERVE_RETRY_MS);
+      }
+      throw err;
     }
   }
 
@@ -430,8 +490,9 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
 
   async function cycle() {
     lastRunAt = at();
+    nudged = false;
     const found = { received: 0, applied: 0, unreadable: 0, failed: [] };
-    const sent = { stored: 0, progress: 0, rejected: [], stuck: false };
+    const sent = { stored: 0, progress: 0, rejected: [], stuck: false, full: false, freed: false, missed: false };
     setState("syncing");
     try {
       try {
@@ -439,7 +500,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
         await retryParked(found);
         downloaded(db, lastRunAt);
         sendWhatCloudLacks();
-        if (at() >= fullUntil) await uploadUnlessFull(found, sent);
+        await upload(found, sent);
       } finally {
         if (found.applied) onApplied?.();
       }
@@ -450,25 +511,26 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       if (stopped) setState("idle");
       else failed(err);
     }
-    answered = true;
-    for (const resolve of firstAnswer.splice(0)) resolve();
     return { received: found.received, sent: sent.stored, rejected: sent.rejected.length, state, error };
   }
 
-  function run() {
+  function run({ asked = false } = {}) {
+    if (asked) refused.clear();
     if (stopped) return Promise.resolve({ state, error });
     running ??= cycle().finally(() => {
       running = null;
-      if (again && !stopped) {
-        again = false;
-        void run();
-      }
     });
     return running;
   }
 
+  function paceMs() {
+    spent = spent.filter((time) => time > at() - HOUR_MS && time <= at());
+    return PACE.find(([requests]) => spent.length >= requests)[1];
+  }
+
   function due() {
-    if (stopped || running || at() < retryAt) return false;
+    if (stopped || running || at() < retryAt || Math.abs(at() - lastRunAt) < paceMs()) return false;
+    if (nudged) return true;
     const span = at() >= uploadsAt ? tracker.dirtySpan() : null;
     if (span?.first && (Date.parse(span.last) <= at() - SETTLE_MS || Date.parse(span.first) <= at() - MOST_SETTLE_MS)) return true;
     return at() - lastRunAt >= SYNC_EVERY_MS;
@@ -494,27 +556,14 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       timer = null;
     },
     holdAiMs,
-    aiGate() {
-      if (stopped || state === "unsupported" || state === "signed-out") return { go: "alone" };
-      if (!serverWorked) return { go: answered ? "alone" : "unknown" };
-      const wait = Math.max(holdAiMs(), limitedUntil - at());
-      return wait > 0 ? { go: "wait", ms: wait } : { go: "reserve" };
-    },
-    firstAnswer: (maxMs) => (answered ? Promise.resolve() : new Promise((resolve) => {
-      const timer = setTimeout(resolve, maxMs);
-      timer.unref?.();
-      firstAnswer.push(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-    })),
+    aiGate,
     recordKey: (kind, id) => recordKey(keys, kind, id),
-    reserve: (keysToReserve) => viaServer(() => client.reserve(keysToReserve)),
-    release: (keysToRelease) => viaServer(() => client.release(keysToRelease)),
+    reserve,
+    release: client.release,
+    needsRoom: () => refused.size,
     nudge() {
-      if (stopped || at() < retryAt) return;
-      if (running) again = true;
-      else void run();
+      nudged = true;
+      void tick().catch(() => void 0);
     },
     addAiFromOthers: (count) => tracker.meta.set(AI_FROM_OTHERS, Number(tracker.meta.get(AI_FROM_OTHERS) ?? 0) + count),
     status: () => ({ state, lastSyncedAt, error, received, aiFromOthers: Number(tracker.meta.get(AI_FROM_OTHERS) ?? 0) })

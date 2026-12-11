@@ -129,6 +129,7 @@ export function createTracker({ db, inTransaction }) {
       const enqueue = db.prepare(`INSERT INTO sync_dirty (kind, id, at) VALUES (?, ?, ${NOW_SQL}) ON CONFLICT (kind, id) DO NOTHING`);
       for (const kind of registry.all) {
         if (get(scannedMeta(kind.kind)) === String(kind.version)) continue;
+        kind.fill?.(db);
         for (const id of kind.ids(db)) enqueue.run(kind.kind, id);
         set(scannedMeta(kind.kind), kind.version);
         scanned.push(kind.kind);
@@ -182,8 +183,8 @@ export function createTracker({ db, inTransaction }) {
     meta: { get, set },
     cursor: () => Number(get(CURSOR_META) ?? 0),
     setCursor: (seq) => set(CURSOR_META, seq),
-    dirtySpan: () => db.prepare("SELECT min(at) AS first, max(at) AS last FROM sync_dirty").get(),
-    dirty: (limit) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty ORDER BY at, kind, id LIMIT ?").all(limit),
+    dirtySpan: () => db.prepare("SELECT min(at) AS first, max(at) AS last FROM sync_dirty WHERE kind NOT IN ('ai-brief', 'ai-result', 'event-note')").get(),
+    dirty: (limit) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty ORDER BY kind IN ('ai-brief', 'ai-result', 'event-note'), at, kind, id LIMIT ?").all(limit),
     dirtyEntry: (kind, id) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty WHERE kind = ? AND id = ?").get(kind, id) ?? null,
     touch: (kind, id) => void db.prepare(`INSERT INTO sync_dirty (kind, id, at) VALUES (?, ?, ${NOW_SQL}) ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at`).run(kind, id),
     clearDirty: (kind, id, rev = null) => void db.prepare("DELETE FROM sync_dirty WHERE kind = ? AND id = ? AND (? IS NULL OR rev = ?)").run(kind, id, rev, rev),

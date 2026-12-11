@@ -10496,7 +10496,7 @@ const createUiSlice = (e, t) => ({
       e((r) => ({
         aiPanelThreadId: r.aiPanelThreadId === o ? null : o,
       })),
-    requestAiBrief: async (o) => {
+    requestAiBrief: async (o, fresh = false) => {
       const r = centralControlApi.generateThreadBrief;
       if (!r || t().aiBriefPending[o]) return;
       e((l) => {
@@ -10511,7 +10511,7 @@ const createUiSlice = (e, t) => ({
       });
       let s;
       try {
-        s = await r(o);
+        s = await r(o, fresh);
       } catch (l) {
         s = {
           thread: null,
@@ -19961,7 +19961,7 @@ function ThreadReadingPane() {
                   <button
                     type="button"
                     onClick={() => {
-                      requestAiBrief(e.id);
+                      requestAiBrief(e.id, true);
                     }}
                     className="rounded font-semibold text-ai hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >

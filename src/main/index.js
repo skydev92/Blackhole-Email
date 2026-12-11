@@ -28,6 +28,7 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { eventBriefBasis } from "./cloud-sync/ai-ids.js";
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
@@ -4091,7 +4092,9 @@ class AiSortingWorker {
   asking;
   /** Sorts what is waiting, unless sorting is off, already running, or waiting to retry. */
   kick() {
-    if (this.stopped || this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
+    if (this.stopped) return;
+    this.once?.adoptShared();
+    if (this.running || this.retryTimer || !this.db.getSettings().aiSorting) return;
     this.running = true;
     this.publish();
     void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
@@ -4264,8 +4267,9 @@ class AiSortingWorker {
       const held = this.holdBackHiding(decisions, groups.flatMap((group) => group.rules));
       decisions = decisions.filter((d) => !held.has(d.threadId));
       const answered = new Set(decisions.map((d) => d.threadId));
+      const marks = this.once?.marksBefore(batch);
       this.db.finishAiSorting(decisions);
-      this.share(batch, decisions);
+      this.share(batch, decisions, marks);
       const leftAsTheyAre = this.retryLater(
         batch.filter(({ thread: thread2 }) => !answered.has(thread2.id) && !held.has(thread2.id)).map(({ thread: thread2, message }) => ({ threadId: thread2.id, messageId: message.id }))
       );
@@ -4282,14 +4286,14 @@ class AiSortingWorker {
       this.error = void 0;
     }
   }
-  share(batch, decisions) {
+  share(batch, decisions, marks) {
     if (!this.once) return;
     try {
       const rules = this.db.listRules();
       const byThread = new Map(batch.map((item) => [item.thread.id, item]));
       this.once.recordEmails(decisions.flatMap((decision) => {
         const item = byThread.get(decision.threadId);
-        return item ? [{ ...item, result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
+        return item ? [{ ...item, had: marks?.get(decision.threadId), result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
       }));
     } catch (err) {
       console.warn(`[ai once] couldn't keep the answers for the other devices: ${describeError(err, String(err))}`);
@@ -4394,7 +4398,7 @@ function readBriefAnswer(answer, forMessageId, writtenBy) {
     writtenBy
   };
 }
-async function writeBrief(db, threadId) {
+async function writeBrief(db, threadId, once = aiOnce, fresh = false) {
   let provider = "The AI";
   try {
     const settings = db.getSettings();
@@ -4402,6 +4406,8 @@ async function writeBrief(db, threadId) {
     const thread2 = db.getThreadById(threadId);
     const latest = thread2?.messages.at(-1);
     if (!thread2 || !latest) return { thread: null };
+    const shared = fresh ? null : once?.sharedBrief(thread2);
+    if (shared) return { thread: db.saveThreadAiBrief(threadId, shared) };
     const account = db.getAccountById(thread2.accountId);
     const answer = await completeWithProvider(
       db,
@@ -4409,31 +4415,31 @@ async function writeBrief(db, threadId) {
       buildBriefPrompt(thread2, account ? { name: account.displayName, email: account.email } : null)
     );
     const brief = readBriefAnswer(answer, latest.id, aiProviderName(defaultAiChoice(settings)));
-    return { thread: db.saveThreadAiBrief(threadId, brief) };
+    return { thread: db.saveThreadAiBrief(threadId, once?.recordBrief(thread2, brief, fresh) ?? brief) };
   } catch (err) {
     return { thread: null, error: `${provider} couldn't summarize this: ${describeError(err, String(err))}` };
   }
 }
 const briefsInFlight = /* @__PURE__ */ new Map();
 let waitingBrief = null;
-function startBrief(db, threadId) {
-  const run2 = writeBrief(db, threadId).finally(() => {
+function startBrief(db, threadId, once, fresh) {
+  const run2 = writeBrief(db, threadId, once, fresh).finally(() => {
     briefsInFlight.delete(threadId);
     const next = waitingBrief;
     if (!next) return;
     waitingBrief = null;
-    void requestThreadBrief(db, next.threadId).then(next.resolve, () => next.resolve({ thread: null }));
+    void requestThreadBrief(db, next.threadId, next.once, next.fresh).then(next.resolve, () => next.resolve({ thread: null }));
   });
   briefsInFlight.set(threadId, run2);
   return run2;
 }
-function requestThreadBrief(db, threadId) {
+function requestThreadBrief(db, threadId, once = aiOnce, fresh = false) {
   const inFlight2 = briefsInFlight.get(threadId);
   if (inFlight2) return inFlight2;
-  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId);
+  if (briefsInFlight.size < BRIEFS_AT_ONCE) return startBrief(db, threadId, once, fresh);
   waitingBrief?.resolve({ thread: null });
   return new Promise((resolve) => {
-    waitingBrief = { threadId, resolve };
+    waitingBrief = { threadId, once, fresh, resolve };
   });
 }
 const MOST_COUNTED = 1e6;
@@ -8838,6 +8844,35 @@ class AiSortingStore {
       if (batch.length === limit || dropped === 0) return batch;
     }
   }
+  applyRuleActions(rule, next, remote) {
+    const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
+    for (const action of actions) {
+      switch (action) {
+        case "pin":
+          next.isPinned = remote.isPinned = true;
+          break;
+        case "priority":
+          next.isPriority = true;
+          next.smartCategory = "priority";
+          break;
+        case "read":
+          next.isUnread = remote.isUnread = false;
+          break;
+        case "mute":
+          next.isMuted = true;
+          break;
+        case "archive":
+        case "trash":
+          if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
+            next.mailbox = remote.mailbox = action;
+          }
+          break;
+        default:
+          next.smartCategory = action;
+      }
+    }
+    return actions;
+  }
   /**
    * Applies what the AI provider decided: the category, unless you chose one for the conversation
    * or its sender, and the actions of each rule it matched. A matched rule also labels the
@@ -8879,32 +8914,7 @@ class AiSortingStore {
           if (!matched.has(rule.id) || !rule.enabled || !ruleWatchesAccount(rule, thread2.accountId)) {
             continue;
           }
-          const actions = RULE_ACTIONS.filter((a) => rule.actions?.includes(a));
-          for (const action of actions) {
-            switch (action) {
-              case "pin":
-                next.isPinned = remote.isPinned = true;
-                break;
-              case "priority":
-                next.isPriority = true;
-                next.smartCategory = "priority";
-                break;
-              case "read":
-                next.isUnread = remote.isUnread = false;
-                break;
-              case "mute":
-                next.isMuted = true;
-                break;
-              case "archive":
-              case "trash":
-                if (!LOCAL_ONLY_MAILBOXES.has(next.mailbox) && next.mailbox !== "trash") {
-                  next.mailbox = remote.mailbox = action;
-                }
-                break;
-              default:
-                next.smartCategory = action;
-            }
-          }
+          const actions = this.applyRuleActions(rule, next, remote);
           if (labels.has(rule.name)) continue;
           labels.add(rule.name);
           hits.set(rule.id, (hits.get(rule.id) ?? 0) + 1);
@@ -9003,6 +9013,11 @@ class AiSortingStore {
     const contact = this.needs.getContact(thread2.senderEmail.toLowerCase());
     return Boolean(thread2.categoryChosen || contact?.category || contact?.isPriority);
   }
+  ruleForAnswer(thread2, messageId) {
+    const message = thread2.messages.find((m) => m.id === messageId);
+    if (!message || !this.needs.answersQueuedMail(thread2, message)) return null;
+    return this.needs.listRules().find((rule) => rule.id === CRAIGSLIST_REPLY_RULE_ID && rule.enabled && ruleWatchesAccount(rule, thread2.accountId)) ?? null;
+  }
   adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
     const dequeue = this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id = ? AND message_id = ?");
     const sortStarts = this.needs.aiSortStarts();
@@ -9020,8 +9035,13 @@ class AiSortingStore {
           }
           if (result.priority) next.isPriority = true;
           if (result.mute) next.isMuted = true;
-          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name)])];
+          const answering = this.ruleForAnswer(thread2, messageId);
+          const remote = {};
+          if (answering) this.applyRuleActions(answering, next, remote);
+          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name), ...answering ? [answering.name] : []])];
           if (labels.length) next.labels = labels;
+          next.messages = withMessageFlags(thread2.messages, remote);
+          if (answering) this.needs.queueRemoteThreadPatch(next, remote);
         }
         this.needs.writeThread(next);
         threads.push(next);
@@ -9043,12 +9063,14 @@ class AiSortingStore {
     const categoryOf = (result) => result.ruleCategory ?? result.category;
     const next = { ...thread2, aiTriage: { messageId: thread2.aiTriage.messageId, at: thread2.aiTriage.at, ...to.skipped ? { skipped: true } : {} } };
     if (!to.skipped) {
-      const names = new Set(to.rules.map((rule) => rule.name));
-      const undone = new Set(from.rules.map((rule) => rule.name));
-      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label) || names.has(label)), ...names])];
+      const [had, has] = [from, to].map((result) => result.rules.map((rule) => rule.name));
+      const undone = new Set(from.added.labels.filter((name) => !has.includes(name)));
+      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label)), ...has.filter((name) => !had.includes(name))])];
       if (!this.categoryIsYours(thread2) && thread2.smartCategory === categoryOf(from) && categoryOf(to)) next.smartCategory = categoryOf(to);
-      if (from.priority !== to.priority) next.isPriority = to.priority;
-      if (from.mute !== to.mute) next.isMuted = to.mute;
+      for (const [mark, field] of [["priority", "isPriority"], ["mute", "isMuted"]]) {
+        if (to[mark] && !from[mark]) next[field] = true;
+        else if (!to[mark] && from.added[mark]) next[field] = false;
+      }
     }
     if (JSON.stringify(next) !== JSON.stringify(thread2)) this.needs.writeThread(next);
   }
@@ -10034,20 +10056,6 @@ function eventBriefLines(text2) {
 }
 function tidyEventBrief(text2) {
   return text2.split(/\r?\n/).map((line2) => line2.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, EVENT_BRIEF_MAX_LINES).join("\n").slice(0, EVENT_BRIEF_MAX_CHARS).trim();
-}
-const BRIEF_ASKING = 1;
-function eventBriefBasis(event) {
-  const said = [
-    BRIEF_ASKING,
-    event.accountId,
-    event.title.trim(),
-    event.notes?.trim() ?? "",
-    event.location?.trim() ?? "",
-    event.organizer?.trim().toLowerCase() ?? "",
-    event.attendees.map((a) => a.trim().toLowerCase()).sort(),
-    event.linkedThreadId ?? ""
-  ];
-  return createHash("sha256").update(JSON.stringify(said)).digest("base64url").slice(0, 24);
 }
 function shown({ attempts: _attempts, ...brief }) {
   return brief;
@@ -18996,7 +19004,7 @@ class EventBriefWriter {
         const note = notes.get(event.id);
         if (note !== void 0) {
           this.db.saveAiEventBrief(event.id, basis, { text: note, writtenBy });
-          this.once?.recordNotes([{ basis, text: tidyEventBrief(note), writtenBy }]);
+          this.once?.recordNotes([{ event, text: tidyEventBrief(note), writtenBy }]);
           this.settle(event.id);
           continue;
         }
@@ -19096,7 +19104,7 @@ class EventBriefWriter {
         changed = true;
         continue;
       }
-      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(basis);
+      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(event);
       if (twin) {
         this.db.saveAiEventBrief(event.id, basis, { text: twin.text, ...twin.writtenBy ? { writtenBy: twin.writtenBy } : {} });
         this.settle(event.id);
@@ -24610,7 +24618,7 @@ function aiProgressSender(sender, requestId) {
 function aiServices(db) {
   return {
     composeAssist: (input, onProgress) => runAiComposeAssist(db, input, onProgress),
-    threadBrief: (threadId) => requestThreadBrief(db, threadId)
+    threadBrief: (threadId, { fresh = false } = {}) => requestThreadBrief(db, threadId, aiOnce, fresh)
   };
 }
 function registerAiHandlers(db, host, ai = aiServices(db)) {
@@ -24627,7 +24635,7 @@ function registerAiHandlers(db, host, ai = aiServices(db)) {
     "cockpit:ai-compose-assist",
     (e, input) => ai.composeAssist(input, aiProgressSender(e.sender, input.requestId))
   );
-  handleIpc("cockpit:ai-thread-brief", (_e, threadId) => ai.threadBrief(threadId));
+  handleIpc("cockpit:ai-thread-brief", (_e, threadId, fresh) => ai.threadBrief(threadId, { fresh: fresh === true }));
   handleIpc("cockpit:prepare-ai", () => prepareAiProvider(db));
   handleIpc("cockpit:ai-usage", (_e, force) => readAiUsage(db, force === true));
   handleIpc("cockpit:detect-ai-clis", () => detectAiClis());
@@ -29625,4 +29633,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress, windowsSignerVerdict, windowsInstallerVerdict, compareUpdateVersions, parseUpdateVersion, requireOwnSignature, readInstallerSignature, UPDATE_SIGNER, SIGNATURE_SCRIPT, AppUpdates, offerKey };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, requestThreadBrief, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress, windowsSignerVerdict, windowsInstallerVerdict, compareUpdateVersions, parseUpdateVersion, requireOwnSignature, readInstallerSignature, UPDATE_SIGNER, SIGNATURE_SCRIPT, AppUpdates, offerKey };

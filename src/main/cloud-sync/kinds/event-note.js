@@ -1,24 +1,28 @@
-const parse = (text) => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
+import { eventBriefBasis, isKnown, keepFrom, parse, sharedNoteId } from "../ai-ids.js";
+
+function fill(db) {
+  const known = isKnown(db, "event-note");
+  const since = keepFrom();
+  const keep = db.prepare("INSERT OR IGNORE INTO ai_shared_notes (id, payload) VALUES (?, ?)");
+  const written = db.prepare(
+    `SELECT e.payload AS event, b.basis AS basis, json_extract(b.payload, '$.text') AS text, json_extract(b.payload, '$.writtenBy') AS writtenBy
+       FROM event_briefs b JOIN calendar_events e ON e.id = b.event_id
+       WHERE json_extract(b.payload, '$.by') = 'ai' AND json_extract(b.payload, '$.error') IS NULL
+         AND json_extract(b.payload, '$.writing') IS NULL AND json_extract(b.payload, '$.writtenBy') IS NOT NULL`
+  );
+  for (const row of written.all()) {
+    const event = parse(row.event);
+    const id = event && event.endAt >= since && row.basis === eventBriefBasis(event) && sharedNoteId(db, event);
+    if (id && !known(id)) keep.run(id, JSON.stringify({ text: row.text, writtenBy: row.writtenBy, at: event.endAt }));
   }
-};
+}
 
 export default {
   kind: "event-note",
   version: 1,
   sources: [{ table: "ai_shared_notes", id: (row) => `${row}.id`, columns: ["payload"] }],
-  ids: (db) => {
-    db.exec(
-      `INSERT OR IGNORE INTO ai_shared_notes (id, payload)
-         SELECT basis, json_object('text', json_extract(payload, '$.text'), 'writtenBy', json_extract(payload, '$.writtenBy')) FROM event_briefs
-         WHERE basis <> '' AND json_extract(payload, '$.by') = 'ai' AND json_extract(payload, '$.error') IS NULL
-           AND json_extract(payload, '$.writing') IS NULL AND json_extract(payload, '$.writtenBy') IS NOT NULL`
-    );
-    return db.prepare("SELECT id FROM ai_shared_notes").all().map((row) => row.id);
-  },
+  fill,
+  ids: (db) => db.prepare("SELECT id FROM ai_shared_notes").all().map((row) => row.id),
   read: (db, id) => {
     const row = db.prepare("SELECT payload FROM ai_shared_notes WHERE id = ?").get(id);
     return row ? parse(row.payload) : null;

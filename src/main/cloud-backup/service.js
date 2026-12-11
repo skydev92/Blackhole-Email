@@ -504,7 +504,7 @@ export function createCloudBackup(deps) {
     if (!state.enabled) throw new Error("Cloud sync is off.");
     if (!state.lastVersion && state.role === "owner" && !working) await exclusive(runBackup);
     await startSync();
-    await sync?.engine.run();
+    await sync?.engine.run({ asked: true });
     devices = { ...devices, at: 0 };
     return status({ refresh: true });
   }
