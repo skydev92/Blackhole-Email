@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import aiResult from "./kinds/ai-result.js";
 
 const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
 
-export const KINDS = [];
+export const KINDS = [aiResult];
 
 export const merge = {
   firstWins: (_local, remote) => remote.fields,

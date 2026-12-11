@@ -1,5 +1,5 @@
 import { VaultError } from "../cloud-backup/vault-client.js";
-import { RecordFormatError, fieldsHash, openRecord, sealRecord } from "./record.js";
+import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord } from "./record.js";
 
 const PAGE_RECORDS = 500;
 const UPLOAD_RECORDS = 200;
@@ -18,6 +18,7 @@ const STUCK_RETRY_MS = 60_000;
 const AI_WAIT_MS = 10 * 60_000;
 const SERVER_HAS_SYNC = "server_has_sync";
 const LAST_SYNCED = "last_synced_at";
+const AI_FROM_OTHERS = "ai_from_others";
 
 const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
@@ -36,6 +37,11 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
   let retryAt = 0;
   let uploadsAt = 0;
   let fullUntil = 0;
+  let limitedUntil = 0;
+  let answered = false;
+  let again = false;
+  let received = 0;
+  const firstAnswer = [];
   const unanswered = new Map();
   let fullMessage = null;
   const at = () => now().getTime();
@@ -121,6 +127,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       }
       receiveAll(page.records, found, { cursor: page.last });
       found.received += page.records.length;
+      received += page.records.length;
       if (!page.more || page.last <= after) return;
     }
   }
@@ -243,12 +250,29 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       setState("signed-out", err.message);
       return onSignedOut?.(err);
     }
-    if (err.status === 429) retryAt = at() + (err.retryAfter ?? 60) * 1000;
-    else {
+    if (err.status === 429) {
+      retryAt = at() + (err.retryAfter ?? 60) * 1000;
+      limitedUntil = retryAt;
+    } else {
       retryAt = at() + OFFLINE_RETRY_MS;
       if (serverWorked) downSince ??= at();
     }
     setState("offline", err.message);
+  }
+
+  const holdAiMs = () => (serverWorked && downSince !== null ? Math.max(0, AI_WAIT_MS - (at() - downSince)) : 0);
+
+  async function viaServer(call) {
+    try {
+      const answer = await call();
+      serverWorked = true;
+      downSince = null;
+      tracker.meta.set(SERVER_HAS_SYNC, "1");
+      return answer;
+    } catch (err) {
+      failed(err);
+      throw err;
+    }
   }
 
   async function uploadUnlessFull(found, sent) {
@@ -273,6 +297,8 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     } catch (err) {
       failed(err);
     }
+    answered = true;
+    for (const resolve of firstAnswer.splice(0)) resolve();
     return { received: found.received, sent: sent.stored, rejected: sent.rejected.length, state, error };
   }
 
@@ -280,6 +306,10 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     if (stopped) return Promise.resolve({ state, error });
     running ??= cycle().finally(() => {
       running = null;
+      if (again && !stopped) {
+        again = false;
+        void run();
+      }
     });
     return running;
   }
@@ -309,7 +339,30 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       clearInterval(timer);
       timer = null;
     },
-    holdAiMs: () => (serverWorked && downSince !== null ? Math.max(0, AI_WAIT_MS - (at() - downSince)) : 0),
-    status: () => ({ state, lastSyncedAt, error })
+    holdAiMs,
+    aiGate() {
+      if (stopped || state === "unsupported" || state === "signed-out") return { go: "alone" };
+      if (!serverWorked) return { go: answered ? "alone" : "unknown" };
+      const wait = Math.max(holdAiMs(), limitedUntil - at());
+      return wait > 0 ? { go: "wait", ms: wait } : { go: "reserve" };
+    },
+    firstAnswer: (maxMs) => (answered ? Promise.resolve() : new Promise((resolve) => {
+      const timer = setTimeout(resolve, maxMs);
+      timer.unref?.();
+      firstAnswer.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    })),
+    recordKey: (kind, id) => recordKey(keys, kind, id),
+    reserve: (keysToReserve) => viaServer(() => client.reserve(keysToReserve)),
+    release: (keysToRelease) => viaServer(() => client.release(keysToRelease)),
+    nudge() {
+      if (stopped || at() < retryAt) return;
+      if (running) again = true;
+      else void run();
+    },
+    addAiFromOthers: (count) => tracker.meta.set(AI_FROM_OTHERS, Number(tracker.meta.get(AI_FROM_OTHERS) ?? 0) + count),
+    status: () => ({ state, lastSyncedAt, error, received, aiFromOthers: Number(tracker.meta.get(AI_FROM_OTHERS) ?? 0) })
   };
 }

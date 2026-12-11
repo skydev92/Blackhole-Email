@@ -95,9 +95,9 @@ export function createVaultClient({ baseUrl, send = fetch, deviceToken = null })
     },
     records: async ({ after, limit }) => jsonOf(await call("GET", `records?after=${after}&limit=${limit}`)),
     postRecords: async (records) => jsonOf(await call("POST", "records", { json: { records }, timeoutMs: 60_000 })),
-    reserve: async (keys) => jsonOf(await call("POST", "reservations", { json: { keys } })),
+    reserve: async (keys) => jsonOf(await call("POST", "reservations", { json: { keys }, timeoutMs: 8_000 })),
     async release(keys) {
-      const res = await call("POST", "reservations/release", { json: { keys } });
+      const res = await call("POST", "reservations/release", { json: { keys }, timeoutMs: 8_000 });
       if (!res.ok) throw await failure(res);
     },
     async removeDevice(id) {

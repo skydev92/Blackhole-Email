@@ -28,6 +28,7 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { AI_SHARED_SCHEMA } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
@@ -8875,6 +8876,66 @@ class AiSortingStore {
     this.needs.writeThread(next);
     return next;
   }
+  deferAiSorting(threadIds, untilMs) {
+    const postpone = this.db.prepare("UPDATE ai_triage_queue SET next_attempt_at = ? WHERE thread_id = ?");
+    const until = new Date(untilMs).toISOString();
+    this.needs.inTransaction(() => {
+      for (const threadId of threadIds) postpone.run(until, threadId);
+    });
+  }
+  categoryIsYours(thread2) {
+    const contact = this.needs.getContact(thread2.senderEmail.toLowerCase());
+    return Boolean(thread2.categoryChosen || contact?.category || contact?.isPriority);
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    const dequeue = this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id = ? AND message_id = ?");
+    const sortStarts = this.needs.aiSortStarts();
+    const threads = [];
+    this.needs.inTransaction(() => {
+      for (const { threadId, messageId, result } of items) {
+        dequeue.run(threadId, messageId);
+        const thread2 = this.needs.getThreadById(threadId);
+        if (!thread2 || this.messageToSort(thread2, sortStarts, now2.getTime())?.id !== messageId) continue;
+        const next = { ...thread2, aiTriage: { messageId, at: now2.toISOString(), ...result.skipped ? { skipped: true } : {} } };
+        if (!result.skipped) {
+          if (!this.categoryIsYours(thread2)) {
+            if (result.category && !thread2.aiTriage) next.smartCategory = result.category;
+            if (result.ruleCategory) next.smartCategory = result.ruleCategory;
+          }
+          if (result.priority) next.isPriority = true;
+          if (result.mute) next.isMuted = true;
+          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name)])];
+          if (labels.length) next.labels = labels;
+        }
+        this.needs.writeThread(next);
+        threads.push(next);
+      }
+    });
+    return { threads };
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    const rows = this.db.prepare(
+      `SELECT q.thread_id AS threadId, q.message_id AS messageId, r.payload AS payload FROM ai_triage_queue q
+         JOIN threads t ON t.id = q.thread_id JOIN accounts a ON a.id = t.account_id
+         JOIN ai_shared_results r ON r.id = lower(json_extract(a.payload, '$.email')) || '|' || q.message_id`
+    ).all();
+    return rows.length ? this.adoptSharedAiResults(rows.map((row) => ({ threadId: row.threadId, messageId: row.messageId, result: JSON.parse(row.payload) })), now2) : { threads: [] };
+  }
+  reapplySharedAiResult({ threadId, from, to }) {
+    const thread2 = this.needs.getThreadById(threadId);
+    if (!thread2?.aiTriage) return;
+    const categoryOf = (result) => result.ruleCategory ?? result.category;
+    const next = { ...thread2, aiTriage: { messageId: thread2.aiTriage.messageId, at: thread2.aiTriage.at, ...to.skipped ? { skipped: true } : {} } };
+    if (!to.skipped) {
+      const names = new Set(to.rules.map((rule) => rule.name));
+      const undone = new Set(from.rules.map((rule) => rule.name));
+      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label) || names.has(label)), ...names])];
+      if (!this.categoryIsYours(thread2) && thread2.smartCategory === categoryOf(from) && categoryOf(to)) next.smartCategory = categoryOf(to);
+      if (from.priority !== to.priority) next.isPriority = to.priority;
+      if (from.mute !== to.mute) next.isMuted = to.mute;
+    }
+    if (JSON.stringify(next) !== JSON.stringify(thread2)) this.needs.writeThread(next);
+  }
 }
 const CONTACT_COLORS = [
   "#0B65E6",
@@ -10562,6 +10623,7 @@ function initializeDatabaseSchema(db, inTransaction) {
     CREATE INDEX IF NOT EXISTS idx_jobs_owner_added ON jobs(profile_id, account_id, added_at DESC);
     CREATE INDEX IF NOT EXISTS idx_jobs_url_key ON jobs(url_key);
   `);
+  db.exec(AI_SHARED_SCHEMA);
   addThreadColumns(db);
 }
 function indexSearchRows(db) {
@@ -17505,6 +17567,18 @@ class LocalCockpitDatabase extends MailStore {
   }
   saveThreadAiBrief(threadId, brief) {
     return this.aiSorting.saveThreadAiBrief(threadId, brief);
+  }
+  deferAiSorting(threadIds, untilMs) {
+    this.aiSorting.deferAiSorting(threadIds, untilMs);
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptSharedAiResults(items, now2);
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptQueuedSharedAiResults(now2);
+  }
+  reapplySharedAiResult(change) {
+    this.aiSorting.reapplySharedAiResult(change);
   }
   /** Rules, templates, profiles and their Application Details: a store of their own (db-rules-profiles.ts). */
   rulesAndProfiles = new RulesAndProfilesStore({
