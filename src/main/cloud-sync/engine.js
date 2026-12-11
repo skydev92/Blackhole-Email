@@ -5,6 +5,7 @@ import { downloaded } from "./waking.js";
 
 const PAGE_RECORDS = 500;
 const SLICE_RECORDS = 100;
+const READ_RECORDS = 25;
 const UPLOAD_RECORDS = 200;
 const UPLOAD_BYTES = 700 * 1024;
 const MOST_ROUNDS = 50;
@@ -187,10 +188,10 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     }
   }
 
-  async function inSlices(items, run) {
+  async function inSlices(items, run, size = SLICE_RECORDS) {
     let from = 0;
-    while (from + SLICE_RECORDS < items.length) {
-      await run(items.slice(from, (from += SLICE_RECORDS)), false);
+    while (from + size < items.length) {
+      await run(items.slice(from, (from += size)), false);
       await breathe();
     }
     await run(items.slice(from), true);
@@ -316,7 +317,9 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       const batch = tracker.dirty(UPLOAD_RECORDS);
       if (!batch.length) return;
       const before = sent.progress;
-      const items = await withSecrets([], () => prepareUpload(batch, sent));
+      const items = [];
+      await inSlices(batch, async (entries) => items.push(...(await withSecrets([], () => inTransaction(() => prepareUpload(entries, sent))))), READ_RECORDS);
+      await breathe();
       let size = 0;
       let chunk = [];
       const flush = async () => {
