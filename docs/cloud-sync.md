@@ -39,6 +39,7 @@ defineKind({
 - `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download.
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
 - `secret: true` marks a kind that holds secrets. It adds `ciphers(db)` (every sealed secret it may read) and `secrets(fields)` (every secret it may write). The engine opens and seals these first; `plainSecret` and `sealedSecret` then answer at once, and a step whose secret changed meanwhile is rolled back and run again. `identity(fields)` picks the part that decides whether an item changed.
+- `untouched(db, id)`, optional, says that an item is one the app made and the person never changed. It isn't sent until it is edited or deleted, and one the cloud has deleted is removed even in the first merge.
 - `quiet: true` means that what `apply` changes in other kinds isn't a local edit.
 - Raise `version` when `read` changes shape. The kind is then scanned and uploaded again.
 
@@ -110,7 +111,7 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | Kind | What travels | What stays on the device |
 | --- | --- | --- |
 | `template` | the whole template | |
-| `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider |
+| `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider, a starter rule nobody edited |
 | `profile` | the profile, its accounts as addresses | export folder (a path), cached weather |
 | `applicant-details` | the answers, mailboxes keyed by address | passwords, the resume file's name |
 | `job` | the job's fields; id is `profile|address|url key` | the local id, "resume made" (a file here) |

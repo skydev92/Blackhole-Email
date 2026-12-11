@@ -1,9 +1,15 @@
 import { accountsOfEmails, emailsOfAccounts } from "../accounts.js";
-import { onlyKeys, payloadKind, withoutKeys, withoutPayloadKeys } from "../payload-kind.js";
+import { onlyKeys, parse, payloadKind, withoutKeys, withoutPayloadKeys } from "../payload-kind.js";
+import { fieldsHash } from "../record.js";
 
-const LOCAL = ["hitsThisWeek", "aiProvider"];
+const LOCAL = ["hitsThisWeek", "hitsWeekOf", "aiProvider"];
+let starters = {};
 
-export default payloadKind({
+export const useStarterRules = (rules) => {
+  starters = rules;
+};
+
+const rule = payloadKind({
   kind: "rule",
   table: "automation_rules",
   key: "id",
@@ -19,5 +25,13 @@ export default payloadKind({
     const scope = fields.accountScope === "all" ? "all" : accountsOfEmails(db, fields.accountScope);
     return scope === null ? false : { aiProvider: null, hitsThisWeek: 0, ...onlyKeys(existing, LOCAL), ...fields, accountScope: scope };
   },
-  write: (db, id, payload) => void db.prepare("INSERT OR REPLACE INTO automation_rules (id, payload) VALUES (?, ?)").run(id, JSON.stringify(payload))
+  write: (db, id, payload) => void db.prepare("INSERT INTO automation_rules (id, payload) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload").run(id, JSON.stringify(payload))
 });
+
+export default {
+  ...rule,
+  untouched: (db, id) => {
+    const row = db.prepare("SELECT payload FROM automation_rules WHERE id = ?").get(id);
+    return Boolean(row && starters[id]) && fieldsHash(withoutKeys(parse(row.payload) ?? {}, LOCAL)) === fieldsHash({ id, ...starters[id], accountScope: "all", enabled: true });
+  }
+};

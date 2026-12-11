@@ -31,6 +31,7 @@ import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
+import { useStarterRules } from "./cloud-sync/kinds/rule.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
 import { removeOnRequest } from "./cloud-sync/removal.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
@@ -3899,6 +3900,7 @@ const STARTER_RULES = {
     actions: []
   }
 };
+useStarterRules(STARTER_RULES);
 function ruleWeekKey(date = /* @__PURE__ */ new Date()) {
   const sunday = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
   const mm = String(sunday.getMonth() + 1).padStart(2, "0");

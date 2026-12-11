@@ -89,7 +89,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
     const local = kind.read(db, id);
     const synced = tracker.record(kind.kind, id);
     const localHash = local == null ? null : hashOf(kind, local);
-    const edited = local != null && localHash !== synced?.hash;
+    const edited = local != null && localHash !== synced?.hash && !kind.untouched?.(db, id);
     const kept = edited && !synced && !tracker.isMerged(kind);
     tracker.saveRecord({ kind: kind.kind, id, key, version, hash: kept ? localHash : null, deleted: true });
     if (edited && !kept) return tracker.touch(kind.kind, id);
@@ -225,6 +225,10 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       if (local === undefined || (gone && (!synced || synced.deleted || !mayDelete(kind)))) drop();
       else if (gone && kind.cache) items.push({ entry, key: synced.key, base: synced.version, wireDelete: true, deleted: true, hash: null });
       else if (!gone && synced?.hash === hashOf(kind, local)) drop();
+      else if (!synced && kind.untouched?.(db, entry.id)) {
+        tracker.saveRecord({ kind: entry.kind, id: entry.id, key: recordKey(keys, entry.kind, entry.id), version: 0, hash: hashOf(kind, local) });
+        drop();
+      }
       else {
         const base = synced?.version ?? 0;
         const hash = gone ? null : hashOf(kind, local);

@@ -24,6 +24,7 @@ const KIND_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const SQL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CACHES = new Set(["ai-result", "event-note"]);
 const KIND_FUNCTIONS = ["ids", "read", "apply", "remove", "merge"];
+const OPTIONAL_FUNCTIONS = ["untouched"];
 
 export const KINDS = [account, aiResult, applicantDetails, applicantPassword, contact, conversation, employerSignIn, event, eventNote, job, profile, proxy, rule, savedKey, setting, signIn, template];
 
@@ -45,6 +46,9 @@ export function defineKind(definition) {
   sources.forEach((source) => checkSource(kind, source));
   for (const name of KIND_FUNCTIONS) {
     if (typeof definition[name] !== "function") throw new Error(`The sync kind “${kind}” needs a ${name} function.`);
+  }
+  for (const name of OPTIONAL_FUNCTIONS) {
+    if (definition[name] !== undefined && typeof definition[name] !== "function") throw new Error(`The sync kind “${kind}” has a ${name} that isn’t a function.`);
   }
   return Object.freeze({ ...definition, cache: CACHES.has(kind) });
 }
