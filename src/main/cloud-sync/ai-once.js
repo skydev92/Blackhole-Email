@@ -15,21 +15,29 @@ export const AI_SHARED_SCHEMA = `
     waiting INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS idx_ai_shared_briefs_waiting ON ai_shared_briefs(waiting) WHERE waiting = 1;
+  CREATE TABLE IF NOT EXISTS ai_shared_waits (
+    id TEXT PRIMARY KEY,
+    since INTEGER NOT NULL
+  ) WITHOUT ROWID;
 `;
 
 const RESULTS = "ai-result";
 const NOTES = "event-note";
 const MOST_KEYS = 50;
-const WINDOW_BATCHES = 8;
+const WORK_AHEAD_MS = 120_000;
+const SLOW_BATCH_MS = 30_000;
+const BARREN_WINDOWS = 3;
 const HOLD_MS = 3 * 60_000;
+const RENEW_MS = 30_000;
 const BUSY_MS = 60_000;
-const FLUSH_MS = 30_000;
-const LOOK_AGAIN_MS = [15_000, 30_000];
+const WAIT_MS = 10 * 60_000;
+const LOOK_AGAIN_MS = [10_000, 25_000, 45_000];
 const DAY_MS = 24 * 60 * 60_000;
 const BRIEF_WAIT_MS = 90 * DAY_MS;
 const BRIEF_NEAR_MS = 60 * 60_000;
 const BRIEF_LOOK_MS = 20_000;
 const BRIEFS_PER_LOOK = 100;
+
 const PROVIDER_MESSAGE = /^(gm|ms)-msg-/;
 
 export function sharedMessageId(account, message) {
@@ -60,9 +68,12 @@ const briefOf = ({ sentAt: _at, quickReplies, ...rest }, forMessageId) => ({
 
 export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, now = Date.now }) {
   const holds = new Map();
-  const resting = new Map();
-  let flushTimer = null;
-  let flushedAt = 0;
+  const asking = new Set();
+  let renewTimer = null;
+  let workStartedAt = 0;
+  let batchMs = null;
+  let barren = 0;
+  let heldSince = null;
   let seenReceived = 0;
   let waiting = false;
   let lookTimers = [];
@@ -72,8 +83,6 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   const keyOf = (kind, id) => `${kind}\0${id}`;
   const isHeld = (kind, id) => (holds.get(keyOf(kind, id)) ?? 0) > now();
-  const isResting = (kind, id) => (resting.get(keyOf(kind, id)) ?? 0) > now();
-  const isFree = (kind, id) => !isHeld(kind, id) && !isResting(kind, id);
 
   function rowsOf(table, ids) {
     const found = new Map();
@@ -108,15 +117,52 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       const after = sync.aiGate();
       return after.go === "reserve" ? { go: "alone" } : after;
     }
+    settleWaits(kind, deal.granted);
     for (const id of deal.granted) holds.set(keyOf(kind, id), now() + HOLD_MS);
-    for (const id of deal.busy) resting.set(keyOf(kind, id), now() + BUSY_MS);
+    for (const id of ids) {
+      if (deal.granted.has(id) || waitsStill(kind, id)) continue;
+      holds.set(keyOf(kind, id), now() + HOLD_MS);
+      deal.done.delete(id);
+      deal.busy.delete(id);
+    }
+    if (deal.done.size) sync.nudge();
     return deal;
   }
 
-  async function fetchDone(ids, stillMissing) {
+  function waitsStill(kind, id) {
+    const key = keyOf(kind, id);
+    store.db.prepare("INSERT OR IGNORE INTO ai_shared_waits (id, since) VALUES (?, ?)").run(key, heldSince ?? now());
+    return Math.abs(now() - store.db.prepare("SELECT since FROM ai_shared_waits WHERE id = ?").get(key).since) < WAIT_MS;
+  }
+
+  function settleWaits(kind, ids) {
+    const settle = store.db.prepare("DELETE FROM ai_shared_waits WHERE id = ?");
+    for (const id of ids) settle.run(keyOf(kind, id));
+  }
+
+  function startAsking(kind, ids) {
+    stopAsking(kind);
+    for (const id of ids) if (id && isHeld(kind, id)) asking.add(keyOf(kind, id));
+    if (!asking.size || renewTimer) return;
+    renewTimer = setInterval(renew, RENEW_MS);
+    renewTimer.unref?.();
+  }
+
+  function stopAsking(kind) {
+    for (const key of [...asking]) if (key.startsWith(`${kind}\0`)) asking.delete(key);
+    if (asking.size) return;
+    clearInterval(renewTimer);
+    renewTimer = null;
+  }
+
+  function renew() {
     const sync = engine();
-    for (let round = 0; round < 2 && sync && stillMissing().length; round++) await sync.run();
-    return stillMissing();
+    const ending = [...asking].filter((key) => holds.has(key) && holds.get(key) - now() < BUSY_MS).slice(0, MOST_KEYS);
+    if (!sync || !ending.length || sync.aiGate().go !== "reserve") return;
+    const byKey = new Map(ending.map((key) => [sync.recordKey(...key.split("\0")), key]));
+    sync.reserve([...byKey.keys()]).then(({ granted }) => {
+      for (const key of granted ?? []) if (asking.has(byKey.get(key))) holds.set(byKey.get(key), now() + HOLD_MS);
+    }, () => void 0);
   }
 
   function countAdopted({ threads }) {
@@ -131,6 +177,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     if (!found.length) return [];
     countAdopted(store.adoptSharedAiResults(found.map((item) => ({ threadId: item.thread.id, messageId: item.message.id, result: rows.get(item.id) }))));
     for (const item of found) holds.delete(keyOf(RESULTS, item.id));
+    settleWaits(RESULTS, found.map((item) => item.id));
     return found;
   }
 
@@ -139,12 +186,15 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     return entries.map((entry) => ({ ...entry, id: sharedMessageId(accounts.get(entry.thread.accountId), entry.message) }));
   }
 
+  const windowOf = (size) => Math.min(MOST_KEYS, size * Math.max(1, Math.floor(WORK_AHEAD_MS / Math.max(1, batchMs ?? WORK_AHEAD_MS))));
+
   function reserveAhead(take, size, ahead) {
-    const window = Math.min(MOST_KEYS, WINDOW_BATCHES * size);
+    if (topUp || batchMs === null || batchMs > SLOW_BATCH_MS || !engine()) return;
+    const window = windowOf(size);
     const held = [...holds].filter(([key, until]) => key.startsWith(`${RESULTS}\0`) && until > now()).length;
-    if (topUp || held - ahead >= window / 2 || !engine()) return;
+    if (held - ahead >= window / 3) return;
     topUp = (async () => {
-      const ids = itemsOf(take(window)).filter((item) => item.id && isFree(RESULTS, item.id)).map((item) => item.id).slice(0, MOST_KEYS);
+      const ids = itemsOf(take(window)).filter((item) => item.id && !isHeld(RESULTS, item.id)).map((item) => item.id).slice(0, MOST_KEYS);
       if (ids.length) await negotiate(RESULTS, ids);
     })()
       .catch(() => void 0)
@@ -155,47 +205,59 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   async function arrangeEmails(batch, { take, size }) {
     if (!engine()) return { mine: batch, progress: 0 };
-    const items = itemsOf(batch);
-    if (topUp && items.some((item) => item.id && isFree(RESULTS, item.id))) await topUp;
-    const loose = items.filter((item) => !item.id);
-    const adopted = new Set();
+    const items = new Map();
+    const loose = [];
+    for (const item of itemsOf(batch)) item.id ? items.set(item.id, item) : loose.push(item);
+    const isFree = (id) => !isHeld(RESULTS, id);
+    if (topUp && [...items.keys()].some(isFree)) await topUp;
+    let progress = 0;
     const adoptFrom = (list) => {
-      for (const item of adopt(list.filter((one) => one.id && !adopted.has(one.id)))) adopted.add(item.id);
-    };
-    adoptFrom(items);
-    const unsettled = () => items.filter((item) => item.id && !adopted.has(item.id));
-    const later = new Set();
-    if (unsettled().some((item) => isFree(RESULTS, item.id))) {
-      const windowItems = itemsOf(take(Math.min(MOST_KEYS, WINDOW_BATCHES * size)));
-      adoptFrom(windowItems);
-      const byId = new Map([...items, ...windowItems].filter((item) => item.id && !adopted.has(item.id)).map((item) => [item.id, item]));
-      const ids = [...byId.keys()].filter((id) => isFree(RESULTS, id)).slice(0, MOST_KEYS);
-      const deal = await negotiate(RESULTS, ids);
-      if (deal.go === "wait") {
-        waiting = true;
-        return { mine: [], progress: adopted.size, wait: deal.ms };
+      for (const { id } of adopt(list)) {
+        items.delete(id);
+        progress++;
       }
-      if (deal.go === "alone") return { mine: [...unsettled(), ...loose].map(withoutId), progress: adopted.size };
-      const unfetched = () => {
-        adoptFrom([...deal.done].filter((id) => byId.has(id)).map((id) => byId.get(id)));
-        return [...deal.done].filter((id) => !adopted.has(id));
-      };
-      if (deal.done.size) for (const id of await fetchDone([...deal.done], unfetched)) deal.busy.add(id);
-      for (const id of deal.busy) if (byId.has(id)) later.add(byId.get(id));
-      for (const item of unsettled()) if (!isHeld(RESULTS, item.id)) later.add(item);
-      if (later.size) {
-        lookSoon();
-        store.deferAiSorting([...later].map((item) => item.thread.id), now() + BUSY_MS);
-        for (const item of later) resting.set(keyOf(RESULTS, item.id), now() + BUSY_MS);
+    };
+    adoptFrom([...items.values()]);
+    let deal = null;
+    let deferred = 0;
+    if ([...items.keys()].some(isFree)) {
+      const more = new Map(itemsOf(take(barren ? MOST_KEYS : windowOf(size))).filter((item) => item.id && !items.has(item.id)).map((item) => [item.id, item]));
+      for (const { id } of adopt([...more.values()])) progress += Number(more.delete(id));
+      const all = new Map([...items, ...more]);
+      const ids = [...all.keys()].filter(isFree).slice(0, MOST_KEYS);
+      deal = await negotiate(RESULTS, ids);
+      if (deal.go === "reserve") {
+        const later = ids.filter(isFree);
+        for (const id of later) items.delete(id);
+        store.deferAiSorting(later.map((id) => all.get(id).thread.id), now() + BUSY_MS);
+        deferred = later.length;
+        barren = later.length < ids.length ? 0 : barren + 1;
       }
     }
-    const mine = [...unsettled().filter((item) => isHeld(RESULTS, item.id) && !later.has(item)), ...loose].map(withoutId);
-    if (mine.length) reserveAhead(take, size, mine.length);
-    return { mine, progress: adopted.size + later.size, deferred: later.size };
+    const ready = [...items.values()].filter((item) => deal?.go === "alone" || isHeld(RESULTS, item.id));
+    const mine = [...ready, ...loose].map(withoutId);
+    if (!mine.length) {
+      if (deferred) lookSoon();
+      if (deal?.go !== "wait" && barren < BARREN_WINDOWS) return { mine, progress: progress + deferred, deferred };
+      barren = 0;
+      if (deal.go === "wait") {
+        waiting = true;
+        heldSince ??= now();
+      }
+      return { mine, progress, wait: deal.ms ?? BUSY_MS };
+    }
+    heldSince = null;
+    workStartedAt = now();
+    startAsking(RESULTS, ready.map((item) => item.id));
+    reserveAhead(take, size, ready.length);
+    return { mine, progress: progress + deferred, deferred };
   }
 
   function recordEmails(entries) {
-    if (!engine() || !entries.length) return;
+    if (!engine()) return;
+    stopAsking(RESULTS);
+    if (!entries.length) return;
+    if (workStartedAt) batchMs = now() - workStartedAt;
     const keep = store.db.prepare(
       `INSERT INTO ai_shared_results (id, payload) VALUES (?, ?)
          ON CONFLICT (id) DO UPDATE SET was = CASE WHEN payload <> excluded.payload THEN excluded.payload ELSE was END`
@@ -207,29 +269,14 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
         if (!id) continue;
         keep.run(id, JSON.stringify(result));
         holds.delete(keyOf(RESULTS, id));
+        settleWaits(RESULTS, [id]);
       }
     });
-    flushSoon();
-  }
-
-  function flushSoon() {
-    if (!engine()) return;
     unflushed = true;
-    if (flushTimer) return;
-    flushTimer = setTimeout(() => {
-      flushTimer = null;
-      flushedAt = now();
-      unflushed = false;
-      engine()?.nudge();
-    }, Math.max(0, flushedAt + FLUSH_MS - now()));
-    flushTimer.unref?.();
   }
 
   function flushNow() {
     if (!unflushed) return;
-    clearTimeout(flushTimer);
-    flushTimer = null;
-    flushedAt = now();
     unflushed = false;
     engine()?.nudge();
   }
@@ -248,6 +295,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   function giveBack(kind) {
     const sync = engine();
+    stopAsking(kind);
     const mine = [...holds].filter(([key, until]) => key.startsWith(`${kind}\0`) && until > now()).map(([key]) => key.split("\0"));
     for (const key of [...holds.keys()]) if (key.startsWith(`${kind}\0`)) holds.delete(key);
     if (!sync || !mine.length) return;
@@ -257,41 +305,34 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   async function arrangeNotes(batch) {
     if (!engine() || !batch.length) return { mine: batch, shared: [], later: [] };
-    const ready = (bases) => rowsOf("ai_shared_notes", bases);
-    const known = ready(batch.map((item) => item.basis));
-    const shared = batch.filter((item) => known.has(item.basis)).map((item) => ({ item, note: known.get(item.basis) }));
-    const pending = batch.filter((item) => !known.has(item.basis));
-    if (!pending.length) return { mine: [], shared, later: [] };
-    const deal = await negotiate(NOTES, [...new Set(pending.map((item) => item.basis))].filter((basis) => !isResting(NOTES, basis)));
-    if (deal.go === "wait") {
-      waiting = true;
-      return { mine: [], shared, later: pending, wait: deal.ms };
+    const items = batch.map((item) => ({ item, id: item.basis }));
+    const notes = rowsOf("ai_shared_notes", items.map(({ id }) => id));
+    const shared = items.filter(({ id }) => notes.has(id)).map(({ item, id }) => ({ item, note: notes.get(id) }));
+    const pending = items.filter(({ id }) => !notes.has(id));
+    const free = [...new Set(pending.map(({ id }) => id))].filter((id) => !isHeld(NOTES, id));
+    const deal = free.length ? await negotiate(NOTES, free) : null;
+    const ready = pending.filter(({ id }) => deal?.go === "alone" || isHeld(NOTES, id));
+    const later = pending.filter((one) => !ready.includes(one)).map(({ item }) => item);
+    startAsking(NOTES, ready.map(({ id }) => id));
+    if (ready.length || deal?.go !== "wait") {
+      if (later.length) lookSoon();
+      return { mine: ready.map(({ item }) => item), shared, later };
     }
-    if (deal.go === "alone") return { mine: pending, shared, later: [] };
-    const missing = () => [...deal.done].filter((basis) => !ready([basis]).has(basis));
-    if (deal.done.size) await fetchDone([...deal.done], missing);
-    const filled = ready([...deal.done]);
-    const mine = [];
-    const later = [];
-    for (const item of pending) {
-      if (filled.has(item.basis)) shared.push({ item, note: filled.get(item.basis) });
-      else if (isHeld(NOTES, item.basis)) mine.push(item);
-      else later.push(item);
-    }
-    if (later.length) lookSoon();
-    return { mine, shared, later };
+    waiting = true;
+    return { mine: [], shared, later, wait: deal.ms };
   }
 
   function recordNotes(notes) {
     if (!engine() || !notes.length) return;
     const keep = store.db.prepare("INSERT OR IGNORE INTO ai_shared_notes (id, payload) VALUES (?, ?)");
     store.inTransaction(() => {
-      for (const { basis, text, writtenBy } of notes) {
-        keep.run(basis, JSON.stringify({ text, writtenBy }));
-        holds.delete(keyOf(NOTES, basis));
+      for (const { basis: id, text, writtenBy } of notes) {
+        keep.run(id, JSON.stringify({ text, writtenBy }));
+        holds.delete(keyOf(NOTES, id));
+        settleWaits(NOTES, [id]);
       }
     });
-    flushSoon();
+    unflushed = true;
   }
 
   function reconcile() {
@@ -367,7 +408,7 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
       store.db
         .prepare(`INSERT INTO ai_shared_briefs (id, payload) VALUES (?, ?) ON CONFLICT (id) DO ${onConflict}`)
         .run(key.id, JSON.stringify({ ...fields, sentAt: key.latest.sentAt, ...(fresh ? { fresh: new Date(now()).toISOString() } : {}) }));
-      flushSoon();
+      engine().nudge();
       return sharedBrief(thread) ?? brief;
     } catch (err) {
       console.warn(`[ai once] couldn't keep the brief for the other devices: ${err?.message ?? err}`);
