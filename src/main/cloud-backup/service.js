@@ -120,6 +120,7 @@ export function createCloudBackup(deps) {
     return {
       state: signedOut ? "signed-out" : (engine?.state ?? "idle"),
       lastSyncedAt: engine?.lastSyncedAt ?? null,
+      aiFromOthers: engine?.aiFromOthers ?? 0,
       devices: state.enabled && devices.list ? devices.list.map((device) => ({ ...device, backup: backupFlag(device, state) })) : [],
       role: state.role,
       firstMerge: state.firstMerge ?? null,

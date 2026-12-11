@@ -28,6 +28,7 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
+import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
@@ -4049,13 +4050,29 @@ function groupRulesByProvider(rules, sortingChoice) {
 function ruleNames(rules) {
   return rules.map((rule) => `“${rule.name}”`).join(", ");
 }
+const SKIPPED_AI_RESULT = { category: null, ruleCategory: null, rules: [], priority: false, mute: false, skipped: true };
+function sharedAiResult(decision, rules, accountId) {
+  const matched = rules.filter((rule) => decision.ruleIds.includes(rule.id) && rule.enabled && ruleWatchesAccount(rule, accountId));
+  const actions = matched.flatMap((rule) => RULE_ACTIONS.filter((action) => rule.actions?.includes(action)));
+  return {
+    category: decision.category ?? null,
+    ruleCategory: actions.findLast((action) => action === "priority" || RULE_CATEGORY_ACTIONS.has(action)) ?? null,
+    rules: matched.map((rule) => ({ id: rule.id, name: rule.name })),
+    priority: actions.includes("priority"),
+    mute: actions.includes("mute"),
+    skipped: false
+  };
+}
 class AiSortingWorker {
-  constructor(db, onUpdate) {
+  constructor(db, onUpdate, once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
+    this.once = once;
   }
   db;
   onUpdate;
+  once;
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -4077,8 +4094,17 @@ class AiSortingWorker {
     void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
       this.asking = void 0;
+      this.once?.giveBackEmails();
       this.publish();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The AI settings changed: try again now instead of at the scheduled retry. */
   retryNow() {
@@ -4095,7 +4121,9 @@ class AiSortingWorker {
   stop() {
     this.stopped = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once the queue is empty or sorting has paused; for tests. */
   idle() {
@@ -4141,7 +4169,22 @@ class AiSortingWorker {
       );
       const local = groups.some((group) => group.choice.provider === "ollama");
       const full = local ? OLLAMA_SORTING_BATCH : SORTING_BATCH;
-      const batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      let batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      if (this.once && batch.length) {
+        const arranged = await this.once.arrangeEmails(batch, { take: (n) => this.db.takeAiSortingBatch(n), size: full }).catch((err) => {
+          console.warn(`[ai once] sorting without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: batch, progress: 0 };
+        });
+        if (this.stopped) return;
+        if (arranged.progress) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        if (arranged.deferred) this.kickLater(65e3);
+        if (!arranged.mine.length) {
+          if (arranged.progress) continue;
+          return this.kickLater(65e3);
+        }
+        batch = arranged.mine;
+      }
       if (!batch.length) {
         this.narrowTo = void 0;
         this.singles = 0;
@@ -4219,7 +4262,8 @@ class AiSortingWorker {
       decisions = decisions.filter((d) => !held.has(d.threadId));
       const answered = new Set(decisions.map((d) => d.threadId));
       this.db.finishAiSorting(decisions);
-      const leftAsTheyAre = this.db.retryAiSortingLater(
+      this.share(batch, decisions);
+      const leftAsTheyAre = this.retryLater(
         batch.filter(({ thread: thread2 }) => !answered.has(thread2.id) && !held.has(thread2.id)).map(({ thread: thread2, message }) => ({ threadId: thread2.id, messageId: message.id }))
       );
       this.db.noteAiSortingBatch(decisions.length + leftAsTheyAre.length, Date.now() - askedAt, sent[0]);
@@ -4234,6 +4278,30 @@ class AiSortingWorker {
       this.failures = 0;
       this.error = void 0;
     }
+  }
+  share(batch, decisions) {
+    if (!this.once) return;
+    try {
+      const rules = this.db.listRules();
+      const byThread = new Map(batch.map((item) => [item.thread.id, item]));
+      this.once.recordEmails(decisions.flatMap((decision) => {
+        const item = byThread.get(decision.threadId);
+        return item ? [{ ...item, result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
+      }));
+    } catch (err) {
+      console.warn(`[ai once] couldn't keep the answers for the other devices: ${describeError(err, String(err))}`);
+    }
+  }
+  retryLater(items) {
+    const skipped = this.db.retryAiSortingLater(items);
+    if (this.once && skipped.length) {
+      try {
+        this.once.recordEmails(skipped.map((thread2) => ({ thread: thread2, message: thread2.messages.find((m) => m.id === thread2.aiTriage.messageId), result: SKIPPED_AI_RESULT })).filter((entry) => entry.message));
+      } catch (err) {
+        console.warn(`[ai once] couldn't keep the skipped emails for the other devices: ${describeError(err, String(err))}`);
+      }
+    }
+    return skipped;
   }
   /**
    * Past the few emails one answer may hide through rules, the rest are kept back, still queued,
@@ -4263,7 +4331,7 @@ class AiSortingWorker {
       return true;
     }
     const [{ thread: thread2, message }] = batch;
-    this.db.retryAiSortingLater([{ threadId: thread2.id, messageId: message.id }]);
+    this.retryLater([{ threadId: thread2.id, messageId: message.id }]);
     this.narrowTo = void 0;
     this.onUpdate();
     return ++this.refusalsInARow < REFUSALS_IN_A_ROW$1;
@@ -8878,6 +8946,66 @@ class AiSortingStore {
     this.needs.writeThread(next);
     return next;
   }
+  deferAiSorting(threadIds, untilMs) {
+    const postpone = this.db.prepare("UPDATE ai_triage_queue SET next_attempt_at = ? WHERE thread_id = ?");
+    const until = new Date(untilMs).toISOString();
+    this.needs.inTransaction(() => {
+      for (const threadId of threadIds) postpone.run(until, threadId);
+    });
+  }
+  categoryIsYours(thread2) {
+    const contact = this.needs.getContact(thread2.senderEmail.toLowerCase());
+    return Boolean(thread2.categoryChosen || contact?.category || contact?.isPriority);
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    const dequeue = this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id = ? AND message_id = ?");
+    const sortStarts = this.needs.aiSortStarts();
+    const threads = [];
+    this.needs.inTransaction(() => {
+      for (const { threadId, messageId, result } of items) {
+        dequeue.run(threadId, messageId);
+        const thread2 = this.needs.getThreadById(threadId);
+        if (!thread2 || this.messageToSort(thread2, sortStarts, now2.getTime())?.id !== messageId) continue;
+        const next = { ...thread2, aiTriage: { messageId, at: now2.toISOString(), ...result.skipped ? { skipped: true } : {} } };
+        if (!result.skipped) {
+          if (!this.categoryIsYours(thread2)) {
+            if (result.category && !thread2.aiTriage) next.smartCategory = result.category;
+            if (result.ruleCategory) next.smartCategory = result.ruleCategory;
+          }
+          if (result.priority) next.isPriority = true;
+          if (result.mute) next.isMuted = true;
+          const labels = [.../* @__PURE__ */ new Set([...thread2.labels ?? [], ...result.rules.map((rule) => rule.name)])];
+          if (labels.length) next.labels = labels;
+        }
+        this.needs.writeThread(next);
+        threads.push(next);
+      }
+    });
+    return { threads };
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    const rows = this.db.prepare(
+      `SELECT q.thread_id AS threadId, q.message_id AS messageId, r.payload AS payload FROM ai_triage_queue q
+         JOIN threads t ON t.id = q.thread_id JOIN accounts a ON a.id = t.account_id
+         JOIN ai_shared_results r ON r.id = lower(json_extract(a.payload, '$.email')) || '|' || q.message_id`
+    ).all();
+    return rows.length ? this.adoptSharedAiResults(rows.map((row) => ({ threadId: row.threadId, messageId: row.messageId, result: JSON.parse(row.payload) })), now2) : { threads: [] };
+  }
+  reapplySharedAiResult({ threadId, from, to }) {
+    const thread2 = this.needs.getThreadById(threadId);
+    if (!thread2?.aiTriage) return;
+    const categoryOf = (result) => result.ruleCategory ?? result.category;
+    const next = { ...thread2, aiTriage: { messageId: thread2.aiTriage.messageId, at: thread2.aiTriage.at, ...to.skipped ? { skipped: true } : {} } };
+    if (!to.skipped) {
+      const names = new Set(to.rules.map((rule) => rule.name));
+      const undone = new Set(from.rules.map((rule) => rule.name));
+      next.labels = [.../* @__PURE__ */ new Set([...(thread2.labels ?? []).filter((label) => !undone.has(label) || names.has(label)), ...names])];
+      if (!this.categoryIsYours(thread2) && thread2.smartCategory === categoryOf(from) && categoryOf(to)) next.smartCategory = categoryOf(to);
+      if (from.priority !== to.priority) next.isPriority = to.priority;
+      if (from.mute !== to.mute) next.isMuted = to.mute;
+    }
+    if (JSON.stringify(next) !== JSON.stringify(thread2)) this.needs.writeThread(next);
+  }
 }
 const CONTACT_COLORS = [
   "#0B65E6",
@@ -10565,6 +10693,7 @@ function initializeDatabaseSchema(db, inTransaction) {
     CREATE INDEX IF NOT EXISTS idx_jobs_owner_added ON jobs(profile_id, account_id, added_at DESC);
     CREATE INDEX IF NOT EXISTS idx_jobs_url_key ON jobs(url_key);
   `);
+  db.exec(AI_SHARED_SCHEMA);
   addThreadColumns(db);
 }
 function indexSearchRows(db) {
@@ -17528,6 +17657,18 @@ class LocalCockpitDatabase extends MailStore {
   saveThreadAiBrief(threadId, brief) {
     return this.aiSorting.saveThreadAiBrief(threadId, brief);
   }
+  deferAiSorting(threadIds, untilMs) {
+    this.aiSorting.deferAiSorting(threadIds, untilMs);
+  }
+  adoptSharedAiResults(items, now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptSharedAiResults(items, now2);
+  }
+  adoptQueuedSharedAiResults(now2 = /* @__PURE__ */ new Date()) {
+    return this.aiSorting.adoptQueuedSharedAiResults(now2);
+  }
+  reapplySharedAiResult(change) {
+    this.aiSorting.reapplySharedAiResult(change);
+  }
   /** Rules, templates, profiles and their Application Details: a store of their own (db-rules-profiles.ts). */
   rulesAndProfiles = new RulesAndProfilesStore({
     connection: () => this.db,
@@ -18596,15 +18737,19 @@ function startOfToday(now2) {
   return new Date(day2.getFullYear(), day2.getMonth(), day2.getDate()).getTime();
 }
 class EventBriefWriter {
-  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit)) {
+  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit), once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
     this.rank = rank;
+    this.once = once;
     db.clearEventBriefsWriting();
   }
   db;
   onUpdate;
   rank;
+  once;
+  waitingOn = /* @__PURE__ */ new Map();
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -18627,7 +18772,16 @@ class EventBriefWriter {
     this.running = true;
     void this.drain().catch((err) => this.pause(`Notes stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
+      this.once?.giveBackNotes();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The calendar changed, as a sync or an edit does: looked at in a moment, once for a run of changes. */
   soon() {
@@ -18677,8 +18831,10 @@ class EventBriefWriter {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.soonTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
     this.soonTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once nothing is left to write or writing has paused; for tests. */
   idle() {
@@ -18715,7 +18871,7 @@ class EventBriefWriter {
       const choice = aiChoiceFor("sorting", settings);
       const compact = choice.provider === "ollama";
       const full = compact ? OLLAMA_BRIEF_BATCH : BRIEF_BATCH;
-      const { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
+      let { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
       if (this.stopped) return;
       if (!batch.length && more) {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -18726,6 +18882,24 @@ class EventBriefWriter {
         this.failures = 0;
         this.error = void 0;
         return;
+      }
+      if (this.once) {
+        const own = batch.filter((item) => !this.rewriting.has(item.event.id));
+        const arranged = await this.once.arrangeNotes(own).catch((err) => {
+          console.warn(`[ai once] writing notes without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: own, shared: [], later: [] };
+        });
+        if (this.stopped) return;
+        for (const { item, note } of arranged.shared) {
+          this.db.saveAiEventBrief(item.event.id, item.basis, { text: note.text, ...note.writtenBy ? { writtenBy: note.writtenBy } : {} });
+          this.settle(item.event.id);
+        }
+        if (arranged.shared.length) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        for (const item of arranged.later) this.waitingOn.set(item.event.id, Date.now() + 65e3);
+        if (arranged.later.length) this.kickLater(65e3);
+        batch = [...batch.filter((item) => this.rewriting.has(item.event.id)), ...arranged.mine];
+        if (!batch.length) continue;
       }
       const accounts = this.db.getAllAccounts();
       const prompt = buildBriefsPrompt(batch, {
@@ -18770,6 +18944,7 @@ class EventBriefWriter {
         const note = notes.get(event.id);
         if (note !== void 0) {
           this.db.saveAiEventBrief(event.id, basis, { text: note, writtenBy });
+          this.once?.recordNotes([{ basis, text: tidyEventBrief(note), writtenBy }]);
           this.settle(event.id);
           continue;
         }
@@ -18869,13 +19044,14 @@ class EventBriefWriter {
         changed = true;
         continue;
       }
-      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis);
+      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(basis);
       if (twin) {
         this.db.saveAiEventBrief(event.id, basis, { text: twin.text, ...twin.writtenBy ? { writtenBy: twin.writtenBy } : {} });
         this.settle(event.id);
         changed = true;
         continue;
       }
+      if ((this.waitingOn.get(event.id) ?? 0) > now2) continue;
       const threads = await this.mailAbout(
         event,
         { mailboxes: mailboxesOf(event.accountId), own, ownNames },
@@ -22925,7 +23101,10 @@ function registerCloudBackupHandlers(db, host, accounts) {
       host.sendChanges();
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
-    onChange: (status) => tellWindow("cloud-backup:status-changed", status),
+    onChange: (status) => {
+      tellWindow("cloud-backup:status-changed", status);
+      aiOnce?.afterSync();
+    },
     onApplied: (accountChanges) => {
       followSyncedAccounts(db, host, accountChanges);
       host.sendChanges();
@@ -22943,6 +23122,7 @@ function registerCloudBackupHandlers(db, host, accounts) {
       return file;
     }
   });
+  cloudBackup = backup;
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
   handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));
   handleIpc("cloud-backup:sync-now", () => backup.syncNow());
@@ -28402,6 +28582,8 @@ function stopAgents() {
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
+let cloudBackup = null;
+let aiOnce = null;
 let appUpdates = null;
 let databaseThread = null;
 let eventBriefsTimer = null;
@@ -29066,14 +29248,22 @@ app.whenReady().then(async () => {
   );
   const reminder = notifications.watchAiSorting(db);
   sortingReminder = reminder;
+  aiOnce = createAiOnce({
+    store: db,
+    engine: () => cloudBackup?.syncEngine() ?? null,
+    kickSorting: () => aiSorting?.kick(),
+    kickNotes: () => eventBriefs?.soon(),
+    changed: () => sendChangesToRenderer(db)
+  });
   aiSorting = new AiSortingWorker(db, () => {
     reminder.check();
     sendChangesToRenderer(db);
-  });
+  }, aiOnce);
   eventBriefs = new EventBriefWriter(
     db,
     () => sendChangesToRenderer(db),
-    (words, limit) => rankThreads(db, databaseThread, words, limit)
+    (words, limit) => rankThreads(db, databaseThread, words, limit),
+    aiOnce
   );
   const services = registerIpcHandlers(cockpitDb);
   agents = startAgentIntegration(db, services);
@@ -29255,4 +29445,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
