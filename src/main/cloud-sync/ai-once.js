@@ -12,6 +12,7 @@ export const AI_SHARED_SCHEMA = `
 `;
 
 const RESULTS = "ai-result";
+const NOTES = "event-note";
 const MOST_KEYS = 50;
 const WINDOW_BATCHES = 8;
 const FIRST_ANSWER_MS = 8_000;
@@ -241,6 +242,45 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
     for (let from = 0; from < keys.length; from += MOST_KEYS) void sync.release(keys.slice(from, from + MOST_KEYS)).catch(() => void 0);
   }
 
+  async function arrangeNotes(batch) {
+    if (!engine() || !batch.length) return { mine: batch, shared: [], later: [] };
+    const ready = (bases) => rowsOf("ai_shared_notes", bases);
+    const known = ready(batch.map((item) => item.basis));
+    const shared = batch.filter((item) => known.has(item.basis)).map((item) => ({ item, note: known.get(item.basis) }));
+    const pending = batch.filter((item) => !known.has(item.basis));
+    if (!pending.length) return { mine: [], shared, later: [] };
+    const deal = await negotiate(NOTES, [...new Set(pending.map((item) => item.basis))].filter((basis) => !isResting(NOTES, basis)));
+    if (deal.go === "wait") {
+      waiting = true;
+      return { mine: [], shared, later: pending, wait: deal.ms };
+    }
+    if (deal.go === "alone") return { mine: pending, shared, later: [] };
+    const missing = () => [...deal.done].filter((basis) => !ready([basis]).has(basis));
+    if (deal.done.size) await fetchDone([...deal.done], missing);
+    const filled = ready([...deal.done]);
+    const mine = [];
+    const later = [];
+    for (const item of pending) {
+      if (filled.has(item.basis)) shared.push({ item, note: filled.get(item.basis) });
+      else if (isHeld(NOTES, item.basis)) mine.push(item);
+      else later.push(item);
+    }
+    if (later.length) lookSoon();
+    return { mine, shared, later };
+  }
+
+  function recordNotes(notes) {
+    if (!engine() || !notes.length) return;
+    const keep = store.db.prepare("INSERT OR IGNORE INTO ai_shared_notes (id, payload) VALUES (?, ?)");
+    store.inTransaction(() => {
+      for (const { basis, text, writtenBy } of notes) {
+        keep.run(basis, JSON.stringify({ text, writtenBy }));
+        holds.delete(keyOf(NOTES, basis));
+      }
+    });
+    flushSoon();
+  }
+
   function reconcile() {
     const rows = store.db.prepare("SELECT id, payload, was FROM ai_shared_results WHERE was IS NOT NULL").all();
     if (!rows.length) return;
@@ -290,11 +330,18 @@ export function createAiOnce({ store, engine, kickSorting, kickNotes, changed, n
 
   return {
     arrangeEmails,
+    arrangeNotes,
     recordEmails,
+    recordNotes,
     giveBackEmails() {
       giveBack(RESULTS);
       flushNow();
     },
-    afterSync
+    giveBackNotes() {
+      giveBack(NOTES);
+      flushNow();
+    },
+    afterSync,
+    note: (basis) => (engine() ? (rowsOf("ai_shared_notes", [basis]).get(basis) ?? null) : null)
   };
 }

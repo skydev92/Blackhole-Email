@@ -18715,15 +18715,19 @@ function startOfToday(now2) {
   return new Date(day2.getFullYear(), day2.getMonth(), day2.getDate()).getTime();
 }
 class EventBriefWriter {
-  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit)) {
+  constructor(db, onUpdate, rank = async (words, limit) => db.rankThreadsByWords(words, limit), once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
     this.rank = rank;
+    this.once = once;
     db.clearEventBriefsWriting();
   }
   db;
   onUpdate;
   rank;
+  once;
+  waitingOn = /* @__PURE__ */ new Map();
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -18746,7 +18750,16 @@ class EventBriefWriter {
     this.running = true;
     void this.drain().catch((err) => this.pause(`Notes stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
+      this.once?.giveBackNotes();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The calendar changed, as a sync or an edit does: looked at in a moment, once for a run of changes. */
   soon() {
@@ -18796,8 +18809,10 @@ class EventBriefWriter {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     clearTimeout(this.soonTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
     this.soonTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once nothing is left to write or writing has paused; for tests. */
   idle() {
@@ -18834,7 +18849,7 @@ class EventBriefWriter {
       const choice = aiChoiceFor("sorting", settings);
       const compact = choice.provider === "ollama";
       const full = compact ? OLLAMA_BRIEF_BATCH : BRIEF_BATCH;
-      const { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
+      let { batch, more } = await this.nextBatch(Math.min(full, this.narrowTo ?? full), compact);
       if (this.stopped) return;
       if (!batch.length && more) {
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -18845,6 +18860,24 @@ class EventBriefWriter {
         this.failures = 0;
         this.error = void 0;
         return;
+      }
+      if (this.once) {
+        const own = batch.filter((item) => !this.rewriting.has(item.event.id));
+        const arranged = await this.once.arrangeNotes(own).catch((err) => {
+          console.warn(`[ai once] writing notes without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: own, shared: [], later: [] };
+        });
+        if (this.stopped) return;
+        for (const { item, note } of arranged.shared) {
+          this.db.saveAiEventBrief(item.event.id, item.basis, { text: note.text, ...note.writtenBy ? { writtenBy: note.writtenBy } : {} });
+          this.settle(item.event.id);
+        }
+        if (arranged.shared.length) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        for (const item of arranged.later) this.waitingOn.set(item.event.id, Date.now() + 65e3);
+        if (arranged.later.length) this.kickLater(65e3);
+        batch = [...batch.filter((item) => this.rewriting.has(item.event.id)), ...arranged.mine];
+        if (!batch.length) continue;
       }
       const accounts = this.db.getAllAccounts();
       const prompt = buildBriefsPrompt(batch, {
@@ -18889,6 +18922,7 @@ class EventBriefWriter {
         const note = notes.get(event.id);
         if (note !== void 0) {
           this.db.saveAiEventBrief(event.id, basis, { text: note, writtenBy });
+          this.once?.recordNotes([{ basis, text: tidyEventBrief(note), writtenBy }]);
           this.settle(event.id);
           continue;
         }
@@ -18988,13 +19022,14 @@ class EventBriefWriter {
         changed = true;
         continue;
       }
-      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis);
+      const twin = rewriting ? null : this.db.aiEventBriefFrom(basis) ?? this.once?.note(basis);
       if (twin) {
         this.db.saveAiEventBrief(event.id, basis, { text: twin.text, ...twin.writtenBy ? { writtenBy: twin.writtenBy } : {} });
         this.settle(event.id);
         changed = true;
         continue;
       }
+      if ((this.waitingOn.get(event.id) ?? 0) > now2) continue;
       const threads = await this.mailAbout(
         event,
         { mailboxes: mailboxesOf(event.accountId), own, ownNames },
@@ -29165,7 +29200,8 @@ app.whenReady().then(async () => {
   eventBriefs = new EventBriefWriter(
     db,
     () => sendChangesToRenderer(db),
-    (words, limit) => rankThreads(db, databaseThread, words, limit)
+    (words, limit) => rankThreads(db, databaseThread, words, limit),
+    aiOnce
   );
   const services = registerIpcHandlers(cockpitDb);
   agents = startAgentIntegration(db, services);
