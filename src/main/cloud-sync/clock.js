@@ -28,7 +28,7 @@ export function mergeByField(names) {
     for (const name of names) {
       const mine = local.fields.t?.[name] ?? "";
       const theirs = remote.fields.t?.[name] ?? "";
-      const keepMine = mine > theirs || (mine === theirs && fieldsHash(local.fields[name]) > fieldsHash(remote.fields[name]));
+      const keepMine = !(name in remote.fields) || mine > theirs || (mine === theirs && fieldsHash(local.fields[name]) > fieldsHash(remote.fields[name]));
       const side = keepMine ? local.fields : remote.fields;
       fields[name] = side[name];
       fields.t[name] = side.t?.[name] ?? "";

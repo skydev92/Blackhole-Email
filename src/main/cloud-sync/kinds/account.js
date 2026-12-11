@@ -5,6 +5,7 @@ import { onlyKeys, withoutKeys } from "../payload-kind.js";
 const KIND = "account";
 const IDENTITY = ["authMode", "email", "provider"];
 const SHARED = ["accessLevel", "addedAt", "aiSortFrom", "avatarHex", "calendarColor", "calendarColors", "calendarHidden", "displayName", "hiddenCalendarIds", "initial", "signature"];
+const CLEARED_BY_ABSENCE = ["calendarColor", "calendarColors"];
 const CONNECTORS = { gmail: "google", outlook: "ms" };
 
 const field = (row, name) => `json_extract(${row}.payload, '$.${name}')`;
@@ -17,7 +18,7 @@ function accessHere(db, account, fields) {
 }
 
 function change(db, host, account, fields) {
-  const next = { ...withoutKeys(account, SHARED), ...onlyKeys(fields, SHARED), ...accessHere(db, account, fields) };
+  const next = { ...withoutKeys(account, CLEARED_BY_ABSENCE), ...onlyKeys(fields, SHARED), ...accessHere(db, account, fields) };
   db.prepare("UPDATE accounts SET payload = ? WHERE id = ?").run(JSON.stringify(next), account.id);
   if (next.aiSortFrom !== account.aiSortFrom) host.note("sort", account.id);
 }

@@ -1,5 +1,6 @@
 import { accountOfEmail, accountEmailSql, emailOfAccount } from "../accounts.js";
 import { mergeByField, readClocks, writeClocks } from "../clock.js";
+import { onlyKeys, parse } from "../payload-kind.js";
 import { fieldsHash } from "../record.js";
 
 const KIND = "conversation";
@@ -9,14 +10,6 @@ const EMPTY_STATE = fieldsHash(DEFAULTS);
 const SNOOZABLE = new Set(["inbox", "pins", "archive", "set_aside", "reminders", "folder"]);
 const GMAIL_IDS = "gm-thr-%";
 const OUTLOOK_IDS = "ms-thr-%";
-
-const parse = (payload) => {
-  try {
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-};
 
 const stateOf = (thread) => ({
   labels: Array.isArray(thread.labels) ? thread.labels : [],
@@ -125,10 +118,10 @@ export default {
     const row = threadOf(db, id);
     const thread = row && parse(row.payload);
     if (!thread) return false;
-    const wanted = { ...DEFAULTS, ...fields };
+    const wanted = { ...stateOf(thread), ...fields };
     const next = withState(thread, wanted);
     db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(JSON.stringify(next), row.id);
-    writeClocks(db, KIND, id, stateOf(next), wanted.t);
+    writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(fields)), fields.t);
   },
   remove: () => {},
   merge: mergeByField(FIELDS)

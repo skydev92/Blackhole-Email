@@ -40,6 +40,7 @@ defineKind({
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
 - `secret: true` marks a kind that holds secrets. It adds `ciphers(db)` (every sealed secret it may read) and `secrets(fields)` (every secret it may write). The engine opens and seals these first; `plainSecret` and `sealedSecret` then answer at once, and a step whose secret changed meanwhile is rolled back and run again. `identity(fields)` picks the part that decides whether an item changed.
 - `untouched(db, id)`, optional, says that an item is one the app made and the person never changed. It isn't sent until it is edited or deleted, and one the cloud has deleted is removed even in the first merge.
+- A field the record doesn't hold (an older version of the app sent it) keeps its value here. `account` leaves out a calendar color that was cleared, so for those two a missing field means cleared.
 - `quiet: true` means that what `apply` changes in other kinds isn't a local edit.
 - Raise `version` when `read` changes shape. The kind is then scanned and uploaded again.
 
