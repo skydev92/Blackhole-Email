@@ -22,7 +22,7 @@ const ERROR_KINDS = [
   ERROR_WORDS = {
     "no-backup": {
       title: "No backup found",
-      text: "Blackhole cloud has no backup for that account. Check that you chose the same provider, and signed in with the same account, that you used as your main account when you turned cloud backup on.",
+      text: "Blackhole cloud has no backup for that account. Check that you chose the same provider, and signed in with the same account, that you used as your main account when you turned cloud sync on.",
     },
     offline: {
       title: "Can’t reach Blackhole cloud",
@@ -152,7 +152,7 @@ export function CloudRestore({ onBack }) {
               Back
             </button>
             <Heading title="Restore from Blackhole cloud">
-              Choose the account you used as your main account when you turned on cloud backup. Your mailboxes, settings
+              Choose the account you used as your main account when you turned on cloud sync. Your mailboxes, settings
               and data come back, and you won’t sign in to each mailbox again.
             </Heading>
             {error && <Problem error={error} />}
@@ -214,7 +214,7 @@ export function CloudRestore({ onBack }) {
             <Heading title="Enter your recovery key">
               {"Found a backup for "}
               <span translate="no">{found?.email}</span>
-              {", but its key isn’t in your account’s app folder. Enter the recovery key you saved when you turned cloud backup on."}
+              {", but its key isn’t in your account’s app folder. Enter the recovery key you saved when you turned cloud sync on."}
             </Heading>
             <input
               value={recoveryKey}

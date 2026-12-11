@@ -28,7 +28,7 @@ const PROVIDER_LABELS = {
   },
   MAIN_PROVIDER_FAMILIES = { gmail: "Google", outlook: "Microsoft" },
   RECOVERY_KEY_NOTE =
-    "The recovery key is your backup key written in groups of four letters and digits, with a last group that checks for typing mistakes. Keep it somewhere safe, such as a password manager or a printout. Anyone with it can read your backup, and without it a backup can’t be restored on a work or school Microsoft account or if the app folder is lost.",
+    "The recovery key is your sync key written in groups of four letters and digits, with a last group that checks for typing mistakes. Keep it somewhere safe, such as a password manager or a printout. Anyone with it can read your synced data and backup, and without it a new device can’t join on a work or school Microsoft account or if the app folder is lost.",
   CARD_CLASS = "flex flex-col gap-3 rounded-xl border border-border bg-secondary/20 p-4",
   NOTE_CLASS = "text-[11px] text-muted-foreground",
   BADGE_CLASS = "inline-flex h-[18px] shrink-0 items-center rounded-md px-1.5 text-[11px] font-semibold",
@@ -45,7 +45,7 @@ function useCloudBackup() {
     let live = true;
     centralControlApi.cloudBackupStatus().then(
       (next) => live && setStatus(next),
-      (err) => live && setLoadError(getIpcErrorMessage(err, "Cloud backup couldn’t be checked.")),
+      (err) => live && setLoadError(getIpcErrorMessage(err, "Cloud sync couldn’t be checked.")),
     );
     const stop = centralControlApi.onCloudBackupStatus?.((next) => live && setStatus(next));
     return () => {
@@ -94,11 +94,12 @@ function Fact({ label, children }) {
 function Intro() {
   return (
     <p className={NOTE_CLASS}>
-      Cloud backup keeps your mailboxes’ sign-ins, settings, profiles, templates, rules and other data you made, so a new
-      Mac can pick up where this one is. It stays off unless you turn it on. Everything is encrypted on this Mac before it
-      leaves, so Blackhole cloud only ever holds data it can’t read. The key is kept in your main account’s own Google
-      Drive or OneDrive app folder, or in a recovery key you save yourself, which work and school Microsoft accounts
-      need. Your mail is not uploaded: it is downloaded again from your provider.
+      Cloud sync keeps your devices the same. It shares your mailboxes’ sign-ins, settings, profiles, templates, rules and
+      other data you made, and the emails the AI has sorted, so each email is sorted once. It also keeps a backup, so a
+      new device can pick up where you left off. It stays off unless you turn it on. Everything is encrypted on this
+      device before it leaves, so Blackhole cloud only ever holds data it can’t read. The key is kept in your main
+      account’s own Google Drive or OneDrive app folder, or in a recovery key you save yourself, which work and school
+      Microsoft accounts need. Your mail is not uploaded: it is downloaded again from your provider.
     </p>
   );
 }
@@ -116,7 +117,7 @@ function TurnOn({ status, backup }) {
   const turnOn = async () => {
     cancelled.current = false;
     setSignedIn(false);
-    const done = await backup.run("enable", () => centralControlApi.cloudBackupEnable(), "Cloud backup couldn’t be turned on.");
+    const done = await backup.run("enable", () => centralControlApi.cloudBackupEnable(), "Cloud sync couldn’t be turned on.");
     if (!done && cancelled.current) backup.clearError();
   };
   return (
@@ -127,7 +128,7 @@ function TurnOn({ status, backup }) {
         </span>
         <div className="min-w-0 flex-1">
           <h3 id="cloud-backup-main" className="text-sm font-semibold text-foreground">
-            Cloud backup is off
+            Cloud sync is off
           </h3>
           {family ? (
             <p className={NOTE_CLASS}>
@@ -135,10 +136,10 @@ function TurnOn({ status, backup }) {
               <span translate="no" className="font-medium text-foreground">
                 {main.email}
               </span>
-              {` (${family}), to identify your backup.`}
+              {` (${family}), to link your devices.`}
             </p>
           ) : (
-            <p className={NOTE_CLASS}>Nothing leaves this Mac.</p>
+            <p className={NOTE_CLASS}>Nothing leaves this device.</p>
           )}
         </div>
         {family && !enabling && (
@@ -151,10 +152,10 @@ function TurnOn({ status, backup }) {
         <div className="flex flex-col gap-1.5">
           <Problem tone="warning">
             {main
-              ? `Your main account, ${main.email}, signs in with a password, so it can’t identify a backup. `
+              ? `Your main account, ${main.email}, signs in with a password, so it can’t link your devices. `
               : "Add an account first. "}
-            Cloud backup needs a Google or Microsoft account as your main account. Add one under Accounts, then use
-            Change next to Main account to make it your main account.
+            Cloud sync needs a Google or Microsoft account as your main account. Add one under Accounts, then use Change
+            next to Main account to make it your main account.
           </Problem>
           <button type="button" onClick={() => openSettings("accounts")} className={LINK_BUTTON_CLASS + " text-primary"}>
             Go to Accounts
@@ -166,8 +167,8 @@ function TurnOn({ status, backup }) {
           <span className="flex items-center gap-1.5">
             <Spinner size={14} />
             {signedIn
-              ? "Signed in. Making your first backup…"
-              : "Continue in your browser, and allow Blackhole Email to keep its backup key in your account’s app folder."}
+              ? "Signed in. Setting up cloud sync…"
+              : "Continue in your browser, and allow Blackhole Email to keep its key in your account’s app folder."}
           </span>
           {!signedIn && (
             <button
@@ -187,7 +188,7 @@ function TurnOn({ status, backup }) {
         <p className={NOTE_CLASS}>
           {"The cloud copy for "}
           <span translate="no">{status.email}</span>
-          {" was kept when you turned backup off. Turning it on again carries on from it."}
+          {" was kept when you turned sync off. Turning it on again carries on from it."}
         </p>
       )}
     </section>
@@ -219,8 +220,8 @@ function RecoveryKey({ backup, mustSave }) {
           <h4 className="text-xs font-semibold text-foreground">Recovery key</h4>
           <p className={NOTE_CLASS + " mt-0.5"}>
             {mustSave
-              ? "Your account has no app folder for the key, so this recovery key is the only way to restore your backup. Save it now."
-              : "Save it now. If you lose access to your account’s app folder, it is the only way back into your backup."}
+              ? "Your account has no app folder for the key, so this recovery key is the only way to add a new device. Save it now."
+              : "Save it now. If you lose access to your account’s app folder, it is the only way to add a new device."}
           </p>
         </div>
       </div>
@@ -254,7 +255,7 @@ function RecoveryKey({ backup, mustSave }) {
 function Devices({ devices }) {
   return (
     <section aria-label="Devices" className="flex flex-col gap-1.5">
-      <span className="text-xs font-bold text-foreground">Macs using this backup</span>
+      <span className="text-xs font-bold text-foreground">Your devices</span>
       <ul className="flex flex-col gap-1.5">
         {devices.map((device) => (
           <li
@@ -271,37 +272,12 @@ function Devices({ devices }) {
               </span>
             </span>
             {device.current && (
-              <span className={`${BADGE_CLASS} bg-accent text-accent-foreground`}>This Mac</span>
+              <span className={`${BADGE_CLASS} bg-accent text-accent-foreground`}>This device</span>
             )}
           </li>
         ))}
       </ul>
     </section>
-  );
-}
-
-function Conflict({ backup }) {
-  const resolve = (choice) =>
-    backup.run("conflict", () => centralControlApi.cloudBackupResolveConflict(choice), "That couldn’t be done.");
-  return (
-    <div role="alert" className="flex flex-col gap-2.5 rounded-lg bg-warning-soft px-3.5 py-3 text-warning-soft-foreground">
-      <span className="flex items-start gap-2 text-[11px]">
-        <AlertTriangle aria-hidden="true" className="mt-px size-3 shrink-0" />
-        <span>
-          <b className="block text-xs">Another Mac has made a newer backup.</b>
-          Only one Mac at a time can keep this backup up to date. Choose which one does. Keeping this Mac replaces what
-          the other Mac saved with this Mac’s data.
-        </span>
-      </span>
-      <div className="flex flex-wrap items-center gap-2">
-        <AppButton size="sm" disabled={backup.busy !== null} onClick={() => resolve("keep-this-mac")}>
-          {backup.busy === "conflict" ? <Spinner size={14} tone="current" /> : null}Keep backing up from this Mac
-        </AppButton>
-        <AppButton size="sm" variant="outline" disabled={backup.busy !== null} onClick={() => resolve("stop")}>
-          Stop backing up on this Mac
-        </AppButton>
-      </div>
-    </div>
   );
 }
 
@@ -333,7 +309,7 @@ function TurnOffDialog({ open, onClose, backup, email }) {
         reset();
         onClose();
       } catch (err) {
-        setError(getIpcErrorMessage(err, "Cloud backup couldn’t be turned off."));
+        setError(getIpcErrorMessage(err, "Cloud sync couldn’t be turned off."));
       } finally {
         setWorking(false);
       }
@@ -343,26 +319,26 @@ function TurnOffDialog({ open, onClose, backup, email }) {
       <AppDialogContent hideClose={true} className="max-w-sm rounded-[24px] p-5">
         {confirming ? (
           <DialogHeader>
-            <DialogTitle className="text-[16px] text-pretty">Delete the cloud copy?</DialogTitle>
+            <DialogTitle className="text-[16px] text-pretty">Delete the cloud copy for every device?</DialogTitle>
             <DialogDescription className="text-[13px] text-pretty">
-              {"This deletes the backup of "}
+              {"This deletes the synced data and the backup of "}
               <span translate="no">{email}</span>
-              {" and its list of Macs from Blackhole cloud, and removes the backup key from this Mac. It cannot be undone, and the backup can’t be restored afterwards."}
+              {" and its list of devices from Blackhole cloud, and removes the key from this device. Every device stops syncing, and each keeps the data it already has. It cannot be undone, and the cloud copy can’t be restored afterwards."}
             </DialogDescription>
           </DialogHeader>
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle className="text-[16px] text-pretty">Turn off cloud backup?</DialogTitle>
+              <DialogTitle className="text-[16px] text-pretty">Turn off cloud sync?</DialogTitle>
               <DialogDescription className="text-[13px] text-pretty">
-                This Mac stops backing up. Your mailboxes and data on this Mac are not touched.
+                This device stops syncing. Your mailboxes and data on this device are not touched.
               </DialogDescription>
             </DialogHeader>
             <fieldset className="mt-4 flex flex-col gap-2">
               <legend className="sr-only">What happens to the cloud copy</legend>
               {[
-                [false, "Keep the cloud copy", "You can restore it on another Mac, or turn backup on here again."],
-                [true, "Delete the cloud copy", "Removes the backup from Blackhole cloud for good."],
+                [false, "Keep the cloud copy", "Your other devices keep syncing. You can turn sync on here again."],
+                [true, "Delete the cloud copy", "Removes the synced data and backup from Blackhole cloud for every device. All your devices stop syncing."],
               ].map(([value, label, hint]) => (
                 <label
                   key={label}
@@ -416,7 +392,6 @@ function TurnOffDialog({ open, onClose, backup, email }) {
 
 function TurnedOn({ status, backup }) {
   const [turningOff, setTurningOff] = React.useState(false),
-    conflict = status.state === "conflict",
     failed = status.state === "error",
     mustSave = status.keyLocation === "recovery-only",
     backingUp = backup.busy === "backup";
@@ -425,9 +400,9 @@ function TurnedOn({ status, backup }) {
       <section aria-labelledby="cloud-backup-on" className={CARD_CLASS}>
         <div className="flex items-center gap-3">
           <span
-            className={`flex size-8 shrink-0 items-center justify-center rounded-full ${conflict || failed ? "bg-warning-soft text-warning-soft-foreground" : "bg-success-soft text-success-soft-foreground"}`}
+            className={`flex size-8 shrink-0 items-center justify-center rounded-full ${failed ? "bg-warning-soft text-warning-soft-foreground" : "bg-success-soft text-success-soft-foreground"}`}
           >
-            {conflict || failed ? (
+            {failed ? (
               <AlertTriangle aria-hidden="true" className="size-4" />
             ) : (
               <Check aria-hidden="true" className="size-4" />
@@ -435,18 +410,14 @@ function TurnedOn({ status, backup }) {
           </span>
           <div className="min-w-0 flex-1">
             <h3 id="cloud-backup-on" className="text-sm font-semibold text-foreground">
-              {conflict ? "Backup paused" : failed ? "Backup needs attention" : "Cloud backup is on"}
+              {failed ? "Backup needs attention" : "Cloud sync is on"}
             </h3>
-            <p className={NOTE_CLASS}>
-              {conflict
-                ? "Waiting for your choice below."
-                : "Changes are backed up a couple of minutes after they settle, and at least once a day."}
-            </p>
+            <p className={NOTE_CLASS}>Changes are backed up a couple of minutes after they settle, and at least once a day.</p>
           </div>
           <AppButton
             size="sm"
             variant="outline"
-            disabled={backup.busy !== null || conflict}
+            disabled={backup.busy !== null}
             onClick={() => backup.run("backup", () => centralControlApi.cloudBackupNow(), "The backup couldn’t be made.")}
           >
             {backingUp ? <Spinner size={14} tone="current" /> : <RefreshCw aria-hidden="true" />}
@@ -470,13 +441,12 @@ function TurnedOn({ status, backup }) {
           </Fact>
           <Fact label="Key kept in">{KEY_LOCATION_LABELS[status.keyLocation] ?? "Unknown"}</Fact>
         </dl>
-        {conflict && <Conflict backup={backup} />}
-        {!conflict && status.lastError && <Problem>{status.lastError}</Problem>}
+        {status.lastError && <Problem>{status.lastError}</Problem>}
       </section>
       <RecoveryKey backup={backup} mustSave={mustSave} />
       {status.devices?.length > 0 && <Devices devices={status.devices} />}
       <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
-        <p className={NOTE_CLASS}>Turning off stops this Mac backing up. You choose whether the cloud copy stays.</p>
+        <p className={NOTE_CLASS}>Turning off stops this device syncing. You choose whether the cloud copy stays.</p>
         <AppButton
           size="sm"
           variant="ghost"
@@ -502,7 +472,7 @@ export function CloudBackupPanel() {
       {!status && !backup.loadError && (
         <div role="status" className="flex items-center gap-2 text-[11px] text-muted-foreground">
           <Spinner size={14} />
-          Checking cloud backup…
+          Checking cloud sync…
         </div>
       )}
       {status && (status.enabled ? <TurnedOn status={status} backup={backup} /> : <TurnOn status={status} backup={backup} />)}

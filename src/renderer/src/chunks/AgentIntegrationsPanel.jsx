@@ -281,7 +281,7 @@ function TokenCard({ state, reload, onToken }) {
       <p className="text-[11px] text-muted-foreground">
         For agents that don’t sign in with OAuth. The token is shown once; it lasts 90 days and can be revoked below.
       </p>
-      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, such as Claude Code on this Mac" aria-label="Token name" className={INPUT_CLASS} />
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, such as Claude Code on this device" aria-label="Token name" className={INPUT_CLASS} />
       <GrantPicker scopes={state.scopes} accounts={state.accounts} chosenScopes={scopes} chosenAccounts={accounts} onScopes={setScopes} onAccounts={setAccounts} disabled={busy} />
       <div className="flex flex-wrap items-center gap-2">
         <AppButton type="button" size="sm" disabled={busy || accounts.length === 0 || scopes.length === 0} onClick={create}>
