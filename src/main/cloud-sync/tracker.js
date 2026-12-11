@@ -44,7 +44,8 @@ const TABLES = `
   CREATE TABLE IF NOT EXISTS sync_accounts (
     id TEXT PRIMARY KEY,
     mark TEXT,
-    signed_in_at TEXT
+    signed_in_at TEXT,
+    seen_at TEXT
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS sync_away (
     kind TEXT NOT NULL,

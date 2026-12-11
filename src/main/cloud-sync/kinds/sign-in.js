@@ -1,4 +1,4 @@
-import { accountHost, holdsMail, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, setSignedInAt, signedInAt } from "../accounts.js";
+import { accountHost, holdsMail, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, noteSeen, setSignedInAt, signedInAt } from "../accounts.js";
 import { parse, withoutKeys } from "../payload-kind.js";
 import { hasSecrets, plainSecret, sealedSecret } from "../secrets.js";
 
@@ -34,6 +34,7 @@ export default {
   apply: (db, key, fields) => {
     const host = accountHost(db);
     const [account] = mailboxesOf(db, key);
+    noteSeen(db, key, fields.at);
     if (!host || !hasSecrets(db) || !account || works(db, account) || holdsMail(db, account.id)) return false;
     if ((fields.secret?.kind === "imap") !== (account.authMode === "imap")) return false;
     if (fields.at < ageOf(db, key, account)) return;

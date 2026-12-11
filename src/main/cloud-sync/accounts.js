@@ -60,7 +60,7 @@ const MAIL_WAITING = `SELECT 1 FROM outbox_queue WHERE account_id = :id UNION AL
 export const holdsMail = (db, accountId) => Boolean(db.prepare(`${MAIL_WAITING} LIMIT 1`).get({ id: accountId }));
 
 const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
-const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at FROM sync_accounts WHERE id = ?").get(key);
+const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at, seen_at FROM sync_accounts WHERE id = ?").get(key);
 
 export const markOf = (db, key) => rowOf(db, key)?.mark ?? null;
 export const signedInAt = (db, key) => rowOf(db, key)?.signed_in_at ?? null;
@@ -70,10 +70,17 @@ export const setMark = (db, key, mark) => void db.prepare("INSERT INTO sync_acco
 export const setSignedInAt = (db, key, at) =>
   void db.prepare("INSERT INTO sync_accounts (id, signed_in_at) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET signed_in_at = excluded.signed_in_at").run(key, at);
 
+export function noteSeen(db, key, at) {
+  if (at > (rowOf(db, key)?.seen_at ?? "")) db.prepare("INSERT INTO sync_accounts (id, seen_at) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET seen_at = excluded.seen_at").run(key, at);
+}
+
 export function noteSignIn(db, account) {
   if (!isMailbox(account) || !keeps(db)) return;
-  setMark(db, mailboxKey(account), null);
-  setSignedInAt(db, mailboxKey(account), new Date().toISOString());
+  const key = mailboxKey(account);
+  const { signed_in_at: mine, seen_at: seen } = rowOf(db, key) ?? {};
+  const latest = Math.max(...[mine, seen].map((at) => Date.parse(at) || 0));
+  setMark(db, key, null);
+  setSignedInAt(db, key, new Date(Math.max(Date.now(), latest + 1)).toISOString());
 }
 
 export const wasRemoved = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = 'removed' AND substr(id, instr(id, '|') + 1) = ?").get(email));

@@ -94,7 +94,7 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | --- | --- | --- |
 | `account` | name, colours, signature, access level, calendar choices, AI start date; id is `provider|address` | local id, sync state, unread count |
 | `sign-in` | the password or refresh token, and when a person signed in | access tokens, every renewal |
-| `proxy` | the whole proxy | its last check |
+| `proxy` | the proxy; which one is the main proxy is an item of its own, id `main`, so the newest choice wins | its last check |
 | `saved-key` | AI and Maps keys, the Google key and Microsoft app | the ChatGPT sign-in, which changes at each renewal |
 | `applicant-password`, `employer-sign-in` | the password, by profile and address | a password still being set on an employer's site |
 
@@ -111,7 +111,7 @@ The main account, the default sender and the Craigslist accounts travel as addre
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
 
-**Sign-ins.** A sign-in is known by the time a person made it. A renewal doesn't change that time, so it is never sent. A sign-in that works here is never replaced: a newer one waits in `sync_waiting`, and is used when the account needs sign-in. One that ended is never sent. The server never sees one, and neither do logs, errors, the window or the sync tables: what waits is kept as the encrypted record, and hashes of secret kinds are keyed with the record key.
+**Sign-ins.** A sign-in is known by the time a person made it. A renewal doesn't change that time, so it is never sent. A new sign-in is always later than every one this device has seen for the mailbox (`noteSeen`), so one made by a device whose clock is ahead doesn't block it. A sign-in that works here is never replaced: a newer one waits in `sync_waiting`, and is used when the account needs sign-in. One that ended is never sent. The server never sees one, and neither do logs, errors, the window or the sync tables: what waits is kept as the encrypted record, and hashes of secret kinds are keyed with the record key.
 
 A mailbox added this way gets the account first, with `needsSignIn`, then its sign-in, then its first sync.
 
