@@ -35,7 +35,7 @@ function watchOf(db) {
 const backupState = (db) => parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(STATE_META)?.value ?? null);
 
 function syncs(state, tracker) {
-  return Boolean(state?.enabled) && !(tracker.installed() && tracker.meta.get(SERVER_HAS_SYNC) === "0");
+  return Boolean(state?.enabled && state.lastVersion) && !(tracker.installed() && tracker.meta.get(SERVER_HAS_SYNC) === "0");
 }
 
 export function wakingOf(db) {

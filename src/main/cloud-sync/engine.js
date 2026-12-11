@@ -49,6 +49,8 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
   let cycleDown = false;
   let outage = JSON.parse(tracker.meta.get(AI_OUTAGE) || "null");
   let reserveAgainAt = 0;
+  let busySince = 0;
+  let busyUntil = 0;
   let lastSyncedAt = tracker.meta.get(LAST_SYNCED);
   let lastRunAt = 0;
   let retryAt = 0;
@@ -396,6 +398,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
     serverAnswered();
     cycleDown = false;
     busyTries = 0;
+    retryAt = 0;
     lastSyncedAt = now().toISOString();
     tracker.meta.set(LAST_SYNCED, lastSyncedAt);
     if (sent.stuck || refused.size) uploadsAt = at() + STUCK_RETRY_MS;
@@ -442,6 +445,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
 
   function aiGate() {
     if (stopped || state === "unsupported" || state === "signed-out" || at() < limitedUntil) return { go: "alone" };
+    if (at() < busyUntil) return at() - busySince < AI_WAIT_MS ? { go: "wait", ms: busyUntil - at() } : { go: "alone" };
     const wait = reserveAgainAt ? outageLeftMs() : 0;
     if (at() < reserveAgainAt) return wait ? { go: "wait", ms: Math.min(wait, reserveAgainAt - at()) } : { go: "alone" };
     return reserveAgainAt && !wait ? { go: "alone", probe: true } : { go: "reserve" };
@@ -453,14 +457,18 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
       const answer = await client.reserve(keysToReserve);
       serverAnswered();
       reserveAgainAt = 0;
+      busyUntil = 0;
       return answer;
     } catch (err) {
       const busy = err.status === 429 && (err.retryAfter ?? 60) <= BUSY_VAULT_SECONDS;
       if (noSync(err) || err.status === 401) failed(err);
       else if (err.status === 429 && !busy) limitedUntil = at() + (err.retryAfter ?? 60) * 1000;
-      else {
+      else if (busy) {
+        if (at() - busyUntil > RESERVE_RETRY_MS) busySince = at();
+        busyUntil = at() + BUSY_RETRY_MS;
+      } else {
         serverFailed();
-        reserveAgainAt = at() + (busy ? BUSY_RETRY_MS : RESERVE_RETRY_MS);
+        reserveAgainAt = at() + RESERVE_RETRY_MS;
       }
       throw err;
     }
