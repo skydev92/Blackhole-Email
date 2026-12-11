@@ -28,7 +28,7 @@ import { createRequire } from "node:module";
 import { createAgentTables, installChangeTracking, runAs } from "./agent/changes.js";
 import { createAgentIntegration } from "./agent/index.js";
 import { GOOGLE_FOLDER_SCOPE, MICROSOFT_FOLDER_SCOPE, createCloudBackup } from "./cloud-backup/service.js";
-import { AI_SHARED_SCHEMA } from "./cloud-sync/ai-once.js";
+import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { addressesIn, checkReply, findScheduledMessage, messageToAnswer } from "../shared/mail.js";
 import {
@@ -4047,13 +4047,29 @@ function groupRulesByProvider(rules, sortingChoice) {
 function ruleNames(rules) {
   return rules.map((rule) => `“${rule.name}”`).join(", ");
 }
+const SKIPPED_AI_RESULT = { category: null, ruleCategory: null, rules: [], priority: false, mute: false, skipped: true };
+function sharedAiResult(decision, rules, accountId) {
+  const matched = rules.filter((rule) => decision.ruleIds.includes(rule.id) && rule.enabled && ruleWatchesAccount(rule, accountId));
+  const actions = matched.flatMap((rule) => RULE_ACTIONS.filter((action) => rule.actions?.includes(action)));
+  return {
+    category: decision.category ?? null,
+    ruleCategory: actions.findLast((action) => action === "priority" || RULE_CATEGORY_ACTIONS.has(action)) ?? null,
+    rules: matched.map((rule) => ({ id: rule.id, name: rule.name })),
+    priority: actions.includes("priority"),
+    mute: actions.includes("mute"),
+    skipped: false
+  };
+}
 class AiSortingWorker {
-  constructor(db, onUpdate) {
+  constructor(db, onUpdate, once = null) {
     this.db = db;
     this.onUpdate = onUpdate;
+    this.once = once;
   }
   db;
   onUpdate;
+  once;
+  laterTimer;
   running = false;
   stopped = false;
   failures = 0;
@@ -4075,8 +4091,17 @@ class AiSortingWorker {
     void runAs("rule", () => this.drain()).catch((err) => this.pause(`Sorting stopped: ${describeError(err, String(err))}`)).finally(() => {
       this.running = false;
       this.asking = void 0;
+      this.once?.giveBackEmails();
       this.publish();
     });
+  }
+  kickLater(ms) {
+    if (this.stopped || this.laterTimer) return;
+    this.laterTimer = setTimeout(() => {
+      this.laterTimer = void 0;
+      this.kick();
+    }, ms);
+    this.laterTimer.unref?.();
   }
   /** The AI settings changed: try again now instead of at the scheduled retry. */
   retryNow() {
@@ -4093,7 +4118,9 @@ class AiSortingWorker {
   stop() {
     this.stopped = true;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.laterTimer);
     this.retryTimer = void 0;
+    this.laterTimer = void 0;
   }
   /** Resolves once the queue is empty or sorting has paused; for tests. */
   idle() {
@@ -4139,7 +4166,22 @@ class AiSortingWorker {
       );
       const local = groups.some((group) => group.choice.provider === "ollama");
       const full = local ? OLLAMA_SORTING_BATCH : SORTING_BATCH;
-      const batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      let batch = this.db.takeAiSortingBatch(this.singles > 0 ? 1 : Math.min(full, this.narrowTo ?? full));
+      if (this.once && batch.length) {
+        const arranged = await this.once.arrangeEmails(batch, { take: (n) => this.db.takeAiSortingBatch(n), size: full }).catch((err) => {
+          console.warn(`[ai once] sorting without the other devices this time: ${describeError(err, String(err))}`);
+          return { mine: batch, progress: 0 };
+        });
+        if (this.stopped) return;
+        if (arranged.progress) this.onUpdate();
+        if (arranged.wait) return this.kickLater(arranged.wait + 1e3);
+        if (arranged.deferred) this.kickLater(65e3);
+        if (!arranged.mine.length) {
+          if (arranged.progress) continue;
+          return this.kickLater(65e3);
+        }
+        batch = arranged.mine;
+      }
       if (!batch.length) {
         this.narrowTo = void 0;
         this.singles = 0;
@@ -4217,7 +4259,8 @@ class AiSortingWorker {
       decisions = decisions.filter((d) => !held.has(d.threadId));
       const answered = new Set(decisions.map((d) => d.threadId));
       this.db.finishAiSorting(decisions);
-      const leftAsTheyAre = this.db.retryAiSortingLater(
+      this.share(batch, decisions);
+      const leftAsTheyAre = this.retryLater(
         batch.filter(({ thread: thread2 }) => !answered.has(thread2.id) && !held.has(thread2.id)).map(({ thread: thread2, message }) => ({ threadId: thread2.id, messageId: message.id }))
       );
       this.db.noteAiSortingBatch(decisions.length + leftAsTheyAre.length, Date.now() - askedAt, sent[0]);
@@ -4232,6 +4275,30 @@ class AiSortingWorker {
       this.failures = 0;
       this.error = void 0;
     }
+  }
+  share(batch, decisions) {
+    if (!this.once) return;
+    try {
+      const rules = this.db.listRules();
+      const byThread = new Map(batch.map((item) => [item.thread.id, item]));
+      this.once.recordEmails(decisions.flatMap((decision) => {
+        const item = byThread.get(decision.threadId);
+        return item ? [{ ...item, result: sharedAiResult(decision, rules, item.thread.accountId) }] : [];
+      }));
+    } catch (err) {
+      console.warn(`[ai once] couldn't keep the answers for the other devices: ${describeError(err, String(err))}`);
+    }
+  }
+  retryLater(items) {
+    const skipped = this.db.retryAiSortingLater(items);
+    if (this.once && skipped.length) {
+      try {
+        this.once.recordEmails(skipped.map((thread2) => ({ thread: thread2, message: thread2.messages.find((m) => m.id === thread2.aiTriage.messageId), result: SKIPPED_AI_RESULT })).filter((entry) => entry.message));
+      } catch (err) {
+        console.warn(`[ai once] couldn't keep the skipped emails for the other devices: ${describeError(err, String(err))}`);
+      }
+    }
+    return skipped;
   }
   /**
    * Past the few emails one answer may hide through rules, the rest are kept back, still queued,
@@ -4261,7 +4328,7 @@ class AiSortingWorker {
       return true;
     }
     const [{ thread: thread2, message }] = batch;
-    this.db.retryAiSortingLater([{ threadId: thread2.id, messageId: message.id }]);
+    this.retryLater([{ threadId: thread2.id, messageId: message.id }]);
     this.narrowTo = void 0;
     this.onUpdate();
     return ++this.refusalsInARow < REFUSALS_IN_A_ROW$1;
@@ -22963,8 +23030,12 @@ function registerCloudBackupHandlers(db, host, accounts) {
       host.sendChanges();
       void accounts.syncAccount("all").catch((err) => console.warn("[backup] the first sync after a restore failed:", describeError(err, "Sync error")));
     },
-    onChange: (status) => tellWindow("cloud-backup:status-changed", status)
+    onChange: (status) => {
+      tellWindow("cloud-backup:status-changed", status);
+      aiOnce?.afterSync();
+    }
   });
+  cloudBackup = backup;
   handleIpc("cloud-backup:status", () => backup.status({ refresh: true }));
   handleIpc("cloud-backup:enable", (_e, input) => backup.enable({ recoveryKey: input?.recoveryKey }));
   handleIpc("cloud-backup:sync-now", () => backup.syncNow());
@@ -28414,6 +28485,8 @@ function stopAgents() {
 let aiSorting = null;
 let eventBriefs = null;
 let sortingReminder = null;
+let cloudBackup = null;
+let aiOnce = null;
 let appUpdates = null;
 let databaseThread = null;
 let eventBriefsTimer = null;
@@ -29078,10 +29151,17 @@ app.whenReady().then(async () => {
   );
   const reminder = notifications.watchAiSorting(db);
   sortingReminder = reminder;
+  aiOnce = createAiOnce({
+    store: db,
+    engine: () => cloudBackup?.syncEngine() ?? null,
+    kickSorting: () => aiSorting?.kick(),
+    kickNotes: () => eventBriefs?.soon(),
+    changed: () => sendChangesToRenderer(db)
+  });
   aiSorting = new AiSortingWorker(db, () => {
     reminder.check();
     sendChangesToRenderer(db);
-  });
+  }, aiOnce);
   eventBriefs = new EventBriefWriter(
     db,
     () => sendChangesToRenderer(db),
@@ -29267,4 +29347,4 @@ app.on("window-all-closed", () => {
 });
 
 /** For the tests, which open a database and its services without a window, and run a sync. */
-export { LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
+export { AiSortingWorker, EventBriefWriter, LocalCockpitDatabase, createServices, registerAccountHandlers, syncAccountsOrchestrator, syncCalendarsOrchestrator, syncProgress };
