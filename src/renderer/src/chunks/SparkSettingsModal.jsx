@@ -3579,7 +3579,7 @@ function SparkSettingsModal() {
                   </span>
                   {"Sign-ins are encrypted by "}
                   {PLATFORM_NAME}
-                  {" and stay on this PC."}
+                  {" and stay on this device unless you turn on Cloud sync."}
                 </p>
                 {centralControlApi.openLogFolder ? (
                   <button
