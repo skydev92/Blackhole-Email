@@ -53,6 +53,12 @@ export function mailboxes(db) {
 
 export const mailboxesOf = (db, key) => mailboxes(db).filter((account) => mailboxKey(account) === key);
 
+const MAIL_WAITING = `SELECT 1 FROM outbox_queue WHERE account_id = :id UNION ALL
+  SELECT 1 FROM threads t WHERE t.mailbox = 'scheduled' AND (t.account_id = :id OR EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(t.payload) THEN t.payload ELSE '{}' END, '$.messages') m WHERE json_extract(m.value, '$.fromAccountId') = :id))`;
+
+export const holdsMail = (db, accountId) => Boolean(db.prepare(`${MAIL_WAITING} LIMIT 1`).get({ id: accountId }));
+
 const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
 const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at FROM sync_accounts WHERE id = ?").get(key);
 

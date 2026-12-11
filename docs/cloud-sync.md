@@ -103,7 +103,9 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
 | `gone` | Removed on this device only: the main account, any account while sync is off, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
 | `left` | Removed elsewhere, and so here too. |
-| `kept` | Removed elsewhere but kept here: it is this device's main account, or this device joined with it. It isn't sent. |
+| `kept` | Removed elsewhere but kept here: it is this device's main account, this device joined with it, or mail is waiting to be sent from it. It isn't sent. |
+
+**Mail waiting here.** A mailbox with any row in the outbox, or a scheduled email, is the device's own business (`holdsMail`). A removal elsewhere leaves it, an access level raised elsewhere isn't raised here, and a sign-in made elsewhere isn't used: the person signs in or presses here.
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
 
