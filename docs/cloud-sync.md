@@ -41,7 +41,7 @@ defineKind({
 - `ids` lists every local item. It runs once per kind version, to upload what exists, and for the delete guard. `fill(db)`, when a kind has one, runs just before that first listing and gathers past work.
 - `read` returns the fields to sync. `null` means the item is gone (a delete if this device synced it before). `undefined` means there is nothing to sync now, which is neither an upload nor a delete.
 - `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download. A record whose `apply` throws waits the same way, and the status says so until it applies.
-- `ready(db, ids)`, optional, picks the waiting ids whose item can be written now, without opening a record. The rest are left alone. Without it every waiting record of the kind is tried. Waiting and downloaded records are handled 100 at a time, with a pause between, so the window keeps answering.
+- `ready(db, ids)`, optional, picks the waiting ids whose item can be written now, without opening a record. The rest are left alone. Without it every waiting record of the kind is tried. Waiting and downloaded records are handled 100 at a time, and changes to send are read 25 at a time, with a pause between, so the window keeps answering.
 - `merge(local, remote)` gets `{ fields, at, by }` for each side and returns the fields the item becomes. `merge.firstWins` keeps the cloud's copy. `merge.newest` keeps the later `at`.
 - `secret: true` marks a kind that holds secrets. It adds `ciphers(db)` (every sealed secret it may read) and `secrets(fields)` (every secret it may write). The engine opens and seals these first; `plainSecret` and `sealedSecret` then answer at once, and a step whose secret changed meanwhile is rolled back and run again. `identity(fields)` picks the part that decides whether an item changed.
 - `untouched(db, id)`, optional, says that an item is one the app made and the person never changed. It isn't sent until it is edited or deleted, and one the cloud has deleted is removed even in the first merge.
@@ -55,7 +55,8 @@ defineKind({
 - A delete is sent only for an item this device synced before. A kind whose local items are empty while more than 5 synced items are known sends no deletes.
 - A local edit made while the other device deleted the item survives and is sent again.
 - A record that does not open, or has a kind this version does not know, is skipped. A new kind makes the device read the vault again from the start.
-- No server, or a server without sync routes (404 or 503), leaves the app as it was: state `unsupported`, retried every 30 minutes.
+- Only JMS can say that it has no sync (`saysNoSync` in `cloud-backup/vault-client.js`): a 503 with the code `SYNC_DISABLED`, or a 404 without JMS's JSON error from a server that never answered sync before. The app then works as it did before sync: state `unsupported`, retried every 30 minutes. Sync, snoozes and the AI all go by that state.
+- Any other 404 or 503 comes from something in between and is an outage, like a 500 or no network: state `offline`, retried every minute. `holdAiMs()` is 10 minutes at most, and only in an outage of a server that has answered before.
 - **Requests.** JMS allows 600 an hour per device. The engine counts its own and spaces automatic syncs by how many it made in the last hour: 5 seconds up to 60, 20 seconds up to 150, then 1, 2 and 4 minutes from 150, 300 and 450. A shared AI answer waits for the next routine sync; a person's edit is sent after 5 quiet seconds, or when the spacing allows.
 - **429.** A short Retry-After (30 seconds or less) is a busy vault: tried again soon, not shown as offline. A long one is the hourly limit: nothing is sent until it ends, and mail is sorted without the other devices.
 - **Full vault.** An item refused with `vault-full` stays queued and is tried again after 30 minutes, after this device has deleted something there, or on "Sync now". Everything that fits is still sent, and a person's items are sent before shared AI answers. The state is `full` meanwhile.
@@ -68,6 +69,7 @@ Every device of a vault uses the same key, so all of them can open its backup an
 - A device makes a new key only for a vault with no backup and no records.
 - It sends no record before the vault holds a first full backup. Two devices turned on at the same moment each make a key and a first backup; the server accepts one. The other device checks its key against that backup, gives its own key up when it doesn't open it, turns sync off and asks for the recovery key.
 - A key from the app folder or typed in is checked against the backup, or a record when there is no backup, before it is used. A new key goes to the app folder only after the first backup was tried and no other device's was there.
+- The backup device keeps the hash of the last backup it sent (`lastSentSha256`). When the answer was lost, it knows its own backup in the cloud by it and stays the backup device.
 
 ## Turning sync off and on
 
@@ -84,8 +86,9 @@ Kind `conversation` syncs labels, a category the person chose, mute, set aside, 
 - The id is `<account address>|<provider thread id>` for Gmail (`gm-thr-`) and Outlook (`ms-thr-`) conversations. IMAP conversation ids depend on which message a device saw first, so those conversations don't sync.
 - Each field has its own time (`t` in the record). The newest wins per field; a tie goes to the larger value, so both devices pick the same one.
 - A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete.
-- `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them.
-- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, or `woken` (below).
+- `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them. `keepState` brings the values up to date just before the conversation leaves, so what the person cleared until then, also offline or with sync off, stays cleared.
+- A snooze or reminder that is already due isn't put back. Its row is marked `missed`: this device shows nothing and tells the mail provider nothing, and `read` goes on giving the old time, so a device that still has the conversation wakes it.
+- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, `missed` (above) or `woken` (below).
 - A snooze applies only from a mailbox it can come from, and a cleared snooze puts the conversation back where the provider has it.
 
 ## Due snoozes and reminders
@@ -95,7 +98,7 @@ With sync on, a due snooze or reminder wakes only after a download that began af
 - When no download succeeds for 10 minutes it wakes anyway. If this device set it, that is a normal wake. If it came from the cloud, it wakes on this device only: nothing goes to the mail provider, the row is marked `woken`, and `read` goes on giving the old time, so the other devices hear nothing.
 - The next download settles a `woken` row. If another device woke it, changed it or cleared it, that stands here too. If none did, this device now tells the provider and the cloud.
 - A wake is not something a person did, so it counts as made right after the snooze was set (the old time with `~` behind it). Anything a person did since wins.
-- With sync off, or a server without sync, everything wakes at once, as it did before sync.
+- With sync off, or a server without sync, everything wakes at once, as it did before sync. A device that is signed out does so for what was set on it.
 
 ## Settings
 
@@ -128,9 +131,11 @@ The main account, the default sender and the Craigslist accounts travel as addre
 | `removed` | Removed here by a person. Sent to the other devices, if this device had synced it. |
 | `gone` | Removed on this device only: the main account, any account while sync is off, or Sign out of all accounts. It isn't sent, and the cloud doesn't put it back. |
 | `left` | Removed elsewhere, and so here too. |
-| `kept` | Removed elsewhere but kept here: it is this device's main account, this device joined with it, or mail is waiting to be sent from it. It isn't sent. |
+| `kept` | Removed elsewhere but kept here until the person removes it here: it is this device's main account, this device joined with it, or mail or an invitation was waiting to go out from it. It isn't sent, and its saved passwords stay. |
 
-**Mail waiting here.** A mailbox with any row in the outbox, or a scheduled email, is the device's own business (`holdsMail`). A removal elsewhere leaves it, an access level raised elsewhere isn't raised here, and a sign-in made elsewhere isn't used: the person signs in or presses here.
+**Mail waiting here.** A mailbox with any row in the outbox, or a scheduled email, is the device's own business (`holdsMail`): an access level raised elsewhere isn't raised here, and a sign-in made elsewhere isn't used. The person signs in or presses here. A removal elsewhere leaves it only for mail, an invitation or a calendar change (`holdsUnsent`); a conversation waiting to be marked read, moved or deleted doesn't count.
+
+Changes to accounts are sent first, so another device knows that a mailbox was removed before the deletes of its passwords reach it.
 
 Signing in to the mailbox again clears the mark. When a removal and an edit meet, the newer one wins.
 
@@ -159,10 +164,10 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | `event` | events made in the app for an account with no provider calendar | linked conversation; invite copies, provider events and repeating events |
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
-- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves or arrives, triggers on `accounts` swap its id and its address (`scope.js`). An empty scope would mean every mailbox.
+- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves, a trigger on `accounts` swaps its id for its address (`scope.js`). When it is added, `nameAgain` swaps it back, also where the sync tables are gone. An empty scope would mean every mailbox.
 - Removing a mailbox drops the unsent changes to the events made in the app for it, so the removal isn't taken for deleting them.
 - Any other item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
-- A profile or applicant details don't wait for a mailbox that was removed, here or everywhere. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here again, `nameAgain` puts it back in the item.
+- A profile or applicant details never wait for a mailbox. The device applies the rest and keeps what it can't place in `sync_away`, by address, and `read` adds it back, so its own edits never strip an address from the record. When that mailbox is added here, `nameAgain` puts it in the item.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 
 ## Running the AI once

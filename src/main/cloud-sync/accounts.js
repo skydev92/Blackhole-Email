@@ -53,13 +53,15 @@ export function mailboxes(db) {
 
 export const mailboxesOf = (db, key) => mailboxes(db).filter((account) => mailboxKey(account) === key);
 
-const MAIL_WAITING = `SELECT 1 FROM outbox_queue WHERE account_id = :id UNION ALL
-  SELECT 1 FROM threads t WHERE t.mailbox = 'scheduled' AND (t.account_id = :id OR EXISTS (
+const SCHEDULED = `SELECT 1 FROM threads t WHERE t.mailbox = 'scheduled' AND (t.account_id = :id OR EXISTS (
     SELECT 1 FROM json_each(CASE WHEN json_valid(t.payload) THEN t.payload ELSE '{}' END, '$.messages') m WHERE json_extract(m.value, '$.fromAccountId') = :id))`;
 
-export const holdsMail = (db, accountId) => Boolean(db.prepare(`${MAIL_WAITING} LIMIT 1`).get({ id: accountId }));
+const outboxOr = (which) => `SELECT 1 FROM outbox_queue WHERE account_id = :id ${which} UNION ALL ${SCHEDULED} LIMIT 1`;
 
-const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
+export const holdsMail = (db, accountId) => Boolean(db.prepare(outboxOr("")).get({ id: accountId }));
+export const holdsUnsent = (db, accountId) => Boolean(db.prepare(outboxOr("AND kind NOT IN ('thread_patch', 'thread_delete')")).get({ id: accountId }));
+
+export const keeps = (db) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_accounts'").get());
 const rowOf = (db, key) => db.prepare("SELECT mark, signed_in_at, seen_at FROM sync_accounts WHERE id = ?").get(key);
 
 export const markOf = (db, key) => rowOf(db, key)?.mark ?? null;
@@ -83,9 +85,10 @@ export function noteSignIn(db, account) {
   setSignedInAt(db, key, new Date(Math.max(Date.now(), latest + 1)).toISOString());
 }
 
-export const wasRemoved = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = 'removed' AND substr(id, instr(id, '|') + 1) = ?").get(email));
+const isMarked = (db, email, mark) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark = ? AND substr(id, instr(id, '|') + 1) = ?").get(mark, email));
 
-const isAway = (db, email) => Boolean(db.prepare("SELECT 1 FROM sync_accounts WHERE mark IN ('removed', 'gone', 'left') AND substr(id, instr(id, '|') + 1) = ?").get(email));
+export const wasRemoved = (db, email) => isMarked(db, email, "removed");
+export const isKept = (db, email) => isMarked(db, email, "kept");
 
 export function placesOf(db, emails) {
   const here = new Map();
@@ -93,8 +96,7 @@ export function placesOf(db, emails) {
   for (const email of emails) {
     const accountId = accountOfEmail(db, email);
     if (accountId !== null) here.set(email, accountId);
-    else if (isAway(db, email)) away.push(email);
-    else return null;
+    else away.push(email);
   }
   return { here, away };
 }

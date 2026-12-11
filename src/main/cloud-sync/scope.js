@@ -9,7 +9,13 @@ const renameSql = (table, column, path, from, to) => `UPDATE ${table} SET ${colu
 export const namesOf = (db, ids) => [...new Set(ids.map((id) => emailOfAccount(db, id) ?? id))].sort();
 export const accountsOf = (db, names) => names.map((name) => accountOfEmail(db, name) ?? name);
 
-export const scopeTriggers = (table, column, path) => [
-  { on: "AFTER DELETE ON accounts", run: renameSql(table, column, path, "OLD.id", emailSql("OLD")) },
-  { on: "AFTER INSERT ON accounts", run: renameSql(table, column, path, emailSql("NEW"), "NEW.id") }
+export const RULE_SCOPE = ["automation_rules", "payload", "$.accountScope"];
+export const CRAIGSLIST_SCOPE = ["meta", "value", "$.craigslistAccountIds"];
+
+export const scopeTriggers = (scope) => [
+  { on: "AFTER DELETE ON accounts", run: renameSql(...scope, "OLD.id", emailSql("OLD")) }
 ];
+
+export function nameInScopes(db, email, id) {
+  for (const scope of [RULE_SCOPE, CRAIGSLIST_SCOPE]) db.prepare(renameSql(...scope, ":email", ":id")).run({ email, id });
+}

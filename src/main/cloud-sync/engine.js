@@ -1,10 +1,11 @@
-import { VaultError } from "../cloud-backup/vault-client.js";
+import { VaultError, saysNoSync } from "../cloud-backup/vault-client.js";
 import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord, secretHash } from "./record.js";
 import { SecretNotReady, readySecrets } from "./secrets.js";
 import { downloaded } from "./waking.js";
 
 const PAGE_RECORDS = 500;
 const SLICE_RECORDS = 100;
+const READ_RECORDS = 25;
 const UPLOAD_RECORDS = 200;
 const UPLOAD_BYTES = 700 * 1024;
 const MOST_ROUNDS = 50;
@@ -33,7 +34,6 @@ const DELETED = { deleted: true };
 const AI_OUTAGE = "ai_outage";
 const FULL_MESSAGE = "Your Blackhole cloud storage is full, so new changes can’t be sent until some is freed.";
 
-const NO_SYNC_STATUSES = new Set([404, 503]);
 const bytesOf = (text) => Buffer.from(text, "base64");
 const isDeleted = (fields) => fields.deleted === true && Object.keys(fields).length === 1;
 const breathe = () => new Promise(setImmediate);
@@ -204,10 +204,10 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
     }
   }
 
-  async function inSlices(items, run) {
+  async function inSlices(items, run, size = SLICE_RECORDS) {
     let from = 0;
-    while (from + SLICE_RECORDS < items.length) {
-      await run(items.slice(from, (from += SLICE_RECORDS)), false);
+    while (from + size < items.length) {
+      await run(items.slice(from, (from += size)), false);
       await breathe();
     }
     await run(items.slice(from), true);
@@ -347,7 +347,9 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
       const batch = tracker.dirty(UPLOAD_RECORDS + refused.size).filter((entry) => !refused.has(itemName(entry))).slice(0, UPLOAD_RECORDS);
       if (!batch.length) return;
       const before = sent.progress;
-      const items = await withSecrets([], () => prepareUpload(batch, sent));
+      const items = [];
+      await inSlices(batch, async (entries) => items.push(...(await withSecrets([], () => inTransaction(() => prepareUpload(entries, sent))))), READ_RECORDS);
+      await breathe();
       let size = 0;
       let chunk = [];
       const flush = async () => {
@@ -403,9 +405,11 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
     setState(refused.size ? "full" : "idle", refused.size ? FULL_MESSAGE : problems.length ? `${problems.join("; ")}.` : null);
   }
 
+  const noSync = (err) => saysNoSync(err, serverWorked || lastSyncedAt !== null);
+
   function failed(err) {
     if (!(err instanceof VaultError)) return setState("idle", err.message);
-    if (NO_SYNC_STATUSES.has(err.status)) {
+    if (noSync(err)) {
       serverWorked = false;
       cycleDown = false;
       tracker.meta.set(SERVER_HAS_SYNC, "0");
@@ -452,7 +456,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client:
       return answer;
     } catch (err) {
       const busy = err.status === 429 && (err.retryAfter ?? 60) <= BUSY_VAULT_SECONDS;
-      if (NO_SYNC_STATUSES.has(err.status) || err.status === 401) failed(err);
+      if (noSync(err) || err.status === 401) failed(err);
       else if (err.status === 429 && !busy) limitedUntil = at() + (err.retryAfter ?? 60) * 1000;
       else {
         serverFailed();

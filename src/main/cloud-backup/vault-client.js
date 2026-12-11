@@ -25,6 +25,11 @@ export class VaultConflict extends VaultError {
   }
 }
 
+export function saysNoSync(err, answeredBefore) {
+  if (!(err instanceof VaultError)) return false;
+  return err.status === 503 ? err.code === "SYNC_DISABLED" : err.status === 404 && err.code === null && !answeredBefore;
+}
+
 const SAID = {
   401: "The cloud backup doesn’t recognise this Mac any more. Turn cloud backup on again.",
   413: "The backup is bigger than Blackhole cloud accepts.",

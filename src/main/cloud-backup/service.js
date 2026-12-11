@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { BackupFormatError, backupKeyFromRecoveryKey, newBackupKey, openSnapshot, recoveryKeyOf, sealSnapshot } from "./format.js";
+import { BackupFormatError, backupKeyFromRecoveryKey, newBackupKey, openSnapshot, recoveryKeyOf, sealSnapshot, sha256Hex } from "./format.js";
 import { GOOGLE_FOLDER_SCOPE, KeyStoreError, MICROSOFT_FOLDER_SCOPE, googleDriveKeyStore, keyDocument, onedriveKeyStore, parseKeyDocument } from "./keystore.js";
 import { KEY_META, STATE_META, exportPayload, fingerprint, importPayload } from "./snapshot.js";
-import { VaultConflict, VaultError, createVaultClient } from "./vault-client.js";
+import { VaultConflict, VaultError, createVaultClient, saysNoSync } from "./vault-client.js";
 import { hostAccounts } from "../cloud-sync/accounts.js";
 import { createSyncEngine } from "../cloud-sync/engine.js";
 import { KINDS, createKindRegistry } from "../cloud-sync/kinds.js";
@@ -45,6 +45,7 @@ const initialState = () => ({
   lastErrorStatus: null,
   lastAttemptAt: null,
   lastFingerprint: null,
+  lastSentSha256: null,
   firstMerge: null,
   restored: false
 });
@@ -228,7 +229,7 @@ export function createCloudBackup(deps) {
       const { records, last } = await client.records({ after: 0, limit: 50 });
       return last > 0 ? (records.find((record) => record.data) ?? {}) : null;
     } catch (err) {
-      if (err instanceof VaultError && (err.status === 404 || err.status === 503)) return null;
+      if (saysNoSync(err, false)) return null;
       throw err;
     }
   }
@@ -347,6 +348,12 @@ export function createCloudBackup(deps) {
     return statusOf(readState());
   }
 
+  async function sentBefore(state, client) {
+    if (!state.lastSentSha256) return null;
+    const stored = await client.download();
+    return stored?.sha256 === state.lastSentSha256 && stored.version === state.lastVersion + 1 ? stored : null;
+  }
+
   async function runBackup() {
     const state = readState();
     const attempted = now().toISOString();
@@ -361,11 +368,14 @@ export function createCloudBackup(deps) {
       const version = state.lastVersion + 1;
       const file = sealSnapshot({ payload, backupKey: key, vaultId: state.vaultId, snapshotVersion: version, createdAt: payload.createdAt });
       if (!readState().enabled) return statusOf(readState());
+      writeState({ lastSentSha256: sha256Hex(file) });
       let made;
       try {
         made = await client.upload(file, state.lastVersion);
       } catch (err) {
         if (!(err instanceof VaultConflict)) throw err;
+        const ours = await sentBefore(state, client);
+        if (ours) return statusOf(saveState({ state: "on", lastVersion: ours.version, lastBackupAt: err.latest?.createdAt ?? state.lastBackupAt, lastSizeBytes: ours.bytes.length, lastError: null, lastErrorStatus: null, lastAttemptAt: attempted }));
         return statusOf(await joinBackup(state, client, key, err.latest, { lastAttemptAt: attempted }));
       }
       if (!readState().enabled) return statusOf(saveState({ lastVersion: made.version }));

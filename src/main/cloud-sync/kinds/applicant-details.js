@@ -21,8 +21,8 @@ export default payloadKind({
     }
   }),
   into: (fields, existing, db, id) => {
+    if (!db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(fields.profileId)) return false;
     const places = placesOf(db, Object.keys(fields.mailboxes ?? {}));
-    if (!places || !db.prepare("SELECT 1 FROM profiles WHERE id = ?").get(fields.profileId)) return false;
     const before = existing?.mailboxes ?? {};
     keepAway(db, KIND, id, onlyKeys(fields.mailboxes, places.away));
     return {

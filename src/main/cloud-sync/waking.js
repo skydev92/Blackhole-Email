@@ -32,8 +32,9 @@ function watchOf(db) {
   return watch;
 }
 
-function syncs(db, tracker) {
-  const state = parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(STATE_META)?.value ?? null);
+const backupState = (db) => parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(STATE_META)?.value ?? null);
+
+function syncs(state, tracker) {
   return Boolean(state?.enabled) && !(tracker.installed() && tracker.meta.get(SERVER_HAS_SYNC) === "0");
 }
 
@@ -41,15 +42,19 @@ export function wakingOf(db) {
   const now = Date.now();
   const tracker = createTracker({ db });
   const tracked = tracker.installed();
-  const watch = syncs(db, tracker) ? watchOf(db) : null;
+  const state = backupState(db);
+  const signedOut = state?.lastErrorStatus === 401;
+  const watch = syncs(state, tracker) ? watchOf(db) : null;
   const known = new Date(watch ? watch.downloadBegan : now).toISOString();
   const alone = watch !== null && now - Math.max(watch.since, watch.downloadBegan) >= WAIT_MS;
+  const clockOf = (id, field) => (tracked ? clocksOf(db, KIND, id).find((row) => row.field === field) : undefined);
+  const setHere = (clock, value) => clock?.hash !== fieldsHash(value) || clock.mark === null;
 
   return {
-    mayWake: (due) => due <= known || alone,
+    mayWake: (thread, field) => thread[field] <= known || alone || (signedOut && setHere(clockOf(conversationId(db, thread), field), thread[field])),
     wakeEverywhere(thread, field) {
       const id = conversationId(db, thread);
-      const clock = tracked && clocksOf(db, KIND, id).find((row) => row.field === field);
+      const clock = clockOf(id, field);
       if (clock?.hash !== fieldsHash(thread[field])) return true;
       const everywhere = thread[field] <= known || clock.mark === null;
       if (everywhere) clearedByItself(db, KIND, id, clock);
@@ -61,7 +66,7 @@ export function wakingOf(db) {
       return clocksMarked(db, KIND, "woken").flatMap(({ id, field, value }) => {
         const thread = value <= known ? parse(threadOf(db, id)?.payload ?? null) : null;
         if (!thread || stateOf(thread)[field] !== null) return [];
-        clearedByItself(db, KIND, id, clocksOf(db, KIND, id).find((row) => row.field === field));
+        clearedByItself(db, KIND, id, clockOf(id, field));
         tracker.touch(KIND, id);
         if (thread.mailbox !== "inbox") return [];
         return field === "snoozedUntil"

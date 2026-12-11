@@ -32,6 +32,7 @@ import { eventBriefBasis } from "./cloud-sync/ai-ids.js";
 import { AI_SHARED_SCHEMA, createAiOnce } from "./cloud-sync/ai-once.js";
 import { vaultUrl } from "./cloud-backup/vault-client.js";
 import { noteSignIn } from "./cloud-sync/accounts.js";
+import { keepState } from "./cloud-sync/kinds/conversation.js";
 import { useStarterRules } from "./cloud-sync/kinds/rule.js";
 import { useSettingDefaults } from "./cloud-sync/kinds/setting.js";
 import { nameAgain, removeKeepingNames, removeOnRequest, signOutOfAll } from "./cloud-sync/removal.js";
@@ -14319,6 +14320,7 @@ ${a.id}`);
     if (threadIds.length === 0) return;
     const ids = JSON.stringify(threadIds);
     this.inTransaction(() => {
+      keepState(this.db, threadIds);
       this.removeSearchRows(threadIds);
       for (const table of ["message_html", "message_text", "message_files", "inline_images", "ai_triage_queue"]) {
         this.db.prepare(`DELETE FROM ${table} WHERE thread_id IN (SELECT value FROM json_each(?))`).run(ids);
@@ -15969,7 +15971,7 @@ class AccountsStore extends CalendarStore {
     this.db.prepare(
       "INSERT INTO accounts (id, sort_order, payload) VALUES (?, 0, ?)"
     ).run(added.id, JSON.stringify(added));
-    nameAgain(this.db, added.email);
+    nameAgain(this.db, added.id);
     return added;
   }
   /**
@@ -16031,6 +16033,7 @@ class AccountsStore extends CalendarStore {
     return false;
   }
   deleteAccountData(accountId) {
+    keepState(this.db, this.listThreadIds(accountId));
     this.db.prepare("DELETE FROM ai_triage_queue WHERE thread_id IN (SELECT id FROM threads WHERE account_id = ?)").run(accountId);
     this.db.prepare("DELETE FROM account_credentials WHERE account_id = ?").run(accountId);
     this.db.prepare("DELETE FROM sync_state WHERE account_id = ?").run(accountId);
@@ -18135,7 +18138,7 @@ class LocalCockpitDatabase extends MailStore {
     for (const { thread: thread2, patch } of waking.nowTellable()) this.queueRemoteThreadPatch(thread2, patch);
     for (const r of [...snoozedRows, ...reminderRows]) {
       const t = JSON.parse(r.payload);
-      if (!waking.mayWake(t.mailbox === "snoozed" ? t.snoozedUntil : t.reminderAt)) {
+      if (!waking.mayWake(t, t.mailbox === "snoozed" ? "snoozedUntil" : "reminderAt")) {
         waiting2 = true;
       } else if (t.mailbox === "snoozed" && t.snoozedUntil && t.snoozedUntil <= nowIso) {
         const updated = {

@@ -184,7 +184,7 @@ export function createTracker({ db, inTransaction }) {
     cursor: () => Number(get(CURSOR_META) ?? 0),
     setCursor: (seq) => set(CURSOR_META, seq),
     dirtySpan: () => db.prepare("SELECT min(at) AS first, max(at) AS last FROM sync_dirty WHERE kind NOT IN ('ai-brief', 'ai-result', 'event-note')").get(),
-    dirty: (limit) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty ORDER BY kind IN ('ai-brief', 'ai-result', 'event-note'), at, kind, id LIMIT ?").all(limit),
+    dirty: (limit) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty ORDER BY kind <> 'account', kind IN ('ai-brief', 'ai-result', 'event-note'), at, kind, id LIMIT ?").all(limit),
     dirtyEntry: (kind, id) => db.prepare("SELECT kind, id, rev, at FROM sync_dirty WHERE kind = ? AND id = ?").get(kind, id) ?? null,
     touch: (kind, id) => void db.prepare(`INSERT INTO sync_dirty (kind, id, at) VALUES (?, ?, ${NOW_SQL}) ON CONFLICT (kind, id) DO UPDATE SET rev = rev + 1, at = excluded.at`).run(kind, id),
     clearDirty: (kind, id, rev = null) => void db.prepare("DELETE FROM sync_dirty WHERE kind = ? AND id = ? AND (? IS NULL OR rev = ?)").run(kind, id, rev, rev),

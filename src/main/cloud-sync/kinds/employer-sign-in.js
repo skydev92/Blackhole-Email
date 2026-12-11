@@ -1,4 +1,4 @@
-import { accountEmailSql, accountOfEmail, emailOfAccount, wasRemoved } from "../accounts.js";
+import { accountEmailSql, accountOfEmail, emailOfAccount, isKept, wasRemoved } from "../accounts.js";
 import { merge } from "../merge.js";
 import { hasSecrets, plainSecret, sealedSecret } from "../secrets.js";
 
@@ -25,7 +25,7 @@ export default {
   secrets: (fields) => [fields.password],
   read: (db, id) => {
     const parts = partsOf(db, id);
-    if (!hasSecrets(db) || !hasProfile(db, parts.profileId)) return undefined;
+    if (!hasSecrets(db) || !hasProfile(db, parts.profileId) || isKept(db, parts.email)) return undefined;
     if (parts.accountId === null) return wasRemoved(db, parts.email) ? null : undefined;
     const row = rowOf(db, parts);
     if (!row) return null;
@@ -41,8 +41,8 @@ export default {
     ).run(profileId, accountId, siteKey, sealedSecret(db, fields.password), fields.verified ? 1 : 0, new Date().toISOString());
   },
   remove: (db, id) => {
-    const { profileId, accountId, siteKey } = partsOf(db, id);
-    if (accountId !== null) db.prepare("DELETE FROM employer_credentials WHERE profile_id = ? AND account_id = ? AND site_key = ?").run(profileId, accountId, siteKey);
+    const { profileId, email, accountId, siteKey } = partsOf(db, id);
+    if (accountId !== null && !isKept(db, email)) db.prepare("DELETE FROM employer_credentials WHERE profile_id = ? AND account_id = ? AND site_key = ?").run(profileId, accountId, siteKey);
   },
   merge: merge.newest
 };

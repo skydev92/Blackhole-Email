@@ -1,4 +1,4 @@
-import { accountHost, holdsMail, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, setMark } from "../accounts.js";
+import { accountHost, holdsMail, holdsUnsent, mailboxKey, mailboxKeySql, mailboxSql, mailboxes, mailboxesOf, markOf, setMark } from "../accounts.js";
 import { merge } from "../merge.js";
 import { onlyKeys, withoutKeys } from "../payload-kind.js";
 
@@ -31,7 +31,7 @@ function add(host, fields) {
 function removeHere(db, host, key, accounts, { joining, mark }) {
   if (!accounts.length) return mark ? undefined : setMark(db, key, "left");
   const main = host.mainId();
-  if (joining || accounts.some((account) => account.id === main || holdsMail(db, account.id))) return setMark(db, key, "kept");
+  if (joining || accounts.some((account) => account.id === main || holdsUnsent(db, account.id))) return setMark(db, key, "kept");
   setMark(db, key, "left");
   for (const { id } of accounts) {
     host.remove(id);
