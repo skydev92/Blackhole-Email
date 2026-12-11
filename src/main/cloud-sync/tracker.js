@@ -71,8 +71,9 @@ const PARK = `INSERT INTO sync_waiting (kind, id, key, version, data) VALUES (?,
 
 function triggersOf(kinds) {
   const triggers = [];
-  for (const { kind, sources } of kinds) {
-    for (const { table, id, fanOut, columns, when, changed, beforeInsert } of sources) {
+  for (const { kind, sources, triggers: own = [] } of kinds) {
+    for (const { on, run } of own) triggers.push(`CREATE TRIGGER "${TRIGGER_PREFIX}${kind}:${on}" ${on} BEGIN ${run}; END`);
+    for (const { table, id, fanOut, columns, when, changed } of sources) {
       const name = (letter) => `"${TRIGGER_PREFIX}${kind}:${table}:${letter}"`;
       const ids = (row) => (fanOut ? fanOut(row) : `SELECT ${id(row)} AS id`);
       const interesting = (row) => (when ? when(row) : "1");
@@ -86,7 +87,6 @@ function triggersOf(kinds) {
         END`,
         `CREATE TRIGGER ${name("d")} AFTER DELETE ON ${table} BEGIN ${markDirty(kind, ids("OLD"), interesting("OLD"))} END`
       );
-      if (beforeInsert) triggers.push(`CREATE TRIGGER ${name("b")} BEFORE INSERT ON ${table} BEGIN ${beforeInsert("NEW")}; END`);
     }
   }
   return triggers;

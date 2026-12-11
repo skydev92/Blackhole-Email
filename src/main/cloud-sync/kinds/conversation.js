@@ -130,10 +130,10 @@ export default {
       columns: ["payload"],
       id: syncIdSql,
       when: (row) => `(${hasState(row)} OR EXISTS (SELECT 1 FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)}))`,
-      changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`,
-      beforeInsert: (row) => `${markLeftSql(KIND, syncIdSql(row))} AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ${row}.id)`
+      changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`
     }
   ],
+  triggers: [{ on: "BEFORE INSERT ON threads", run: `${markLeftSql(KIND, syncIdSql("NEW"))} AND NOT EXISTS (SELECT 1 FROM threads WHERE id = NEW.id)` }],
   ids: (db) => {
     const emails = new Map();
     const emailOf = (accountId) => (emails.has(accountId) ? emails.get(accountId) : emails.set(accountId, emailOfAccount(db, accountId)).get(accountId));

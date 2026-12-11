@@ -16,6 +16,7 @@ Devices signed in to the same main account share small encrypted records through
 | `waking.js` | Decides when a due snooze or reminder may wake, and whether the mail provider is told. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
+| `scope.js` | Lists of mailboxes inside an item (a rule's scope, the Craigslist accounts): ids here, addresses in the record. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
 | `kinds/` | One file per kind. Each exports a plain definition; `kinds.js` lists them. |
 
@@ -34,7 +35,7 @@ defineKind({
 })
 ```
 
-- `sources` are the tables whose writes may change the item. `id` gives the SQL for the item id from `NEW` or `OLD`; an id that is `NULL` marks nothing. `fanOut(row)` replaces `id` with a query returning many ids. `columns` limits an update trigger. `when(row)` limits inserts and deletes to rows that matter, `changed(old, new)` limits updates, and `beforeInsert(row)` gives SQL to run before a row is inserted.
+- `sources` are the tables whose writes may change the item. `id` gives the SQL for the item id from `NEW` or `OLD`; an id that is `NULL` marks nothing. `fanOut(row)` replaces `id` with a query returning many ids. `columns` limits an update trigger. `when(row)` limits inserts and deletes to rows that matter, `changed(old, new)` limits updates, and the kind's `triggers` (`{ on, run }`, optional) are SQL triggers of its own.
 - `ids` lists every local item. It runs once per kind version, to upload what exists, and for the delete guard.
 - `read` returns the fields to sync. `null` means the item is gone (a delete if this device synced it before). `undefined` means there is nothing to sync now, which is neither an upload nor a delete.
 - `apply` and `remove` write a remote change locally. They run inside a transaction, so their writes never go back to the cloud. `apply` returns `false` when the item can't be written yet (a conversation this device hasn't downloaded). The engine keeps the record in `sync_waiting`, records the local state as synced so nothing is sent back, and tries again after each download. A record whose `apply` throws waits the same way, and the status says so until it applies.
@@ -86,7 +87,7 @@ Kind `setting`, one record per setting, the newest change wins. Only settings th
 | saved-key flags, last-used account | They say what is on this device. The keys sync as `saved-key`. |
 | mail kept, calendar time zone, send and apply pacing, auto-apply switches | Depend on the disk, the place or the machine, or can send mail. |
 
-The main account, the default sender and the Craigslist accounts travel as addresses. An empty main account is never sent.
+The main account, the default sender and the Craigslist accounts travel as addresses. An empty main account is never sent. A Craigslist account this device does not have stays in the list as its address.
 
 ## Accounts and sign-ins
 
@@ -133,7 +134,9 @@ The first time a device syncs a kind, its copy of an item both sides have loses 
 | `event` | events made in the app for an account with no provider calendar | linked conversation; invite copies, provider events and repeating events |
 
 - A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
-- An item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
+- A rule never waits for a mailbox and never loses one. An address this device has no mailbox for stays in the rule's scope as it is, where it matches nothing, so a rule for a removed mailbox alone watches no mail. When a mailbox leaves or arrives, triggers on `accounts` swap its id and its address (`scope.js`). An empty scope would mean every mailbox.
+- Removing a mailbox drops the unsent changes to the events made in the app for it, so the removal isn't taken for deleting them.
+- Any other item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
 - Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
 
 ## Running the AI once

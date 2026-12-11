@@ -32,7 +32,7 @@ function checkSource(kind, source) {
   const where = `The sync kind “${kind}”`;
   if (!SQL_NAME.test(source?.table ?? "")) throw new Error(`${where} has a source without a table name.`);
   if (typeof source.id !== "function" && typeof source.fanOut !== "function") throw new Error(`${where} needs an id function on its ${source.table} source.`);
-  for (const name of ["when", "changed", "beforeInsert"]) {
+  for (const name of ["when", "changed"]) {
     if (source[name] !== undefined && typeof source[name] !== "function") throw new Error(`${where} has a ${name} on its ${source.table} source that isn’t a function.`);
   }
   if (source.columns && !source.columns.every((column) => SQL_NAME.test(column))) throw new Error(`${where} lists a column of ${source.table} that isn’t a plain name.`);
@@ -44,6 +44,9 @@ export function defineKind(definition) {
   if (!Number.isInteger(version) || version < 1) throw new Error(`The sync kind “${kind}” needs a version of 1 or more.`);
   if (!Array.isArray(sources) || !sources.length) throw new Error(`The sync kind “${kind}” needs at least one source table.`);
   sources.forEach((source) => checkSource(kind, source));
+  for (const { on, run } of definition.triggers ?? []) {
+    if (!/^(BEFORE|AFTER) (INSERT|UPDATE|DELETE) ON [a-z_]+$/.test(on) || typeof run !== "string") throw new Error(`The sync kind “${kind}” has a trigger that isn’t one.`);
+  }
   for (const name of KIND_FUNCTIONS) {
     if (typeof definition[name] !== "function") throw new Error(`The sync kind “${kind}” needs a ${name} function.`);
   }

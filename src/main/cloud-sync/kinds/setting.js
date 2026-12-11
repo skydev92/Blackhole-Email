@@ -1,6 +1,7 @@
-import { accountOfEmail, accountsOfEmails, emailOfAccount } from "../accounts.js";
+import { accountOfEmail, emailOfAccount } from "../accounts.js";
 import { fieldsHash } from "../record.js";
 import { merge } from "../merge.js";
+import { accountsOf, namesOf, scopeTriggers } from "../scope.js";
 
 const KIND = "setting";
 const META_KEY = "app_settings";
@@ -104,14 +105,12 @@ const isDefault = (key, value) => key in defaults && fieldsHash(value) === field
 function portable(db, id, value) {
   if (!ACCOUNT_SETTINGS.has(id)) return value;
   if (!value) return id === "mainAccountId" ? null : value;
-  if (!Array.isArray(value)) return emailOfAccount(db, value);
-  const emails = value.map((accountId) => emailOfAccount(db, accountId));
-  return emails.includes(null) ? null : emails;
+  return Array.isArray(value) ? namesOf(db, value) : emailOfAccount(db, value);
 }
 
 function local(db, id, value) {
   if (!ACCOUNT_SETTINGS.has(id) || !value) return value;
-  return Array.isArray(value) ? accountsOfEmails(db, value) : accountOfEmail(db, value);
+  return Array.isArray(value) ? accountsOf(db, value) : accountOfEmail(db, value);
 }
 
 const syncedBefore = (db, id) => Boolean(db.prepare("SELECT 1 FROM sync_records WHERE kind = ? AND id = ?").get(KIND, id));
@@ -126,6 +125,7 @@ export default {
       fanOut: (row) => `SELECT j.key AS id FROM json_each(CASE WHEN ${row}.key = '${META_KEY}' AND json_valid(${row}.value) THEN ${row}.value ELSE '{}' END) j WHERE j.key IN (${KEYS_SQL})`
     }
   ],
+  triggers: scopeTriggers("meta", "value", "$.craigslistAccountIds"),
   ids: (db) => {
     const all = saved(db);
     return SYNCED_SETTINGS.filter((key) => key in all && !isDefault(key, all[key]));

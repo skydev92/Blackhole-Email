@@ -16,7 +16,7 @@ const authMode = (db, accountId) => {
   }
 };
 
-export default payloadKind({
+const event = payloadKind({
   kind: "event",
   table: "calendar_events",
   key: "id",
@@ -29,3 +29,13 @@ export default payloadKind({
   },
   write: (db, id, payload) => void db.prepare("INSERT OR REPLACE INTO calendar_events (id, start_at, payload) VALUES (?, ?, ?)").run(id, payload.startAt, JSON.stringify(payload))
 });
+
+export default {
+  ...event,
+  triggers: [
+    {
+      on: "AFTER DELETE ON accounts",
+      run: "DELETE FROM sync_dirty WHERE kind = 'event' AND id IN (SELECT id FROM calendar_events WHERE CASE WHEN json_valid(payload) THEN json_extract(payload, '$.accountId') END = OLD.id)"
+    }
+  ]
+};
