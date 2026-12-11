@@ -32,6 +32,8 @@ const SAID = {
   503: "Cloud backup isn’t switched on at Blackhole cloud yet."
 };
 
+const SAID_FULL = "Your Blackhole cloud storage is full, so new changes can’t be sent until some is freed.";
+
 function uploadTimeoutMs(bytes) {
   return Math.min(30_000 + Math.ceil(bytes / (48 * 1024)) * 1000, 20 * 60_000);
 }
@@ -58,8 +60,11 @@ export function createVaultClient({ baseUrl, send = fetch, deviceToken = null })
     const body = await res.json().catch(() => null);
     const code = body?.error?.code ?? null;
     if (res.status === 409) return new VaultConflict(body?.latest);
-    const said = SAID[res.status] ?? (typeof body?.error?.message === "string" ? body.error.message : null) ?? `Blackhole cloud answered ${res.status}.`;
-    return new VaultError(res.status, code, said, body);
+    const said = (code === "VAULT_FULL" ? SAID_FULL : SAID[res.status]) ?? (typeof body?.error?.message === "string" ? body.error.message : null) ?? `Blackhole cloud answered ${res.status}.`;
+    const error = new VaultError(res.status, code, said, body);
+    const retryAfter = Number(res.headers.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) error.retryAfter = retryAfter;
+    return error;
   }
 
   async function jsonOf(res) {
@@ -87,6 +92,13 @@ export function createVaultClient({ baseUrl, send = fetch, deviceToken = null })
         timeoutMs: uploadTimeoutMs(bytes.length)
       });
       return jsonOf(res);
+    },
+    records: async ({ after, limit }) => jsonOf(await call("GET", `records?after=${after}&limit=${limit}`)),
+    postRecords: async (records) => jsonOf(await call("POST", "records", { json: { records }, timeoutMs: 60_000 })),
+    reserve: async (keys) => jsonOf(await call("POST", "reservations", { json: { keys } })),
+    async release(keys) {
+      const res = await call("POST", "reservations/release", { json: { keys } });
+      if (!res.ok) throw await failure(res);
     },
     async removeDevice(id) {
       const res = await call("DELETE", `devices/${encodeURIComponent(id)}`);
