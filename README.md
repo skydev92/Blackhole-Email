@@ -186,20 +186,12 @@ Cloud sync shares small encrypted records between devices that are signed in to 
 
 ## Development
 
-### Where the source comes from
-
-The source was recovered on 2026-12-09 from the installed `/Applications/Central Control.app` (Central Control Lite 3.4.1), then renamed to Blackhole Email with a new icon (`build/icon.svg`, rendered to `build/icon.icns` by `tools/render-icon.cjs`) and a red primary color (`#cb4c3b`; the primary family was recolored with `tools/retint.py`). The app has its own bundle id, `com.blackhole.email`, and its own data folder, `~/Library/Application Support/blackhole-email`. Builds are universal (arm64 and x86_64), signed with the "Blackhole Copilot Signing" certificate, and update from `https://blackholecopilot.com/api/v1/email/update/` (see Releasing).
-
-An installed Central Control 3.4.1 cannot update itself to a Blackhole Email build: its updater looks for `Central Control.app` inside the zip. Install the DMG once by hand; later updates work.
-
-`tools/verify-against-app.sh` compares against the installed Central Control 3.4.1, so since the rename it reports differences in the main process, Info.plist, icon and update files.
-
 ### Layout
 
 | Path | What it is |
 |---|---|
 | `src/main/index.js` | Main process. Readable JavaScript with the original names and comments, in one file because the build lost the file layout. |
-| `src/preload/index.js` | Preload script (`window.centralControl`). |
+| `src/preload/index.js` | Preload script. |
 | `src/renderer/index.html` | Renderer page with the boot splash and CSP. |
 | `src/renderer/src/main.jsx` | UI entry: app shell, store (`useAppStore`, zustand slices), shared components and helpers. About 22,000 lines. |
 | `src/renderer/src/chunks/*.jsx` | Lazy-loaded views (`SparkHomeView`, `SparkCalendarView`, `SparkSettingsModal`, `SparkComposerDock`, `RulesWorkspace`, `AiAssistantPanel`, …) and the small modules they share. |
