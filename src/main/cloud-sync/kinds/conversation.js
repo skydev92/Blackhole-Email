@@ -1,9 +1,9 @@
 import { accountOfEmail, accountEmailSql, emailOfAccount } from "../accounts.js";
-import { leftValues, markLeftSql, mergeByField, readClocks, writeClocks } from "../clock.js";
+import { clocksOf, markLeftSql, mergeByField, readClocks, writeClocks } from "../clock.js";
 import { onlyKeys, parse } from "../payload-kind.js";
 import { fieldsHash } from "../record.js";
 
-const KIND = "conversation";
+export const KIND = "conversation";
 const FIELDS = ["labels", "category", "muted", "setAside", "snoozedUntil", "reminderAt", "comments", "assignment"];
 const DEFAULTS = { labels: [], category: null, muted: false, setAside: false, snoozedUntil: null, reminderAt: null, comments: [], assignment: null };
 const EMPTY_STATE = fieldsHash(DEFAULTS);
@@ -11,7 +11,7 @@ const SNOOZABLE = new Set(["inbox", "pins", "archive", "set_aside", "reminders",
 const GMAIL_IDS = "gm-thr-%";
 const OUTLOOK_IDS = "ms-thr-%";
 
-const stateOf = (thread) => ({
+export const stateOf = (thread) => ({
   labels: Array.isArray(thread.labels) ? thread.labels : [],
   category: thread.categoryChosen ? (thread.smartCategory ?? null) : null,
   muted: thread.isMuted === true,
@@ -47,7 +47,9 @@ const hasState = (row) => `(json_valid(${row}.payload) AND json_extract(${row}.p
 const syncIdSql = (row) => `CASE WHEN ${row}.id LIKE '${GMAIL_IDS}' OR ${row}.id LIKE '${OUTLOOK_IDS}'
   THEN ${accountEmailSql(`${row}.account_id`)} || '|' || CASE WHEN instr(${row}.id, '~') > 0 THEN substr(${row}.id, 1, instr(${row}.id, '~') - 1) ELSE ${row}.id END END`;
 
-function threadOf(db, id) {
+export const conversationId = (db, thread) => `${emailOfAccount(db, thread.accountId)}|${baseOf(thread.id)}`;
+
+export function threadOf(db, id) {
   const cut = id.indexOf("|");
   const accountId = cut > 0 ? accountOfEmail(db, id.slice(0, cut)) : null;
   if (!accountId) return null;
@@ -58,9 +60,22 @@ function threadOf(db, id) {
 const hasClocks = (db, id) => Boolean(db.prepare("SELECT 1 FROM sync_clocks WHERE kind = ? AND id = ?").get(KIND, id));
 const changedAt = (db, id) => db.prepare("SELECT at FROM sync_dirty WHERE kind = ? AND id = ?").get(KIND, id)?.at ?? new Date().toISOString();
 
-function withState(thread, fields) {
+const wokenHere = (db, id, state) => clocksOf(db, KIND, id).filter(({ field, mark }) => mark === "woken" && state[field] === null);
+
+function sharedState(db, id, thread) {
+  const state = stateOf(thread);
+  for (const { field, value } of wokenHere(db, id, state)) state[field] = value;
+  return state;
+}
+
+function toProvider(next, { mailbox, folderId } = { mailbox: "inbox" }) {
+  next.mailbox = mailbox;
+  if (mailbox === "folder" && folderId) next.folderId = folderId;
+  else delete next.folderId;
+}
+
+function withState(thread, fields, now = stateOf(thread)) {
   const next = { ...thread };
-  const now = stateOf(thread);
   const differs = (name) => !same(now[name], fields[name]);
   if (differs("labels")) fields.labels.length ? (next.labels = fields.labels) : delete next.labels;
   if (differs("comments")) fields.comments.length ? (next.comments = fields.comments) : delete next.comments;
@@ -77,10 +92,8 @@ function withState(thread, fields) {
       Object.assign(next, { mailbox: "snoozed", snoozedUntil: fields.snoozedUntil });
       delete next.folderId;
     } else if (!fields.snoozedUntil) {
-      const back = thread.serverState?.mailbox ?? "inbox";
-      Object.assign(next, { mailbox: back, snoozedUntil: null });
-      if (back === "folder" && thread.serverState?.folderId) next.folderId = thread.serverState.folderId;
-      else delete next.folderId;
+      next.snoozedUntil = null;
+      toProvider(next, thread.serverState);
     }
   }
   return next;
@@ -92,7 +105,7 @@ function save(db, row, next) {
 }
 
 function putBack(db, id, row) {
-  const left = leftValues(db, KIND, id);
+  const left = clocksOf(db, KIND, id).filter(({ hash }) => hash === "");
   const thread = left.length ? parse(row.payload) : null;
   if (!thread) return;
   const now = stateOf(thread);
@@ -134,7 +147,7 @@ export default {
     if (row) putBack(db, id, row);
     const thread = row && parse(row.payload);
     if (!thread) return undefined;
-    const state = stateOf(thread);
+    const state = sharedState(db, id, thread);
     if (fieldsHash(state) === EMPTY_STATE && !hasClocks(db, id)) return undefined;
     return { ...state, t: readClocks(db, KIND, id, state, DEFAULTS, changedAt(db, id)) };
   },
@@ -142,10 +155,18 @@ export default {
     const row = threadOf(db, id);
     const thread = row && parse(row.payload);
     if (!thread) return false;
-    const wanted = { ...stateOf(thread), ...fields };
-    const next = withState(thread, wanted);
+    const state = sharedState(db, id, thread);
+    const wanted = { ...state, ...fields };
+    const next = withState(thread, wanted, state);
+    const woken = wokenHere(db, id, stateOf(thread));
+    const stays = woken.filter(({ field, value }) => same(wanted[field], value));
+    if (stays.length < woken.length && thread.mailbox === "inbox" && thread.serverState) {
+      Object.assign(next, { isUnread: thread.serverState.isUnread, isPinned: thread.serverState.isPinned });
+      if (next.mailbox !== "snoozed") toProvider(next, thread.serverState);
+    }
     save(db, row, next);
-    writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(fields)), fields.t);
+    const after = { ...stateOf(next), ...Object.fromEntries(stays.map(({ field, value }) => [field, value])) };
+    writeClocks(db, KIND, id, onlyKeys(after, Object.keys(fields)), fields.t);
   },
   remove: () => {},
   ready: (db, ids) => {

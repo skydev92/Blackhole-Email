@@ -13,6 +13,7 @@ Devices signed in to the same main account share small encrypted records through
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
 | `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. Also keeps `sync_accounts`: what a person did to a mailbox here. |
+| `waking.js` | Decides when a due snooze or reminder may wake, and whether the mail provider is told. |
 | `secrets.js` | Opens and seals secrets before a step, because `read` and `apply` can't wait. |
 | `removal.js` | Removes a mailbox a person asked to remove. |
 | `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
@@ -61,7 +62,17 @@ Kind `conversation` syncs labels, a category the person chose, mute, set aside, 
 - Each field has its own time (`t` in the record). The newest wins per field; a tie goes to the larger value, so both devices pick the same one.
 - A conversation with no state and no history sends nothing. Deleting a conversation never sends a delete.
 - `sync_clocks` also keeps each field's last value. A conversation that leaves this device (its account signed out, old mail cleared away) and comes back blank gets those values and their times back before it is read, so a blank copy is never sent. A label or comment it already gained since is added to them.
+- Each `sync_clocks` row says where its value came from: `mark` is `cloud`, empty for this device, or `woken` (below).
 - A snooze applies only from a mailbox it can come from, and a cleared snooze puts the conversation back where the provider has it.
+
+## Due snoozes and reminders
+
+With sync on, a due snooze or reminder wakes only after a download that began after it came due, since the app started or the computer woke up. Another device may have dealt with it meanwhile. One that has to wait asks for a download at once.
+
+- When no download succeeds for 10 minutes it wakes anyway. If this device set it, that is a normal wake. If it came from the cloud, it wakes on this device only: nothing goes to the mail provider, the row is marked `woken`, and `read` goes on giving the old time, so the other devices hear nothing.
+- The next download settles a `woken` row. If another device woke it, changed it or cleared it, that stands here too. If none did, this device now tells the provider and the cloud.
+- A wake is not something a person did, so it counts as made right after the snooze was set (the old time with `~` behind it). Anything a person did since wins.
+- With sync off, or a server without sync, everything wakes at once, as it did before sync.
 
 ## Settings
 

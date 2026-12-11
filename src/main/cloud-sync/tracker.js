@@ -53,6 +53,7 @@ const TABLES = `
     hash TEXT NOT NULL,
     value TEXT NOT NULL,
     at TEXT NOT NULL,
+    mark TEXT,
     PRIMARY KEY (kind, id, field)
   ) WITHOUT ROWID;
 `;

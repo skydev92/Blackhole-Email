@@ -1,6 +1,7 @@
 import { VaultError } from "../cloud-backup/vault-client.js";
 import { RecordFormatError, fieldsHash, openRecord, recordKey, sealRecord, secretHash } from "./record.js";
 import { SecretNotReady, readySecrets } from "./secrets.js";
+import { downloaded } from "./waking.js";
 
 const PAGE_RECORDS = 500;
 const SLICE_RECORDS = 100;
@@ -436,6 +437,7 @@ export function createSyncEngine({ db, inTransaction, tracker, registry, client,
       try {
         await download(found);
         await retryParked(found);
+        downloaded(db, lastRunAt);
         sendWhatCloudLacks();
         if (at() >= fullUntil) await uploadUnlessFull(found, sent);
       } finally {
