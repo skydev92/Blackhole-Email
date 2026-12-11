@@ -13,6 +13,7 @@ Devices signed in to the same main account share small encrypted records through
 | `merge.js` | `merge.firstWins` and `merge.newest`. Kind files import it from here, never from `kinds.js` (a kind file that imports `kinds.js` makes a cycle). |
 | `clock.js` | Per-field times for items whose fields change on their own (`readClocks`, `writeClocks`, `mergeByField`). Stored in `sync_clocks`. |
 | `accounts.js` | Account ids differ between devices (`acc-<connector>-<address>`, with a hash suffix when two addresses collide), so a synced item names an account by its lower-case address. |
+| `payload-kind.js` | Builds a kind for a table whose rows hold a JSON `payload` (templates, rules, profiles, details, contacts, events). |
 | `kinds/` | One file per kind. Each exports a plain definition; `kinds.js` lists them. |
 
 ## Defining a kind
@@ -69,3 +70,19 @@ Kind `setting`, one record per setting, the newest change wins. Only settings th
 ## First merge
 
 The first time a device syncs a kind, its copy of an item both sides have loses to the cloud's copy, and items on one side only are kept. Before the first download of an unmerged kind is applied, the engine calls `onFirstMerge`; the service saves a copy of the database (`blackhole-email-before-sync-<time>.sqlite` beside the daily backups) and keeps `{ at, backupFile }` as `sync.firstMerge` until `dismissFirstMerge()`. A failed backup stops the cycle, so nothing is merged without it. An empty cloud needs no backup. After a cycle that downloads and uploads without error the kinds count as merged, and the newest change wins from then on. A vault that was reset on the server does not repeat the first merge, and a device signed in to another account starts over.
+
+## Profiles, templates, rules, job data, contacts, events
+
+| Kind | What travels | What stays on the device |
+| --- | --- | --- |
+| `template` | the whole template | |
+| `rule` | the rule, its accounts as addresses | hit count, the rule's AI provider |
+| `profile` | the profile, its accounts as addresses | export folder (a path), cached weather |
+| `applicant-details` | the answers, mailboxes keyed by address | passwords, the resume file's name |
+| `job` | the job's fields; id is `profile|address|url key` | the local id, "resume made" (a file here) |
+| `contact` | category and priority, only for a contact that has a category | counts and names; mail rebuilds the contact |
+| `event` | events made in the app for an account with no provider calendar | linked conversation; invite copies, provider events and repeating events |
+
+- A deleted item is synced as a delete only when this device synced it before. A row that is gone from an emptied table is never a delete (see the guard above).
+- An item that names an account, a profile or a contact this device does not have waits (`apply` returns `false`) and is applied once it exists. Applicant details and jobs also wait for their profile, because the app removes details whose profile is missing at start, and that removal would otherwise be sent as a delete.
+- Account ids are `acc-<connector>-<address>` with a hash suffix when two addresses collide, so the same mailbox can have different ids on two devices. Items carry the lower-case address instead.
