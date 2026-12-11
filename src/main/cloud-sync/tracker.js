@@ -51,6 +51,7 @@ const TABLES = `
     id TEXT NOT NULL,
     field TEXT NOT NULL,
     hash TEXT NOT NULL,
+    value TEXT NOT NULL,
     at TEXT NOT NULL,
     PRIMARY KEY (kind, id, field)
   ) WITHOUT ROWID;
@@ -70,7 +71,7 @@ const PARK = `INSERT INTO sync_waiting (kind, id, key, version, data) VALUES (?,
 function triggersOf(kinds) {
   const triggers = [];
   for (const { kind, sources } of kinds) {
-    for (const { table, id, fanOut, columns, when, changed, onDelete } of sources) {
+    for (const { table, id, fanOut, columns, when, changed, beforeInsert } of sources) {
       const name = (letter) => `"${TRIGGER_PREFIX}${kind}:${table}:${letter}"`;
       const ids = (row) => (fanOut ? fanOut(row) : `SELECT ${id(row)} AS id`);
       const interesting = (row) => (when ? when(row) : "1");
@@ -82,8 +83,9 @@ function triggersOf(kinds) {
           ${markDirty(kind, ids("NEW"), guard)}
           ${id ? markDirty(kind, `SELECT ${id("OLD")} AS id WHERE ${guard} AND ${id("OLD")} IS NOT ${id("NEW")}`, guard) : ""}
         END`,
-        `CREATE TRIGGER ${name("d")} AFTER DELETE ON ${table} BEGIN ${markDirty(kind, ids("OLD"), interesting("OLD"))} ${onDelete ? onDelete("OLD") : ""} END`
+        `CREATE TRIGGER ${name("d")} AFTER DELETE ON ${table} BEGIN ${markDirty(kind, ids("OLD"), interesting("OLD"))} END`
       );
+      if (beforeInsert) triggers.push(`CREATE TRIGGER ${name("b")} BEFORE INSERT ON ${table} BEGIN ${beforeInsert("NEW")}; END`);
     }
   }
   return triggers;

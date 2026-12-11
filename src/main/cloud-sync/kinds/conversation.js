@@ -1,5 +1,5 @@
 import { accountOfEmail, accountEmailSql, emailOfAccount } from "../accounts.js";
-import { mergeByField, readClocks, writeClocks } from "../clock.js";
+import { leftValues, markLeftSql, mergeByField, readClocks, writeClocks } from "../clock.js";
 import { onlyKeys, parse } from "../payload-kind.js";
 import { fieldsHash } from "../record.js";
 
@@ -22,6 +22,7 @@ const stateOf = (thread) => ({
   assignment: thread.assignment ?? null
 });
 
+const same = (a, b) => fieldsHash(a) === fieldsHash(b);
 const baseOf = (threadId) => (threadId.includes("~") ? threadId.slice(0, threadId.indexOf("~")) : threadId);
 
 function stateSql(row) {
@@ -60,7 +61,7 @@ const changedAt = (db, id) => db.prepare("SELECT at FROM sync_dirty WHERE kind =
 function withState(thread, fields) {
   const next = { ...thread };
   const now = stateOf(thread);
-  const differs = (name) => fieldsHash(now[name]) !== fieldsHash(fields[name]);
+  const differs = (name) => !same(now[name], fields[name]);
   if (differs("labels")) fields.labels.length ? (next.labels = fields.labels) : delete next.labels;
   if (differs("comments")) fields.comments.length ? (next.comments = fields.comments) : delete next.comments;
   if (differs("category")) {
@@ -85,6 +86,28 @@ function withState(thread, fields) {
   return next;
 }
 
+function save(db, row, next) {
+  row.payload = JSON.stringify(next);
+  db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(row.payload, row.id);
+}
+
+function putBack(db, id, row) {
+  const left = leftValues(db, KIND, id);
+  const thread = left.length ? parse(row.payload) : null;
+  if (!thread) return;
+  const now = stateOf(thread);
+  const fields = { ...now };
+  const times = {};
+  for (const { field, value, at } of left) {
+    if (same(now[field], DEFAULTS[field])) fields[field] = value;
+    else if (Array.isArray(value)) fields[field] = [...value, ...now[field].filter((item) => !value.some((kept) => same(kept, item)))];
+    times[field] = same(fields[field], value) ? at : changedAt(db, id);
+  }
+  const next = withState(thread, fields);
+  save(db, row, next);
+  writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(times)), times);
+}
+
 export default {
   kind: KIND,
   version: 1,
@@ -95,7 +118,7 @@ export default {
       id: syncIdSql,
       when: (row) => `(${hasState(row)} OR EXISTS (SELECT 1 FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)}))`,
       changed: (before, after) => `${before}.payload IS NOT ${after}.payload AND json_valid(${before}.payload) AND json_valid(${after}.payload) AND ${rawState(before)} IS NOT ${rawState(after)}`,
-      onDelete: (row) => `DELETE FROM sync_clocks WHERE kind = '${KIND}' AND id = ${syncIdSql(row)};`
+      beforeInsert: (row) => `${markLeftSql(KIND, syncIdSql(row))} AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ${row}.id)`
     }
   ],
   ids: (db) => {
@@ -108,6 +131,7 @@ export default {
   },
   read: (db, id) => {
     const row = threadOf(db, id);
+    if (row) putBack(db, id, row);
     const thread = row && parse(row.payload);
     if (!thread) return undefined;
     const state = stateOf(thread);
@@ -120,7 +144,7 @@ export default {
     if (!thread) return false;
     const wanted = { ...stateOf(thread), ...fields };
     const next = withState(thread, wanted);
-    db.prepare("UPDATE threads SET payload = ? WHERE id = ?").run(JSON.stringify(next), row.id);
+    save(db, row, next);
     writeClocks(db, KIND, id, onlyKeys(stateOf(next), Object.keys(fields)), fields.t);
   },
   remove: () => {},

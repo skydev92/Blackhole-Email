@@ -1,6 +1,12 @@
 import { fieldsHash } from "./record.js";
 
-const save = (db, kind, id, field, hash, at) => void db.prepare("INSERT OR REPLACE INTO sync_clocks (kind, id, field, hash, at) VALUES (?, ?, ?, ?, ?)").run(kind, id, field, hash, at);
+const save = (db, kind, id, field, value, at) =>
+  void db.prepare("INSERT OR REPLACE INTO sync_clocks (kind, id, field, hash, value, at) VALUES (?, ?, ?, ?, ?, ?)").run(kind, id, field, fieldsHash(value), JSON.stringify(value), at);
+
+export const markLeftSql = (kind, id) => `UPDATE sync_clocks SET hash = '' WHERE kind = '${kind}' AND id = ${id}`;
+
+export const leftValues = (db, kind, id) =>
+  db.prepare("SELECT field, value, at FROM sync_clocks WHERE kind = ? AND id = ? AND hash = ''").all(kind, id).map((row) => ({ ...row, value: JSON.parse(row.value) }));
 
 export function readClocks(db, kind, id, values, defaults, changedAt) {
   const rows = new Map(db.prepare("SELECT field, hash, at FROM sync_clocks WHERE kind = ? AND id = ?").all(kind, id).map((row) => [row.field, row]));
@@ -13,13 +19,13 @@ export function readClocks(db, kind, id, values, defaults, changedAt) {
       continue;
     }
     times[field] = !row && hash === fieldsHash(defaults[field]) ? "" : changedAt;
-    save(db, kind, id, field, hash, times[field]);
+    save(db, kind, id, field, value, times[field]);
   }
   return times;
 }
 
 export function writeClocks(db, kind, id, values, times) {
-  for (const [field, value] of Object.entries(values)) save(db, kind, id, field, fieldsHash(value), times?.[field] ?? "");
+  for (const [field, value] of Object.entries(values)) save(db, kind, id, field, value, times?.[field] ?? "");
 }
 
 export function mergeByField(names) {
